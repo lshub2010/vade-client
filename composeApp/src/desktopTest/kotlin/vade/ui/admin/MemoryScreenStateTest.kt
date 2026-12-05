@@ -327,6 +327,9 @@ class MemoryScreenStateTest {
         assertTrue(controller.state.readOnly, "一次 403 就是权限结论：切只读，不回落")
         assertEquals(MemoryFailure.Forbidden, controller.state.readOnlyReason)
         assertIs<MemoryPhase.Content>(controller.state.phase, "403 不应清空已加载的列表")
+        // `assertIs` 返回 T（不是 Unit），会让 `runBlocking` 推断出非 void 返回值，
+        // JUnit4 会以 "should be void" 拒绝整个测试类。显式收尾成 Unit。
+        Unit
     }
 
     @Test
