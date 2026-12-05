@@ -34,6 +34,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import vade.ui.UiText
+import vade.ui.admin.AdminApi
+import vade.ui.admin.HttpAdminApi
+import vade.ui.admin.AdminClient
 import vade.ui.buildconfig.VadeBuildConfig
 import vade.ui.data.AdapterProvider
 import vade.ui.data.PairingRuntime
@@ -119,6 +122,16 @@ fun ProfileScreen(
      * 会话级适配器（`model(sessionId)` 的语义是某个会话的覆盖值）。
      */
     adapters: AdapterProvider? = null,
+    /**
+     * 管理面 API（技能页 / 记忆页）。null = 客户端还没有管理面凭据来源，两个入口
+     * 照样可点，进去是**诚实的未授权态**（`AdminClient` 对空 token 一个请求都不发），
+     * 不是假数据、也不是白屏。
+     *
+     * 为什么默认 null：管理面凭据（`Bearer` / `__Host-ac_admin`）与数据面 cookie
+     * （`__Host-ac_ui`）是两套独立 SessionStore，把 UI cookie 当 Bearer 发必然 401。
+     * 设备绑定那一棒接进来之前，这里只能是 null。
+     */
+    adminApi: AdminApi? = null,
 ) {
     val skin = LocalSkin.current
     // I2 · 「能选哪些皮肤」只有注册表一个答案：装了什么就列什么，没装的一律置灰。
@@ -163,6 +176,18 @@ fun ProfileScreen(
     // 缺陷⑩ · 「连接 / 更换 Core」也是同一形态的全屏子页。已配对时入口**照样可点**：
     // 它就是「换一台 core」的唯一入口（换 core 的吊销/清理/重连顺序在 PairingRuntime）。
     var showCoreSwitch by remember { mutableStateOf(false) }
+    // 0.2.0 B5 · 技能页 / 记忆页也是 D91 的全屏子页（**不是第五个 tab**：D87/FR-8.77
+    // 规定主目的地恒为四个，第五个入口是缺陷）。它们挂在「我的」下面，与「关于」
+    // 「连接 / 更换 core」同一形态、同一个返回栈。
+    var showSkills by remember { mutableStateOf(false) }
+    var showMemory by remember { mutableStateOf(false) }
+    // 没有 adminApi 时也要能进页：用一个「空 token」的 client，AdminClient 对空 token
+    // **一个请求都不发**、直接返回 Unauthorized，页面渲染诚实的未授权卡。
+    val effectiveAdminApi = remember(adminApi) {
+        adminApi ?: HttpAdminApi(
+            AdminClient(baseUrl = ADMIN_BASE_URL_PLACEHOLDER, tokenProvider = { null }),
+        )
+    }
     // 读桥：未配对显示「未连接 · 点按配对」，已配对显示实际 endpoint；换 core 后随
     // PairingRuntime.state 刷新（compose state）。
     val coreEndpoint = PairingRuntime.pairedEndpoint
@@ -177,7 +202,7 @@ fun ProfileScreen(
     // 同一语义的别名，SemanticsOwner.isHidden 两个 key 都认 —— 这里保留审计原文的名字。
     // 键盘焦点不在这里承诺：invisibleToUser() 只作用于无障碍树，`focusProperties` 挂在一个
     // 非可聚焦的 Column 上也不会关掉子树焦点（P3：宁可不说，也不留一句假承诺）。
-    val subpageOpen = showAbout || showCoreSwitch
+    val subpageOpen = showAbout || showCoreSwitch || showSkills || showMemory
     Box(
         modifier
             .fillMaxSize()
@@ -349,6 +374,28 @@ fun ProfileScreen(
         GroupCard {
             Column(Modifier.padding(vertical = 4.dp)) {
                 skin.ListItem(title = "设备与通知", subtitle = "设备吊销 FR-8.68（U1-f）", enabled = false)
+                // 0.2.0 B5 · 技能页与记忆页的入口。**刻意不是第五个 tab**（D87/FR-8.77：
+                // 主目的地恒为四个），而是「我的」下面的全屏子页，与「关于」同一形态。
+                // 没接 adminApi 时入口照样可点：进去是诚实的未授权卡（零网络请求），
+                // 不是灰按钮、也不是假数据 —— 用户至少知道「功能在，但要先绑定设备」。
+                skin.ListItem(
+                    title = "技能",
+                    subtitle = if (effectiveAdminApi.writable) {
+                        "列表、审核队列与启停"
+                    } else {
+                        "需要管理面凭据 · 点按查看状态"
+                    },
+                    onClick = { showSkills = true },
+                )
+                skin.ListItem(
+                    title = "记忆",
+                    subtitle = if (effectiveAdminApi.writable) {
+                        "列表、晋升与归档"
+                    } else {
+                        "需要管理面凭据 · 点按查看状态"
+                    },
+                    onClick = { showMemory = true },
+                )
                 // 缺陷⑩ · 不再是灰的占位：未配对 = 配对入口，已配对 = 换一台 core 的入口。
                 skin.ListItem(
                     title = CORE_SWITCH_TITLE,
@@ -396,7 +443,48 @@ fun ProfileScreen(
             BackLayer(enabled = showCoreSwitch, onBack = { showCoreSwitch = false })
             CoreSwitchPanel(onBack = { showCoreSwitch = false }, contentPadding = contentPadding)
         }
+        if (showSkills) {
+            // 0.2.0 B5 · 同一返回栈口径：Esc / 系统返回先退技能子页，回到我的页。
+            BackLayer(enabled = showSkills, onBack = { showSkills = false })
+            SkillsSubpage(
+                api = effectiveAdminApi,
+                onBack = { showSkills = false },
+                contentPadding = contentPadding,
+            )
+        }
+        if (showMemory) {
+            BackLayer(enabled = showMemory, onBack = { showMemory = false })
+            MemorySubpage(
+                api = effectiveAdminApi,
+                onBack = { showMemory = false },
+                contentPadding = contentPadding,
+            )
+        }
     }
+}
+
+/**
+ * 技能子页：**不另画标题栏**。`SkillsScreen` 自己就有「技能」大标题，
+ * 再包一层 `SubpageHeader` 会画出两个「技能」。所以只把 `onBack` 传下去，
+ * 由页面自己在标题行最前面插一个「返回」（`SkillsScreen.kt` 的 `onBack` 参数）。
+ */
+@Composable
+private fun SkillsSubpage(
+    api: AdminApi,
+    onBack: () -> Unit,
+    contentPadding: PaddingValues,
+) {
+    SkillsScreen(api = api, contentPadding = contentPadding, onBack = onBack)
+}
+
+/** 记忆子页；形态与 [SkillsSubpage] 一致。 */
+@Composable
+private fun MemorySubpage(
+    api: AdminApi,
+    onBack: () -> Unit,
+    contentPadding: PaddingValues,
+) {
+    MemoryScreen(api = api, contentPadding = contentPadding, onBack = onBack)
 }
 
 /**
@@ -610,3 +698,13 @@ internal fun AboutPage(
         Spacer(Modifier.padding(bottom = 8.dp))
     }
 }
+
+/**
+ * 无凭据时用的占位基址。**它永远不会被真的请求到**：`AdminClient.request` 在
+ * `tokenProvider()` 返回 null 时直接返回 `Unauthorized`，连 `http` 都不碰
+ * （`AdminClient.kt` 的 `token ?: return AdminResult.Unauthorized`）。
+ *
+ * 之所以不写成空串：Ktor 的 `url("")` 在部分引擎上会抛异常，而这里要保证「进页面」
+ * 这条路径**绝不抛**——用户看到的是未授权卡，不是崩溃。
+ */
+internal const val ADMIN_BASE_URL_PLACEHOLDER: String = "http://127.0.0.1:8444"

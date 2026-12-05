@@ -369,6 +369,11 @@ fun MemoryScreen(
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(0.dp),
     controller: MemoryController? = null,
+    /**
+     * 0.2.0 B5 · 作为「我的」下的全屏子页打开时的返回入口。
+     * null（默认）= 独立目的地形态，原有行为不变；非 null = 标题行前多一个「返回」。
+     */
+    onBack: (() -> Unit)? = null,
 ) {
     val skin = LocalSkin.current
     val ctrl = controller ?: remember(api) { MemoryController(api) }
@@ -385,6 +390,10 @@ fun MemoryScreen(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
+            if (onBack != null) {
+                skin.Button(text = "返回", onClick = onBack, style = BtnStyle.Text)
+                Spacer(Modifier.width(4.dp))
+            }
             UiText("记忆", size = 20, weight = FontWeight.SemiBold)
             if (state.readOnly) {
                 Spacer(Modifier.width(8.dp))

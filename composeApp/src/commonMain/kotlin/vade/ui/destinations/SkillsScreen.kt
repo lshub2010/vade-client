@@ -302,6 +302,14 @@ fun SkillsScreen(
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(0.dp),
     controller: SkillsController? = null,
+    /**
+     * 0.2.0 B5 · 作为「我的」下的全屏子页打开时的返回入口。
+     *
+     * null（默认）= 独立目的地形态，不画返回（原有行为，逐字节不变）。
+     * 非 null = 子页形态，标题行最前面多一个「返回」。**只加一个按钮**：标题仍然只有
+     * 一个（本页自己的那一个），不另起一个 `SubpageHeader` —— 那会画出两个「技能」。
+     */
+    onBack: (() -> Unit)? = null,
 ) {
     val skin = LocalSkin.current
     val ctrl = controller ?: remember(api) { SkillsController(api) }
@@ -318,6 +326,10 @@ fun SkillsScreen(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
+            if (onBack != null) {
+                skin.Button(text = "返回", onClick = onBack, style = BtnStyle.Text)
+                Spacer(Modifier.width(4.dp))
+            }
             UiText("技能", size = 20, weight = FontWeight.SemiBold)
             if (state.readOnly) {
                 Spacer(Modifier.width(8.dp))
