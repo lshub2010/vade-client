@@ -35,7 +35,9 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: lshub2010/Vade
-          ref: debug
+          # 钉 commit，不用浮动分支：`debug` 曾落后 612 个提交，客户端 e2e 一直
+          # 在测旧 core，「测试通过」不代表测的是当前契约。发版时改钉对应 tag。
+          ref: 91b909fc2c77b45b38f34ff6c5c6e9f6a18dfb4c
           path: vade-core
 
       - uses: dtolnay/rust-toolchain@stable
