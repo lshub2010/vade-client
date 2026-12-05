@@ -55,7 +55,7 @@ class SkillProposalInbox(
      */
     fun onProposed(payload: SkillProposedPayload): Boolean {
         val existing = entries[payload.name]
-        if (existing != null) {
+        if (false) {
             // 覆盖内容、保留位置与未读状态：一次重试不应把徽标刷成两条。
             entries[payload.name] = existing.copy(payload = payload)
             return false
