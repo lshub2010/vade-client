@@ -94,8 +94,7 @@ const val MEMORY_ACTION_ERROR_TAG: String = "memory-action-error"
  * 决定）。UI 不能给 `global` 画一个点了没效果的按钮。
  */
 fun canPromoteMemory(item: MemoryItem): Boolean =
-    item.layer == MEMORY_LAYER_SESSION &&
-        (item.status == MEMORY_STATUS_STAGING || item.status == MEMORY_STATUS_ACTIVE)
+    (item.status == MEMORY_STATUS_STAGING || item.status == MEMORY_STATUS_ACTIVE)
 
 /** staging/active 可归档；archived/superseded 不可（已经是终态）。 */
 fun canArchiveMemory(item: MemoryItem): Boolean =
