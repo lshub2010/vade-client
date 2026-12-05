@@ -201,10 +201,14 @@ internal abstract class AdminJsonSerializer<T>(private val name: String) : KSeri
         output.encodeJsonElement(toJson(value))
     }
 
-    protected abstract fun fromJson(obj: JsonObject): T
+    //: 这两个方法必须对同文件内的组合 serializer 可见（`SkillList` 要 map 到
+    //: `SkillSummarySerializer::fromJson`），所以不能用 `protected`——那会让
+    //: `SkillListSerializer` 跨类访问时编译失败。宿主 object 本身是 `internal`，
+    //: 对外仍是包内可见。
+    abstract fun fromJson(obj: JsonObject): T
 
     /** 仅用于测试与未来写入路径；读取方向才是本棒的真实用途。 */
-    protected abstract fun toJson(value: T): JsonObject
+    abstract fun toJson(value: T): JsonObject
 }
 
 internal object SkillSummarySerializer : AdminJsonSerializer<SkillSummary>("SkillSummary") {
