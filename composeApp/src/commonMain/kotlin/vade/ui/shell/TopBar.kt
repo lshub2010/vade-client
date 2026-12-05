@@ -37,6 +37,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import vade.ui.UiText
+import vade.ui.admin.SkillProposalInbox
 import vade.ui.component.liquid.BandRamp
 import vade.ui.component.liquid.GradientHazeBand
 import vade.ui.skin.LocalReduceMotion
@@ -126,6 +127,10 @@ internal const val TopBarTitleFadeOutMs = 160
  * @param onSubtitleClick 副标题可点（g-topbar-usage 失败态的重试入口）；`null` = 不可点。
  * @param connection T1 · 真实连接状态（null = 源没有传输，例如夹具源；不画徽标）。
  *   放在参数表末尾以保持既有调用点（含测试）逐字节不变。
+ * @param proposals B4 · 待审核技能提案的收件箱；`null` = 不显示提案徽标（既有调用点
+ *   零改动）。未读为 0 时同样不组合任何节点。收件箱是纯数据对象，**调用方负责触发
+ *   重组**（把它提升到 `mutableStateOf`，或消费事件后用版本号 state 自增）。
+ * @param onOpenProposals 点击提案徽标的回调（通常跳到技能页的 pending 审核队列）。
  */
 @Composable
 fun TopBar(
@@ -136,6 +141,8 @@ fun TopBar(
     animate: Boolean = true,
     onSubtitleClick: (() -> Unit)? = null,
     connection: ConnectionStatus? = null,
+    proposals: SkillProposalInbox? = null,
+    onOpenProposals: () -> Unit = {},
 ) {
     val skin = LocalSkin.current
     // K1 · 动画门（Skin.kt 的既定读法：CompositionLocal OR 宿主级安装值）。
@@ -192,6 +199,10 @@ fun TopBar(
                 if (connection != null) {
                     Spacer(Modifier.width(4.dp))
                     ConnectionBadge(status = connection, compact = compactConnection)
+                }
+                if (proposals != null && proposals.unreadCount > 0) {
+                    Spacer(Modifier.width(4.dp))
+                    SkillProposalBadge(count = proposals.unreadCount, onClick = onOpenProposals)
                 }
                 if (actions != null) actions()
             }
