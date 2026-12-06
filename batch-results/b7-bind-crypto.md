@@ -3,22 +3,34 @@
 分支 `tmp/b7-bind-crypto`，基线 `main@0454126`。本机无 Android SDK / Gradle，**未编译、未跑测试**；
 下面的「已验证」一律指**读源码 / 读发布物 / Python 独立计算**这一级别，不含任何编译或执行 Kotlin 的结论。
 
+> **本文档已按审查结论修订（P1-1/P1-2/P1-3/P1-4/P1-6）。**
+> 初版写于合并前，其中的行数、提交列表、测试名、`devicePublicKey` 的平台限制说明都已过时。
+> 修订发生在 PR #15 合并（`a197451`）之后的 `fix/b7-review` 分支上，具体改动见 §9。
+
 ## 1. 交付物与提交
 
 | 文件 | 变化 |
 |---|---|
-| `composeApp/src/commonMain/kotlin/vade/ui/admin/AdminBindCrypto.kt` | 新增，546 行（`object AdminBindCrypto` + 2 个 data class） |
-| `composeApp/src/desktopTest/kotlin/vade/ui/admin/AdminBindCryptoTest.kt` | 新增，605 行，27 个 `@Test` |
+| `composeApp/src/commonMain/kotlin/vade/ui/admin/AdminBindCrypto.kt` | 新增，**742 行**（`object AdminBindCrypto` + `DeviceKeyPair` / `BindEnvelope` / `BindPayload`） |
+| `composeApp/src/desktopTest/kotlin/vade/ui/admin/AdminBindCryptoTest.kt` | 新增，**约 800 行，32 个 `@Test`**（含审查后补的编码契约 5 条） |
 | `composeApp/build.gradle.kts` | +19 行（commonMain 2 条、androidMain 1 条依赖，各带取舍说明） |
 
-提交（未 push）：
+提交（已合并为 PR #15 → `a197451`）：
 
 ```
-a8a70b4 docs(b7-bind): 交付报告（协议对照、API 核实、向量来源、静态自检）
-3cc2751 feat(admin): 修正 AdminBindCrypto 测试里的 Byte 赋值与用例措辞
-068dfab feat(admin): 接入 cryptography 0.6.0（core + optimal，Android 另加 BC 后端）
-cea1b3e wip(b7-bind): AdminBindCrypto 初稿（父代理保命提交）
+f8c7d70 ci: 触发一次全新运行（排除 rerun 缓存干扰，验证时序测试波动）
+afc3063 revert: 还原变异（lowSNormalize 恢复边界判断）
+6c0a15f MUTANT: lowSNormalize 恒返回原值（验证 low-S 测试承重）
+68cf6be fix(admin): devicePublicKey 在 JDK 后端明确不支持——写清限制并改测试
+d59e9a2 fix(test): 5 个测试方法补 Unit——JUnit4 要求 void
+5fe1c4c feat(admin): 补 Unit 修正
+a8a70b4 docs(b7-bind): 交付报告
+3cc2751 feat(admin): 修正 Byte 赋值与用例措辞
+068dfab feat(admin): 接入 cryptography 0.6.0
+cea1b3e wip(b7-bind): 初稿（父代理保命提交）
 ```
+
+审查修订（`fix/b7-review`）在 §9。
 
 `git status --short` 为空（报告本身提交后仍为空，见 §8）。
 
@@ -143,3 +155,101 @@ androidMain: cryptography-provider-jdk-bc:0.6.0
   这是**本 worktree 私有**的配置（`.git/worktrees/<name>/info/sparse-checkout`），不影响其它 worktree，也没有改
   `.gitignore`。
 * `git status --short`：干净（空）。
+
+## 9. 审查后的修订（`fix/b7-review`）
+
+PR #15 合并后，独立只读审查（`deleg_875b2e52`）提出 6 条 P1。以下逐条记录**是否成立**与处理。
+其中 **P1-1 说明本文档初版的结论是错的**，已在代码 KDoc、`build.gradle.kts` 注释和主仓
+`docs/design/client-device-crypto-survey.md` 三处同步纠正。
+
+### P1-1 `devicePublicKey` 的「桌面做不到」是自设限制 —— **成立，已纠正**
+
+初版 KDoc 说「真要在桌面/Wasm 上支持，需要纯数学点乘（`G·d`）……两者都要额外依赖面」。
+**这个说法错了**：库已经写好了 `G·d`。
+
+实证（`javap -c` 反编译 `cryptography-provider-jdk-jvm-0.6.0.jar`）：
+
+```
+BouncyCastleBridge.deriveEcPublicKey(ECPrivateKey, String):
+  invokestatic  org/bouncycastle/jce/ECNamedCurveTable.getParameterSpec
+  invokevirtual ...getG()
+  invokeinterface ECPrivateKey.getS()
+  invokevirtual ECPoint.multiply(BigInteger)      ← 就是 G·d
+  invokevirtual ECPoint.normalize()
+static {}:
+  ldc "org.bouncycastle.jce.ECNamedCurveTable"
+  Class.forName(...)  → isAvailable
+```
+
+`isAvailable` 的唯一条件就是 bcprov 在 classpath 上。**桌面加一行 `bcprov-jdk18on` 就能用**，
+不需要自己写点乘。
+
+我们**仍然不给桌面加**，但理由改成真实的那个：**bcprov 8.2MB，当前零生产调用点撑不起**。
+KDoc 已重写为「这是我们的取舍，不是库的硬限制」。
+
+### P1-2 `build.gradle.kts` 的取舍理由与事实不符 —— **成立，已改**
+
+初版注释说「桌面加它会在 `defaultProvider` 的 `size > 1` 检查上炸」。
+实测 `cryptography-provider-jdk-jvm-0.6.0.jar` 的 `META-INF/services/` 下**只有**
+`CryptographyProviderContainer`，**没有** `DefaultJdkSecurityProvider`：
+
+```
+$ unzip -l cryptography-provider-jdk-jvm-0.6.0.jar | grep services
+  178  META-INF/services/dev.whyoleg.cryptography.CryptographyProviderContainer
+```
+
+加桌面也只有一个 SecurityProvider。注释已改为「理由是包体 8.2MB」。
+
+### P1-3 本文档描述的是已被改掉的代码 —— **成立，已修**
+
+初版写 546/605 行、4 个提交、`devicePublicKeyReDerivesTheSamePointFromTheScalar`（该测试已不存在）。
+现在行数、提交列表、测试名都对齐 HEAD。
+
+### P1-4 三条断言「声称测生产常量」，实际测的是本地重算 —— **成立，已修**
+
+初版：
+
+```kotlin
+private val nHex = "<和 P256_ORDER_HEX 一模一样的字面量>"
+assertEquals(AdminBindCrypto.P256_ORDER_HEX, nHex, "P256_ORDER 必须等于 NIST 的 n")  // A == A'
+assertEquals(halfHex, half.toFixed32().hex(), "P256_HALF_ORDER 必须等于 floor(n/2)")   // 从没碰过 P256_HALF_ORDER
+```
+
+现在期望值改成**十进制**字面量（`nDec` / `halfDec`），不可能和十六进制常量被同一个手误改坏，
+并且真正断言了 `P256_HALF_ORDER`：
+
+```kotlin
+assertEquals(nDec, BigInteger(1, AdminBindCrypto.P256_ORDER).toString(), ...)
+assertEquals(halfDec, BigInteger(1, AdminBindCrypto.P256_HALF_ORDER).toString(), ...)
+```
+
+顺带按 P2-2 把 `P256_ORDER` / `P256_HALF_ORDER` 从 `public` 改成 `internal` —— 它们是可变
+`ByteArray`，外部一句 `P256_ORDER[0] = 0` 就能废掉全进程的 low-S 判定。
+
+### P1-5 Android 运行时零验证 —— **成立，已在 PR 描述与主仓文档写明**
+
+`ci.yml:93` `continue-on-error: true`，`ci.yml:115` 只有 `assembleDebug`，**不跑测试**。
+`tests=2028 failures=0` 来自 desktopTest + wasm 编译，与 Android 无关。未验证项已列进 PR 描述
+「未验证（Android 运行时）」小节和主仓文档 §11.3。**在真机验证前不能声称 Android 绑定可用。**
+
+### P1-6 封包的编码层没人管，失败形态是静默 401 —— **成立，已补实现**
+
+core 的 `_b64()`（`bind.py:419`）是 `base64.b64decode(value, validate=True)`：只认标准字母表
+`+/=`，URL-safe 的 `-`/`_` 直接判 `BIND_UNAUTHORIZED` 且不给线索。
+
+新增：
+
+- `encodeField(ByteArray): String` —— 唯一一处 base64 编码，钉死标准字母表
+- `buildBindPayload(...): BindPayload` —— 完整组装 `bind.complete()` 的 body，
+  含**两层结构**（外层明文 `ticket`/`eph_pub`/`nonce`/`ct`；内层密文 JSON
+  `password`/`device_pub`/`alg`/`sig`/`ts`/`label`/`hardware_backed`）
+- `BIND_ALG = "p256"` —— 不要发 `ed25519`（见主仓文档 §10）
+- 5 条新测试：标准字母表、256 字节往返、payload 三字段解出正确长度、内层 JSON 键名对齐 core、
+  JSON 控制字符转义
+
+### P2 未处理的（记录在案）
+
+- `s == n/2` 的注释说「不可达」—— 已确认措辞有误导性，但改注释不影响行为，留待下一批
+- `verifyChallenge` 对畸形公钥抛异常、对畸形签名返回 `false` 的不对称 —— 同上
+- `DeviceKeyPair` / `BindEnvelope` 不 copy `ByteArray` —— 同上
+- 提交历史里有 `MUTANT:` 和空提交 —— 分支已删，main 上是 squash 后的合并提交

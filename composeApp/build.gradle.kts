@@ -202,9 +202,20 @@ kotlin {
             // 这个 artifact 的 jvm 变体只做一件事：用 ServiceLoader 把
             // `providers.jdk.DefaultJdkSecurityProvider` 换成一个 BouncyCastle 实例
             // （`BcDefaultJdkSecurityProvider`，运行时依赖 bcprov-jdk18on），于是 JDK 后端在
-            // 旧系统上也能协商 X25519。桌面**不加**它：JDK 17 自带 XDH，而 JDK 后端在发现
-            // 多个 DefaultJdkSecurityProvider 时会直接 error（provider-jdk 的 `defaultProvider`
-            // 有 `size > 1` 检查），一个就够了。
+            // 旧系统上也能协商 X25519。
+            //
+            // 桌面**不加**它，理由只是**包体**：bcprov 8.2MB，而桌面用 JDK 自带的 XDH
+            // （JDK 11+）就够了。审查 P1-2 纠正过这里原先的理由 —— 原注释说「加桌面会触发
+            // provider-jdk 的 `size > 1` 检查」，那是错的：实测
+            // `cryptography-provider-jdk-jvm-0.6.0.jar` 的 `META-INF/services/` 下只有
+            // `CryptographyProviderContainer`，没有 `DefaultJdkSecurityProvider`，加桌面也
+            // 只有一个。那个检查针对的是两个 *SecurityProvider* 实现并存，不是 bcprov 这个
+            // 纯算法库。
+            //
+            // 副作用：桌面没有 bcprov，`AdminBindCrypto.devicePublicKey()`（私钥反推公钥）
+            // 在 JDK 后端会抛 not-supported —— 库的 `BouncyCastleBridge.deriveEcPublicKey`
+            // 自带 G·d，只等 classpath 上出现 bcprov。将来桌面真需要这个方法时，加一行
+            // `implementation("org.bouncycastle:bcprov-jdk18on:1.83")` 即可，不必自己写点乘。
             implementation("dev.whyoleg.cryptography:cryptography-provider-jdk-bc:0.6.0")
         }
 

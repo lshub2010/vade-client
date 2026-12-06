@@ -65,6 +65,7 @@ import dev.whyoleg.cryptography.algorithms.SHA256
 import dev.whyoleg.cryptography.algorithms.XDH
 import dev.whyoleg.cryptography.operations.IvAuthenticatedCipher
 import dev.whyoleg.cryptography.random.CryptographyRandom
+import kotlin.io.encoding.Base64
 
 /**
  * B7 · 设备绑定的密码学原语（P-256 设备密钥、X25519/HKDF/AES-GCM 封包）。
@@ -117,18 +118,38 @@ object AdminBindCrypto {
     //: 未压缩点的首字节（SEC 1 §2.3.3；core 只认 `raw[:1] == b"\x04"`）。
     const val UNCOMPRESSED_POINT_TAG: Byte = 0x04
 
+    /**
+     * 签名算法名，进内层 JSON 的 `alg` 字段。
+     *
+     * core 的 `_device_key()`（`bind.py:347-355`）接受 `p256` / `es256` / `ecdsa-p256`，
+     * 统一归一化成 `p256`。我们发 `p256` —— 最短、且是 core 自己的规范名。
+     *
+     * **不要发 `ed25519`**：见主仓 `docs/design/client-device-crypto-survey.md` §10，
+     * Android 上没有可用的 Ed25519 密钥生成。
+     */
+    const val BIND_ALG: String = "p256"
+
     //: P-256 的阶 n（`auth.py:692` 的 `_P256_N`）。十六进制只是为了和 core 对照方便。
     const val P256_ORDER_HEX: String =
         "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551"
 
-    /** P-256 的阶 n，32 字节大端。 */
-    val P256_ORDER: ByteArray = hexToBytes(P256_ORDER_HEX)
+    /**
+     * P-256 的阶 n，32 字节大端。
+     *
+     * **`internal` 不是 `private`**：测试要拿它做独立裁判（`BigInteger` 比对），但生产
+     * 调用方不该碰得到。原因是 `ByteArray` 可变 —— 一句 `P256_ORDER[0] = 0` 就能让
+     * 全进程的 low-S 判定失效，而这类改动没有任何编译期提示。`isLowS` / `lowSNormalize`
+     * 已经提供了调用方需要的全部能力。
+     */
+    internal val P256_ORDER: ByteArray = hexToBytes(P256_ORDER_HEX)
 
     /**
      * `floor(n / 2)`，32 字节大端 —— core 用 `s > _P256_N // 2` 判定 malleable twin
      * （`auth.py:692`）。从 [P256_ORDER] 右移一位得到，不写第二份字面量。
+     *
+     * 可见性理由同 [P256_ORDER]。
      */
-    val P256_HALF_ORDER: ByteArray = halfOf(P256_ORDER)
+    internal val P256_HALF_ORDER: ByteArray = halfOf(P256_ORDER)
 
     // ------------------------------------------------------------- 结果类型
     /**
@@ -156,6 +177,15 @@ object AdminBindCrypto {
     /**
      * 一个封好的信封，字段名对齐 `bind.complete()` 读的 body（`bind.py:178-180`）：
      * `eph_pub` / `nonce` / `ct`。三个字段都必须 base64 后放进 POST body，**顺序无关**。
+     *
+     * ## 编码契约（审查 P1-6：这段以前没人管，踩中就是静默 401）
+     *
+     * core 的 `_b64()`（`bind.py:419`）是 `base64.b64decode(value, validate=True)` ——
+     * **标准 base64 字母表**（`+` `/` `=`）。用 URL-safe 变体（`-` `_`）会被直接判
+     * `BIND_UNAUTHORIZED`，而且错误信息里不会告诉你是编码问题。
+     *
+     * 所以**不要**自己调 `Base64.UrlSafe`；用 [buildBindPayload] / [encodeField]，
+     * 那里把字母表和 `alg` 一起钉死了。
      */
     data class BindEnvelope(
         val ephPub: ByteArray,
@@ -173,6 +203,30 @@ object AdminBindCrypto {
 
         override fun toString(): String =
             "BindEnvelope(ephPub=${ephPub.size}B, nonce=${nonce.size}B, ciphertext=${ciphertext.size}B)"
+    }
+
+    /**
+     * `POST /admin/bind/complete` 的 body，**每个字段都已经是 core 能直接读的形态**。
+     *
+     * 四个字段名对齐 `bind.py:176-180` 的读取点。除 `ticket` 外全部是**标准 base64**
+     * （见 [encodeField]）。
+     *
+     * 为什么单独一个类型而不是 `Map<String, String>`：字段名和编码一旦写错就是静默 401，
+     * 用类型把「哪些字段、什么编码」固定在编译期，比在调用点拼 map 安全。
+     */
+    data class BindPayload(
+        val ticket: String,
+        val ephPub: String,
+        val nonce: String,
+        val ct: String,
+    ) {
+        /** 直接可序列化成 JSON body 的形态（顺序不影响 core）。 */
+        fun toJsonObject(): Map<String, String> = mapOf(
+            "ticket" to ticket,
+            "eph_pub" to ephPub,
+            "nonce" to nonce,
+            "ct" to ct,
+        )
     }
 
     /** 平台默认 provider（桌面/Android = JDK 后端，浏览器 = WebCrypto），首次调用才解析。 */
@@ -206,24 +260,42 @@ object AdminBindCrypto {
     /**
      * 从 32 字节私钥标量重新导出 65 字节公钥。
      *
-     * ## 平台限制（CI 实测，不是推测）
+     * ## 当前行为（CI 实测）
      *
-     * **JDK 后端不支持这个操作**：库的 `JdkEc$EcPublicKeyDecoder.fromPrivateKey` 直接抛
-     * `IllegalStateException: Getting public key from private key for EC is not supported
-     * in JDK without BouncyCastle APIs`。桌面端跑不了。
+     * 桌面 / Wasm 上调用会抛 `IllegalStateException: Getting public key from private key
+     * for EC is not supported in JDK without BouncyCastle APIs`。**Android 可用**（带了 BC）。
      *
-     * 也就是说：**能用它的只有 Android（带 BC）**。桌面 / Wasm 调用会抛库自己的异常，
-     * 而不是悄悄返回一个错的值。
+     * ## 这不是库的硬限制，是我们的取舍（审查 P1-1 纠正过一次）
+     *
+     * 库**自带** `G·d` 的实现：`cryptography-provider-jdk` 的
+     * `internal/BouncyCastleBridge.deriveEcPublicKey()` 字节码就是
+     * `ECNamedCurveTable.getParameterSpec(curve).getG().multiply(privateKey.s).normalize()`，
+     * 而它的开关只有一条：`isAvailable = Class.forName("org.bouncycastle.jce.ECNamedCurveTable")`
+     * 能不能加载。换句话说 —— **桌面只要 classpath 上有 bcprov，这个方法立刻就能用**，
+     * 不需要我们自己写点乘。
+     *
+     * 我们**没有**给桌面加 bcprov，因为那会让桌面安装包多 8.2MB，而当前零生产调用点
+     * 撑不起这个代价。所以现状是「桌面缺一个依赖」，不是「库做不到」。
+     *
+     * 顺带纠正一个容易传开的误解：给桌面加 bcprov **不会**触发 `provider-jdk` 的
+     * `size > 1` 检查 —— 实测 `cryptography-provider-jdk-jvm-0.6.0.jar` 的
+     * `META-INF/services/` 下只有 `CryptographyProviderContainer`，没有
+     * `DefaultJdkSecurityProvider`。那个检查针对的是同时存在两个 *SecurityProvider*
+     * 实现（例如 JDK 自带 + BC provider 包），不是 bcprov 这个纯算法库。
      *
      * ## 为什么还留着
      *
      * 唯一需要它的场景是「用户重装 App、本地只剩私钥标量，需要重新算出 device_pub」。
      * 那个场景依赖设备密钥的持久化，而持久化还没做（属于后续批次）。所以现在**没有任何
-     * 生产调用点**——保留它是为了那条路走通时不必重新设计，并在签名里就写明这个限制，
-     * 而不是等真机上炸了才发现。
+     * 生产调用点**。保留它是为了那条路走通时不必重新设计，也让「桌面暂不支持」这个
+     * 已知状态有代码位置可挂。
      *
-     * 真要在桌面 / Wasm 上支持，需要纯数学点乘（`G * d`）或 WebCrypto 的
-     * `derivePublicKey`，两者都要额外依赖面，等真有需求再做。
+     * ## 要让它三端都能用，只需
+     *
+     * `desktopMain` 加 `implementation("org.bouncycastle:bcprov-jdk18on:1.83")`，然后把
+     * `AdminBindCryptoTest.devicePublicKeyFailsLoudlyOnTheJdkBackend` 换成
+     * 「重算出的 65 字节 == `generateDeviceKeyPair` 的公钥」。Wasm 侧另说（WebCrypto 的
+     * EC 私钥自带 x/y，但库有没有暴露那条路还没验）。
      */
     suspend fun devicePublicKey(privateKeyRaw: ByteArray): ByteArray {
         require(privateKeyRaw.size == P256_COORD_LEN) {
@@ -483,6 +555,114 @@ object AdminBindCrypto {
             .deriveSecretToByteArray(sharedSecret)
         require(key.size == AES_KEY_LEN) { "HKDF output must be ${AES_KEY_LEN} bytes, got ${key.size}B" }
         return key
+    }
+
+    // ------------------------------------------------------- 编码契约（P1-6）
+
+    /**
+     * 字节 → **标准 base64** 字符串，core 的 `_b64()` 唯一接受的形态。
+     *
+     * core 是 `base64.b64decode(value, validate=True)`（`bind.py:419`）：字母表必须是
+     * `A-Za-z0-9+/`，填充必须是 `=`。`Base64.UrlSafe` 产出的 `-` / `_` 会被直接判
+     * `BIND_UNAUTHORIZED`，而且 core 的错误信息里**不会**提示这是编码问题 —— 排障成本极高。
+     *
+     * 这个函数存在的唯一目的就是把「用哪个字母表」从每个调用点收回到一处。
+     */
+    fun encodeField(raw: ByteArray): String = Base64.Default.encode(raw)
+
+    /**
+     * 组装 `bind.complete()` 的 POST body（`bind.py:173-220`）。
+     *
+     * ## 两层结构（容易搞错的地方）
+     *
+     * 外层是**明文**字段：`ticket` / `eph_pub` / `nonce` / `ct`。
+     * 内层是被 AES-GCM 封住的 JSON：`password` / `device_pub` / `alg` / `sig` / `ts` /
+     * `label` / `hardware_backed`。**`device_pub` 和 `sig` 都在密文里面**，不在外层 ——
+     * core 是 `payload.get("device_pub")`（`bind.py:199`），`payload` 来自
+     * `_open_envelope()` 解出的明文。
+     *
+     * ## 签名签什么
+     *
+     * 签的是 **`session["challenge"]`**（`bind.py:212`），不是这份 JSON、也不是 ts。
+     * challenge 来自 `/admin/bind/hello`，绑定到 `(ticket_hash, 来源 IP /24)` 且 60s 过期
+     * （`bind.py:117-123`）。
+     *
+     * @param ts Unix 秒。core 容忍 ±120s（`MAX_SKEW_S`），超了返回 `BIND_CLOCK_SKEW`。
+     */
+    suspend fun buildBindPayload(
+        fp8: String,
+        ticket: String,
+        password: String,
+        deviceKeyPair: DeviceKeyPair,
+        challenge: ByteArray,
+        kexPub: ByteArray,
+        ts: Long,
+        label: String = "device",
+        hardwareBacked: Boolean = false,
+        nonce: ByteArray = randomNonce(),
+    ): BindPayload {
+        require(ticket.isNotEmpty()) { "ticket must not be empty" }
+        require(password.isNotEmpty()) { "password must not be empty" }
+        require(challenge.size == CHALLENGE_LEN) {
+            "challenge must be ${CHALLENGE_LEN} bytes, got ${challenge.size}B"
+        }
+        val signature = signChallenge(deviceKeyPair.privateKeyRaw, challenge)
+        require(isLowS(signature)) { "signChallenge must always produce a low-S signature" }
+
+        // 内层 JSON。键名和 core 的读取点一一对应，顺序不影响（core 是 dict 取值）。
+        // 手写而不是引 kotlinx.serialization：这个 payload 只有 7 个字段、全是标量，
+        // 为它拉一个序列化框架不值得，而且手写能让「键名对齐 bind.py:196-220」这件事
+        // 直接可见。
+        val inner = buildString {
+            append('{')
+            append("\"password\":").append(jsonString(password))
+            append(",\"device_pub\":").append(jsonString(encodeField(deviceKeyPair.publicKeyRaw)))
+            append(",\"alg\":").append(jsonString(BIND_ALG))
+            append(",\"sig\":").append(jsonString(encodeField(signature)))
+            append(",\"ts\":").append(ts)
+            append(",\"label\":").append(jsonString(label))
+            append(",\"hardware_backed\":").append(hardwareBacked)
+            append('}')
+        }.encodeToByteArray()
+
+        val envelope = sealEnvelope(
+            fp8 = fp8,
+            ticket = ticket,
+            challenge = challenge,
+            kexPub = kexPub,
+            plaintext = inner,
+            nonce = nonce,
+        )
+
+        // 外层：明文四字段，全部标准 base64（ticket 是 ASCII 原样，不是 base64）。
+        return BindPayload(
+            ticket = ticket,
+            ephPub = encodeField(envelope.ephPub),
+            nonce = encodeField(envelope.nonce),
+            ct = encodeField(envelope.ciphertext),
+        )
+    }
+
+    /** 最小的 JSON 字符串转义。只处理 JSON 规范要求转义的字符，不做美化。 */
+    private fun jsonString(value: String): String = buildString {
+        append('"')
+        for (ch in value) {
+            when (ch) {
+                '"' -> append("\\\"")
+                '\\' -> append("\\\\")
+                '\n' -> append("\\n")
+                '\r' -> append("\\r")
+                '\t' -> append("\\t")
+                '\b' -> append("\\b")
+                '\u000C' -> append("\\f")
+                else -> if (ch.code < 0x20) {
+                    append("\\u").append(ch.code.toString(16).padStart(4, '0'))
+                } else {
+                    append(ch)
+                }
+            }
+        }
+        append('"')
     }
 
     /**
