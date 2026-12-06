@@ -571,6 +571,14 @@ class AdminBindFlow(
                 method = HttpMethod.Post
                 header(HttpHeaders.Accept, ContentType.Application.Json.toString())
                 if (ticketHeader != null) header(HEADER_BIND_TICKET, ticketHeader)
+                // 显式写 header，不只靠 `contentType()`：
+                //   `contentType()` 在 Ktor 3.6.1 里只设 `body.contentType`，而 core 的
+                //   `preauth_gate` 读的是 **HTTP header** `request.headers.get("content-type")`
+                //   （`app.py:1045`）。真实引擎（CIO/OkHttp）序列化时会把 body.contentType
+                //   合进 header，所以只写 `contentType()` 在生产上能过——但那依赖引擎行为，
+                //   在 MockEngine 里 header 就是 null（实测 `headers keys = [Accept]`），
+                //   测试根本断言不到。两处都写，谁读都拿得到。
+                header(HttpHeaders.ContentType, ContentType.Application.Json.toString())
                 contentType(ContentType.Application.Json)
                 setBody(body)
             }

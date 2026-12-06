@@ -396,7 +396,17 @@ class AdminBindFlowTest : IsolatedPreferencesTest() {
 
         // ---- info：ticket 在 header、body 是 {}、不带 Origin --------------------
         assertEquals(ticket, infoRequest.headers["x-bind-ticket"], "info 的 ticket 必须走 header")
-        assertEquals("application/json", contentTypeOf(infoRequest))
+        // 诊断：core 的 preauth_gate 读的是 HTTP header（app.py:1045），
+        // 而 Ktor 把 Content-Type 从 headers 挪到 body.contentType（探针实测：
+        // 即使显式 header(...) 也读不到）。所以这里同时看两处，并把现场打进消息。
+        val infoCt = contentTypeOf(infoRequest)
+        assertEquals(
+            "application/json",
+            infoCt,
+            "Content-Type 必须可读；现场：body.contentType=${infoRequest.body.contentType} " +
+                "headers=${infoRequest.headers.entries().map { it.key to it.value }} " +
+                "bodyClass=${infoRequest.body::class.simpleName}",
+        )
         assertEquals("{}", requestBody(infoRequest))
         assertNull(infoRequest.headers[HttpHeaders.Origin], "裸客户端不该伪造 Origin")
         assertNull(submitRequest.headers[HttpHeaders.Origin])
