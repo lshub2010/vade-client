@@ -166,6 +166,17 @@ kotlin {
             implementation("com.composables:icons-tabler-cmp:2.2.1")
             implementation("com.composables:icons-tabler-outline-cmp:2.2.1")
             implementation("com.composables:icons-tabler-filled-cmp:2.2.1")
+            // B7 · /admin/bind 的封包与签名（AdminBindCrypto.kt）。0.6.0 是当前稳定线，
+            // 三处事实都对着发布物核过（不是"听说"）：
+            //  - `cryptography-core` 的 metadataApiElements/jvmApiElements 把
+            //    `cryptography-bigint` / `cryptography-random` / `kotlinx-io-core` 声明为 **api**
+            //    依赖，所以 `CryptographyRandom.Default.nextBytes()` 在 commonMain 直接可用
+            //    （桌面 = SecureRandom，wasm = crypto.getRandomValues）；
+            //  - `cryptography-provider-optimal` 有 jvm / wasmJs 两个变体（wasm 走 WebCrypto），
+            //    jvm 变体的 runtime 依赖是 `cryptography-provider-jdk`，即桌面用 JDK 后端；
+            //  - 所有操作都是 suspend，三个目标都能编译同一份代码。
+            implementation("dev.whyoleg.cryptography:cryptography-core:0.6.0")
+            implementation("dev.whyoleg.cryptography:cryptography-provider-optimal:0.6.0")
         }
 
         desktopMain.dependencies {
@@ -187,6 +198,14 @@ kotlin {
             // OkHttp engine: the Android-recommended engine, backed by the platform's
             // connection pool and already on the classpath via activity-compose transitives.
             implementation("io.ktor:ktor-client-okhttp:3.6.1")
+            // B7 · XDH 是 API 33 才进的 JCA（X25519 KeyAgreement），而本模块 minSdk = 24。
+            // 这个 artifact 的 jvm 变体只做一件事：用 ServiceLoader 把
+            // `providers.jdk.DefaultJdkSecurityProvider` 换成一个 BouncyCastle 实例
+            // （`BcDefaultJdkSecurityProvider`，运行时依赖 bcprov-jdk18on），于是 JDK 后端在
+            // 旧系统上也能协商 X25519。桌面**不加**它：JDK 17 自带 XDH，而 JDK 后端在发现
+            // 多个 DefaultJdkSecurityProvider 时会直接 error（provider-jdk 的 `defaultProvider`
+            // 有 `size > 1` 检查），一个就够了。
+            implementation("dev.whyoleg.cryptography:cryptography-provider-jdk-bc:0.6.0")
         }
 
         wasmJsMain.dependencies {
