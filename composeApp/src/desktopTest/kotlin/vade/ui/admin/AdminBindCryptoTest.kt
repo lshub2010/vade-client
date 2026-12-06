@@ -269,6 +269,8 @@ class AdminBindCryptoTest {
         assertFailsWith<IllegalArgumentException>("challenge 必须是 32 字节") {
             AdminBindCrypto.bindAad(fp8, ticket, hex("a1".repeat(16)), serverPublic)
         }
+
+        Unit
     }
 
     // ------------------------------------------------------------------ HKDF
@@ -284,6 +286,8 @@ class AdminBindCryptoTest {
         assertFailsWith<IllegalArgumentException> {
             AdminBindCrypto.envelopeKey(ByteArray(16))
         }
+
+        Unit
     }
 
     // -------------------------------------------------- 跨实现：解 Python 封的信封
@@ -438,6 +442,8 @@ class AdminBindCryptoTest {
                 nonce = nonce, ciphertext = hex("44".repeat(15)),
             )
         }
+
+        Unit
     }
 
     // ------------------------------------------------------------ 设备密钥
@@ -550,6 +556,8 @@ class AdminBindCryptoTest {
         assertFailsWith<IllegalArgumentException> {
             AdminBindCrypto.verifyChallenge(wrongTag, challenge, deviceSignatureLow)
         }
+
+        Unit
     }
 
     @Test
@@ -561,6 +569,8 @@ class AdminBindCryptoTest {
         assertFailsWith<IllegalArgumentException>("challenge 不是 32 字节") {
             AdminBindCrypto.signChallenge(keyPair.privateKeyRaw, hex("a1".repeat(31)))
         }
+
+        Unit
     }
 
     // ----------------------------------------------------------------- 工具
