@@ -1,6 +1,7 @@
 package vade.ui.admin
 
 import dev.whyoleg.cryptography.CryptographyProvider
+import dev.whyoleg.cryptography.algorithms.SHA256
 import dev.whyoleg.cryptography.algorithms.XDH
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
@@ -54,7 +55,21 @@ import vade.ui.testutil.IsolatedPreferencesTest
 class AdminBindFlowTest : IsolatedPreferencesTest() {
 
     // ------------------------------------------------------------------ 夹具
-    private val fp8 = "9f2c4b7e1a3d5c60"
+
+    /**
+     * core 的 Ed25519 公钥（`identity.py:50-56` 的 `core_pub`），32 字节固定值。
+     *
+     * **必须是真字节而不是随便填**：`fp8` 的定义是 `SHA-256(core_pub)[:16]`
+     * （`identity.py:92`），生产代码现在会拿响应里的 `core_pub` 重算 fp8 并比对。
+     * fixture 里两者对不上，所有成功路径都会红在「fp8 与 core_pub 不符」。
+     */
+    private val corePub = ByteArray(32) { (it * 7 + 11).toByte() }
+
+    /** `fp8 = SHA-256(core_pub)[:16]`，用生产同一个 provider 算，**不是写死的字面量**。 */
+    private val fp8: String = runBlocking {
+        val digest = CryptographyProvider.Default.get(SHA256).hasher().hash(corePub)
+        digest.joinToString("") { (it.toInt() and 0xFF).toString(16).padStart(2, '0') }.take(16)
+    }
 
     /** 26 字符，全部取自 core 的 ticket 字母表（无 0/O/1/I）。 */
     private val ticket = "ABCD2345EFGH6789JKLM2345PQ"
@@ -116,8 +131,9 @@ class AdminBindFlowTest : IsolatedPreferencesTest() {
         fp8Value: String = fp8,
         kexPub: ByteArray = serverKexPub,
         challengeValue: ByteArray = challenge,
+        corePubValue: ByteArray = corePub,
     ): String = buildJsonObject {
-        put("core_pub", Base64.Default.encode(ByteArray(32) { 1 }))
+        put("core_pub", Base64.Default.encode(corePubValue))
         put("fp8", fp8Value)
         put("kex_pub", Base64.Default.encode(kexPub))
         put("challenge", Base64.Default.encode(challengeValue))
@@ -230,9 +246,9 @@ class AdminBindFlowTest : IsolatedPreferencesTest() {
 
     @Test
     fun uppercaseHexInTheFingerprintIsNormalisedToLowercase() {
-        val parsed = assertNotNull(
-            parseBindUri("vade://bind?h=$host&fp=9F2C4B7E1A3D5C60&t=$ticket&v=1"),
-        )
+        // 用夹具 fp8 的大写形式，而不是写死的字面量 —— fp8 现在是 core_pub 的哈希算出来的。
+        val upper = fp8.uppercase()
+        val parsed = assertNotNull(parseBindUri("vade://bind?h=$host&fp=$upper&t=$ticket&v=1"))
         assertEquals(fp8, parsed.fp8, "hex 大小写不敏感；进 BindUri 的必须是规范小写")
     }
 
@@ -449,12 +465,81 @@ class AdminBindFlowTest : IsolatedPreferencesTest() {
         assertTrue(AdminBindCrypto.isLowS(signature), "core 只接受 low-S 签名")
     }
 
+    /**
+     * 手输 ticket 没有 fp 可钉；AAD 必须用 **info 返回的 fp8**，而不是客户端猜的值。
+     *
+     * 这条以前只 `assertIs<Success>` —— 假绿。信封解不开、AAD 用错 fp8 都会「成功」。
+     * 现在真把 `ct` 解开，断言内层 JSON 的 `password` / `ts`，并验证**用错 fp8 解不开**。
+     */
     @Test
-    fun aTicketOnlyBindPinsTheFingerprintReportedByInfo() = runBlocking {
-        // 手输 ticket 没有 fp 可钉；AAD 必须用 info 返回的 fp8，而不是一个客户端猜测值。
-        val result = bindWith(expectedFp8 = null)
+    fun aTicketOnlyBindSealsTheEnvelopeWithTheFp8FromInfo() = runBlocking {
+        val keys = AdminBindCrypto.generateDeviceKeyPair()
+        val captured = mutableListOf<String>()
+        var submitBody: String? = null
+        val flow = scriptedCore(
+            onRequest = { request ->
+                captured += request.url.encodedPath
+                if (request.url.encodedPath == "/admin/bind") {
+                    submitBody = (request.body as? TextContent)?.text
+                }
+            },
+        )
 
-        assertIs<BindResult.Success>(result, "没有 expectedFp8 也应当能绑定，实际 $result")
+        val result = flow.bind(
+            host = host,
+            ticket = ticket,
+            password = password,
+            deviceKeyPair = keys,
+            expectedFp8 = null,
+        )
+
+        val success = assertIs<BindResult.Success>(result, "没有 expectedFp8 也应当能绑定，实际 $result")
+        assertEquals(listOf("/admin/bind/info", "/admin/bind"), captured)
+        assertTrue(success.session.accessToken.isNotEmpty(), "成功必须带回 access token")
+
+        // 用生产同一个 openEnvelope 反解 —— 光看「有 ct 字段」等于没验。
+        val body = assertNotNull(submitBody, "第二个请求必须带 body")
+        val outer = AdminJson.parseToJsonElement(body).jsonObject
+        val ephPub = Base64.Default.decode(outer.getValue("eph_pub").jsonPrimitive.content)
+        val nonce = Base64.Default.decode(outer.getValue("nonce").jsonPrimitive.content)
+        val ciphertext = Base64.Default.decode(outer.getValue("ct").jsonPrimitive.content)
+
+        val plaintext = AdminBindCrypto.openEnvelope(
+            fp8 = fp8,
+            ticket = ticket,
+            challenge = challenge,
+            kexPub = serverKexPub,
+            recipientPrivateRaw = serverKexPriv,
+            ephPub = ephPub,
+            nonce = nonce,
+            ciphertext = ciphertext,
+        )
+        val inner = AdminJson.parseToJsonElement(plaintext.decodeToString()).jsonObject
+        assertEquals(password, inner.getValue("password").jsonPrimitive.content, "内层必须带对密码")
+        assertEquals(
+            AdminBindCrypto.P256_PUB_KEY_LEN,
+            Base64.Default.decode(inner.getValue("device_pub").jsonPrimitive.content).size,
+            "内层必须带 65B 设备公钥",
+        )
+        assertEquals("p256", inner.getValue("alg").jsonPrimitive.content)
+
+        // 反向证明 AAD 真的用了 info 的 fp8：换一个 fp8 就解不开。
+        var failedWithWrongFp8 = false
+        try {
+            AdminBindCrypto.openEnvelope(
+                fp8 = "0000000000000000",
+                ticket = ticket,
+                challenge = challenge,
+                kexPub = serverKexPub,
+                recipientPrivateRaw = serverKexPriv,
+                ephPub = ephPub,
+                nonce = nonce,
+                ciphertext = ciphertext,
+            )
+        } catch (expected: Throwable) {
+            failedWithWrongFp8 = true
+        }
+        assertTrue(failedWithWrongFp8, "AAD 里必须钉住 info 的 fp8，换掉就该解不开")
         Unit
     }
 
@@ -591,11 +676,92 @@ class AdminBindFlowTest : IsolatedPreferencesTest() {
         Unit
     }
 
+    /**
+     * `INVALID_ARGUMENT`（`schema/errors.json:12`，HTTP 400）。
+     *
+     * core 在 `bind.py:370`（解不开信封）、`app.py:789-796`（body 不是 JSON object）、
+     * `app.py:1533`（未知字段）都会抛它。修之前客户端没有这条，会落进 `Protocol(code=...)`
+     * 那条兜底 —— 调用方拿不到「是我们发错了」这个信号。
+     */
+    @Test
+    fun invalidArgumentMapsToItsOwnError() = runBlocking {
+        val flow = scriptedCore(
+            info = HttpStatusCode.BadRequest to errorJson("INVALID_ARGUMENT", "envelope malformed"),
+        )
+
+        val result = flow.bind(
+            host = host,
+            ticket = ticket,
+            password = password,
+            deviceKeyPair = AdminBindCrypto.generateDeviceKeyPair(),
+            expectedFp8 = null,
+        )
+
+        assertEquals(BindResult.Failure(BindError.InvalidArgument), result)
+        Unit
+    }
+
+    /** 没有 `code` 字段的裸 400 也要认成 [BindError.InvalidArgument]，不能落进 Protocol。 */
+    @Test
+    fun aBare400WithoutACodeStillMeansInvalidArgument() = runBlocking {
+        val flow = scriptedCore(
+            info = HttpStatusCode.BadRequest to "not json at all",
+        )
+
+        val result = flow.bind(
+            host = host,
+            ticket = ticket,
+            password = password,
+            deviceKeyPair = AdminBindCrypto.generateDeviceKeyPair(),
+            expectedFp8 = null,
+        )
+
+        assertEquals(BindResult.Failure(BindError.InvalidArgument), result)
+        Unit
+    }
+
+    /**
+     * URI 里的 `fp`（二维码带来，可信）与响应里的 `fp8` 不符 → 中止。
+     *
+     * 注意这里响应里的 `fp8` 本身是**自洽**的（就是 `core_pub` 的哈希），不符的是 URI 里的
+     * `expectedFp8`。这才是「扫的码和连上的 core 不是同一台」。
+     */
     @Test
     fun aPinnedFingerprintMismatchAbortsBeforeTheSecondRequest() = runBlocking {
         val paths = mutableListOf<String>()
         val flow = scriptedCore(
-            info = HttpStatusCode.OK to infoJson(fp8Value = "0123456789abcdef"),
+            info = HttpStatusCode.OK to infoJson(),
+            onRequest = { paths += it.url.encodedPath },
+        )
+
+        val result = flow.bind(
+            host = host,
+            ticket = ticket,
+            password = password,
+            deviceKeyPair = AdminBindCrypto.generateDeviceKeyPair(),
+            expectedFp8 = "0123456789abcdef",
+        )
+
+        assertEquals(BindResult.Failure(BindError.FingerprintMismatch), result)
+        assertEquals(listOf("/admin/bind/info"), paths, "指纹不符时不许提交密码封装")
+    }
+
+    /**
+     * **P0 回归**：`fp8` 必须真的是 `SHA-256(core_pub)[:16]`（`identity.py:92`）。
+     *
+     * 修之前这里只比「URI 的 fp」和「响应的 fp8」两个**服务端可控字符串** —— 中间人同时
+     * 伪造 `fp8` 与 `kex_pub` 就能过，指纹钉形同虚设。现在必须拿 `core_pub` 重算。
+     *
+     * 这条测试造一个**自洽的假身份**：`core_pub` 是攻击者的公钥，`fp8` 也按它算 ——
+     * 响应内部完全自洽，只有「URI 里钉的 fp 属于真 core」这一层能挡住。
+     */
+    @Test
+    fun aResponseWhoseFp8DoesNotMatchItsOwnCorePubIsRejected() = runBlocking {
+        val paths = mutableListOf<String>()
+        // 攻击者公钥 + 声称的 fp8 是**真 core 的** fp8 → 内部矛盾，必须拒。
+        val attackerCorePub = ByteArray(32) { 0x5A }
+        val flow = scriptedCore(
+            info = HttpStatusCode.OK to infoJson(corePubValue = attackerCorePub, fp8Value = fp8),
             onRequest = { paths += it.url.encodedPath },
         )
 
@@ -607,8 +773,12 @@ class AdminBindFlowTest : IsolatedPreferencesTest() {
             expectedFp8 = fp8,
         )
 
-        assertEquals(BindResult.Failure(BindError.FingerprintMismatch), result)
-        assertEquals(listOf("/admin/bind/info"), paths, "指纹不符时不许提交密码封装")
+        assertTrue(
+            result is BindResult.Failure,
+            "fp8 与 core_pub 不符必须在 info 阶段就失败，实际：$result",
+        )
+        assertEquals(listOf("/admin/bind/info"), paths, "指纹自证失败时不许提交密码封装")
+        Unit
     }
 
     // ========================================================= ⑥ Network / Protocol

@@ -46,6 +46,8 @@
  */
 package vade.ui.admin
 
+import dev.whyoleg.cryptography.CryptographyProvider
+import dev.whyoleg.cryptography.algorithms.SHA256
 import io.ktor.client.HttpClient
 import io.ktor.client.request.header
 import io.ktor.client.request.request
@@ -267,6 +269,18 @@ sealed interface BindError {
     data object OriginMismatch : BindError
 
     data object FingerprintMismatch : BindError
+
+    /**
+     * `INVALID_ARGUMENT`（`schema/errors.json:12`，HTTP 400）—— 请求体形状/内容不合法。
+     *
+     * core 会在这个码下面抛的具体场景：`bind.py:370` 解不开信封、`app.py:789-796` body 不是
+     * JSON object、`app.py:1533` 有未知字段。**都是「客户端发错了」，重试没用**，得先修
+     * 请求或升级版本。
+     *
+     * 单独一条而不是并进 [Protocol]：`Protocol` 表示「响应不符合契约」（可能是对方的问题），
+     * 而这个是「我们发的东西被明确拒绝」（大概率是我们自己的问题），排查方向相反。
+     */
+    data object InvalidArgument : BindError
 
     /** 传输层失败；[message] 已截断到 core 的错误文案上限（300），不含任何凭据。 */
     data class Network(val message: String) : BindError
@@ -505,13 +519,22 @@ class AdminBindFlow(
         val challenge: ByteArray,
     )
 
-    private fun parseInfo(text: String): BindInfo {
+    private suspend fun parseInfo(text: String): BindInfo {
         val obj = text.asJsonObject("bind/info")
-        // core_pub / hello_sig 不参与本棒的后续计算，但必须按契约解出来 —— 解不开的响应
-        // 不是 core，后面的信封也没有意义。
-        decodeBase64Field(obj, "core_pub", ED25519_PUBLIC_KEY_LEN)
+        // core_pub 必须解出来**并且**参与校验：`fp8 = SHA-256(core_pub)[:16]`
+        // （`identity.py:92`）。只比 URI 的 fp 与响应里的 fp8 是**假指纹钉** —— 两个都是
+        // 服务端可控字符串，攻击者同时伪造 fp8 和 kex_pub 就能过。真正的锚是 core_pub。
+        val corePub = decodeBase64Field(obj, "core_pub", ED25519_PUBLIC_KEY_LEN)
         val fp8 = canonicalFp8(requireString(obj, "fp8"))
             ?: throw ProtocolFailure("bind/info 的 fp8 不是 $FP8_LENGTH 位 hex")
+        // 自证：响应里的 fp8 必须真的是 core_pub 的哈希。不符说明响应被篡改（或不是 core）。
+        val derivedFp8 = deriveFp8(corePub)
+        if (derivedFp8 != fp8) {
+            throw ProtocolFailure(
+                "bind/info 的 fp8 与 core_pub 不符（core_pub 算出 $derivedFp8，响应声称 $fp8）—— " +
+                    "响应可能被篡改",
+            )
+        }
         val kexPub = decodeBase64Field(obj, "kex_pub", AdminBindCrypto.X25519_KEY_LEN)
         val challenge = decodeBase64Field(obj, "challenge", AdminBindCrypto.CHALLENGE_LEN)
         obj.requiredBoolean("setup_required")
@@ -618,12 +641,16 @@ class AdminBindFlow(
             "OVERLOADED" -> BindError.Overloaded
             "AUTH_FAILED" -> BindError.AuthFailed
             "ORIGIN_MISMATCH" -> BindError.OriginMismatch
-            else -> when (status) {
+            "INVALID_ARGUMENT" -> BindError.InvalidArgument
+            // 未知码要原样保留（排障用），所以 400 兜底只在**没有 code** 时生效。
+            null -> when (status) {
+                400 -> BindError.InvalidArgument
                 401 -> BindError.Unauthorized
                 423 -> BindError.SetupLocked
                 429 -> BindError.Overloaded
                 else -> BindError.Protocol(code, message ?: "管理面返回 HTTP $status")
             }
+            else -> BindError.Protocol(code, message ?: "管理面返回 HTTP $status")
         }
     }
 
@@ -675,6 +702,33 @@ private fun decodeBase64Field(obj: JsonObject, name: String, expectedSize: Int):
         throw ProtocolFailure("字段 '$name' 必须是 $expectedSize 字节，实际 ${raw.size}B")
     }
     return raw
+}
+
+/**
+ * `fp8 = SHA-256(core_pub)[:16]`（`core/vade/admin/identity.py:92`）—— **客户端自己算**。
+ *
+ * 这是整个绑定流程唯一的身份锚：URI 里的 `fp` 来自二维码（用户信任的通道），而响应里的
+ * `fp8` 是服务端自己写的。**只比这两个字符串等于没验** —— 中间人可以同时返回伪造的
+ * `fp8` 与 `kex_pub`。必须拿响应里的 `core_pub` 重算一次，才能把「我连的是二维码里那台
+ * core」这件事钉死。
+ *
+ * 用 B7 同一个 provider（桌面/Android = JDK 后端，浏览器 = WebCrypto），不引入新依赖。
+ */
+private suspend fun deriveFp8(corePubRaw: ByteArray): String {
+    val digest = CryptographyProvider.Default.get(SHA256).hasher().hash(corePubRaw)
+    return digest.toHexString().take(FP8_LENGTH)
+}
+
+/** 小写 hex；只给 [deriveFp8] 用，避免为一行转十六进制再引一个依赖。 */
+private fun ByteArray.toHexString(): String {
+    val digits = "0123456789abcdef"
+    return buildString(size * 2) {
+        for (byte in this@toHexString) {
+            val value = byte.toInt() and 0xFF
+            append(digits[value ushr 4])
+            append(digits[value and 0x0F])
+        }
+    }
 }
 
 /** `fp8` 规范化：16 个 hex，大小写不敏感（hex 本身不区分），统一小写。 */
