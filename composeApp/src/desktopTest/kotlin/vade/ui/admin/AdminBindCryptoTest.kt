@@ -104,6 +104,9 @@ class AdminBindCryptoTest {
     private val halfDec =
         "57896044605178124381348723474703786764998477612067880171211129530534256022184"
 
+    /** `floor(n/2)` 的十六进制形态，给「构造边界签名」那些测试用（它们要拼字节）。 */
+    private val halfHex = "7fffffff800000007fffffffffffffffde737d56d38bcf4279dce5617e3192a8"
+
     /**
      * core 风格签名的一份样本：P-256/SHA-256 over [challenge]，raw `r || s`，已 low-S。
      * `DEV_PUB` 是它的公钥（65 字节未压缩点）；`DEV_SIG_HIGH` 是同一个签名的 high-S 孪生
@@ -622,28 +625,6 @@ class AdminBindCryptoTest {
         val privateKey = keyPair.privateKey.encodeToByteArray(XDH.PrivateKey.Format.RAW)
         return publicKey to privateKey
     }
-}
-
-// 文件私有的小工具：测试要自己读/写 hex（生产侧那两个是 private，不该为了测试开放）。
-private val SECURE_RANDOM = SecureRandom()
-
-private fun hex(text: String): ByteArray {
-    require(text.length % 2 == 0) { "hex string must have an even length" }
-    return ByteArray(text.length / 2) { index ->
-        text.substring(index * 2, index * 2 + 2).toInt(16).toByte()
-    }
-}
-
-private fun ByteArray.hex(): String =
-    joinToString("") { byte -> (byte.toInt() and 0xFF).toString(16).padStart(2, '0') }
-
-/** 32 字节大端、左补零；`toByteArray()` 会带符号位字节，所以不能直接用。 */
-private fun BigInteger.toFixed32(): ByteArray {
-    val raw = toByteArray()
-    val magnitude = if (raw.size > 32 && raw[0] == 0.toByte()) raw.copyOfRange(1, raw.size) else raw
-    require(magnitude.size <= 32) { "value does not fit in 32 bytes" }
-    return ByteArray(32 - magnitude.size) + magnitude
-
     // ------------------------------------------------- 编码契约（审查 P1-6）
     // core 的 _b64 是 base64.b64decode(validate=True)：只认标准字母表。
     // 这组测试钉住「我们发出去的每个字段 core 都能解」。
@@ -764,11 +745,40 @@ private fun BigInteger.toFixed32(): ByteArray {
 
             // 解出来必须能被 Python 的 json.loads 吃下 —— 这里用最简单的结构性检查：
             // 引号必须成对且转义正确，控制字符必须以 \u00XX 出现。
-            assertFalse(plaintext.contains("\u0001"), "0x01 必须转义成 \\u0001，不能原样出现")
-            assertTrue(plaintext.contains("\\u0001"), "0x01 必须以 \\u0001 形式出现")
+            val rawControl = 0x01.toChar()
+            assertFalse(
+                plaintext.contains(rawControl),
+                "0x01 必须转义，不能以原始控制字符出现在 JSON 里",
+            )
+            assertTrue(
+                plaintext.contains("\\u0001"),
+                "0x01 必须以 \\u0001 形式出现，实际：$plaintext",
+            )
 
             Unit
         }
     }
 
+
+}
+
+// 文件私有的小工具：测试要自己读/写 hex（生产侧那两个是 private，不该为了测试开放）。
+private val SECURE_RANDOM = SecureRandom()
+
+private fun hex(text: String): ByteArray {
+    require(text.length % 2 == 0) { "hex string must have an even length" }
+    return ByteArray(text.length / 2) { index ->
+        text.substring(index * 2, index * 2 + 2).toInt(16).toByte()
+    }
+}
+
+private fun ByteArray.hex(): String =
+    joinToString("") { byte -> (byte.toInt() and 0xFF).toString(16).padStart(2, '0') }
+
+/** 32 字节大端、左补零；`toByteArray()` 会带符号位字节，所以不能直接用。 */
+private fun BigInteger.toFixed32(): ByteArray {
+    val raw = toByteArray()
+    val magnitude = if (raw.size > 32 && raw[0] == 0.toByte()) raw.copyOfRange(1, raw.size) else raw
+    require(magnitude.size <= 32) { "value does not fit in 32 bytes" }
+    return ByteArray(32 - magnitude.size) + magnitude
 }
