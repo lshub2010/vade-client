@@ -103,7 +103,7 @@ object AdminTokenStore {
      *   绝对过期时间 = `nowSeconds + session.expiresIn`。
      * @return 实际写下去的那份记录（调用方可以立刻用它判断过期）。
      */
-    fun store(session: BindSession, nowSeconds: Long = epochNowSeconds()): AdminTokens {
+    fun store(session: BindSession, nowSeconds: Long = tokenStoreNowSeconds()): AdminTokens {
         require(session.deviceId.isNotBlank()) { "deviceId must not be blank" }
         require(session.accessToken.isNotBlank()) { "accessToken must not be blank" }
         require(session.refreshToken.isNotBlank()) { "refreshToken must not be blank" }

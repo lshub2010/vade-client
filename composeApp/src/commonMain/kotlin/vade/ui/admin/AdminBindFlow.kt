@@ -689,6 +689,13 @@ private fun canonicalHost(text: String): String? {
     return endpoint.baseUrl.substringAfter("://")
 }
 
-/** common-code 的 epoch 秒（与 `SessionRowMapping.epochNowMs` 同一个 `kotlin.time.Clock`）。 */
+/**
+ * 当前 Unix 秒。
+ *
+ * `internal` 而不是 `private`：`AdminTokenStore` 也要用（算 token 过期），而 Kotlin 的
+ * 文件级 `private` 只对本文件可见。同模块内可见即可，不对外暴露。
+ *
+ * 与 `SessionRowMapping.epochNowMs` 同一个 `kotlin.time.Clock`。
+ */
 @OptIn(ExperimentalTime::class)
-private fun epochNowSeconds(): Long = Clock.System.now().toEpochMilliseconds() / 1000
+internal fun epochNowSeconds(): Long = Clock.System.now().toEpochMilliseconds() / 1000
