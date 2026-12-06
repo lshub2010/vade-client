@@ -1,7 +1,12 @@
 package vade.ui.admin
 
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.Headers
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -11,13 +16,14 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import vade.ui.skin.InMemoryPreferenceStore
 import vade.ui.skin.Preferences
+import vade.ui.testutil.IsolatedPreferencesTest
 
 /**
  * B6 · 管理面地址的「解析 + 持久化」验收项。
  *
- * 全部是**行为**断言，不碰网络、不碰窗口、不碰真机偏好：`Preferences.store` 在每个用例前
- * 换成一份新的 [InMemoryPreferenceStore]（`internal set` 同模块可见，与 `IsolatedPreferencesTest`
- * 同一种注入方式），断言只落在内存表里。
+ * 全部是**行为**断言，不碰网络、不碰窗口、不碰真机偏好：`Preferences.store` 由
+ * [IsolatedPreferencesTest] 在每个用例前换成新的 [InMemoryPreferenceStore]、**跑完原样放回**
+ * （不是再塞一个新的——那会把同一 JVM 里后续测试类的 store 永久换掉），断言只落在内存表里。
  *
  * 覆盖八件事：
  *  ① 四种输入形态都解析成同一个规范地址；② 缺省值（无 scheme → http、无端口 → 8444）；
@@ -26,17 +32,7 @@ import vade.ui.skin.Preferences
  *  ⑥ [AdminEndpointPrefs.clear] 之后为 null；⑦ [AdminEndpoint.baseUrl] 不带尾斜杠；
  *  ⑧ 直接构造非法 [AdminEndpoint] 会被 `require` 拦住（构造即校验）。
  */
-class AdminEndpointPrefsTest {
-
-    @BeforeTest
-    fun setUp() {
-        Preferences.store = InMemoryPreferenceStore()
-    }
-
-    @AfterTest
-    fun tearDown() {
-        Preferences.store = InMemoryPreferenceStore()
-    }
+class AdminEndpointPrefsTest : IsolatedPreferencesTest() {
 
     /** 当前注入的存储（断言「真的写了什么」用，不读回真机）。 */
     private fun snapshot(): Map<String, String> =
@@ -384,11 +380,37 @@ class AdminEndpointPrefsTest {
         }
     }
 
+    /**
+     * 真防重斜杠的是 `AdminClient.buildUrl` 的 `trimEnd('/')`，不是「两个字符串相加」。
+     *
+     * 旧写法 `assertEquals("...", endpoint.baseUrl + "/admin/api/skills")` 是恒真的
+     * ——左边就是右边那个表达式的求值结果，证明不了任何事。这里用 MockEngine 走一遍
+     * **真实的** [AdminClient]，断言它实际发出的 URL 只有一个斜杠。
+     */
     @Test
-    fun baseUrlComposedWithAnAdminPathHasExactlyOneSlash() {
-        val endpoint = AdminEndpoint("http", "core.local", 8444)
+    fun theRealClientBuildsExactlyOneSlashBeforeTheAdminPath() = runBlocking {
+        var seenUrl: String? = null
+        val engine = MockEngine { request ->
+            seenUrl = request.url.toString()
+            respond(
+                content = "{}",
+                status = HttpStatusCode.OK,
+                headers = Headers.build { append(HttpHeaders.ContentType, "application/json") },
+            )
+        }
+        val client = AdminClient(
+            baseUrl = AdminEndpoint("http", "core.local", 8444).baseUrl,
+            tokenProvider = { "t" },
+            http = HttpClient(engine),
+        )
 
-        assertEquals("http://core.local:8444/admin/api/skills", endpoint.baseUrl + "/admin/api/skills")
+        client.get("/admin/api/skills", SkillList.wireSerializer)
+
+        assertEquals(
+            "http://core.local:8444/admin/api/skills",
+            seenUrl,
+            "baseUrl 与 path 之间只能有一个斜杠",
+        )
     }
 
     // --- ⑧ 构造即校验 ---------------------------------------------------------
@@ -404,5 +426,21 @@ class AdminEndpointPrefsTest {
         assertFailsWith<IllegalArgumentException> { AdminEndpoint("http", "", 8444) }
         assertFailsWith<IllegalArgumentException> { AdminEndpoint("http", "core.local", 0) }
         assertFailsWith<IllegalArgumentException> { AdminEndpoint("http", "core.local", 65536) }
+    }
+
+    /**
+     * 「构造即校验」要真的成立：`copy()` 会重跑 `init`，所以带空格的 host 也进不来。
+     *
+     * 旧实现只 `require(host.isNotEmpty())`，于是 `copy(host = "a b")` 能造出
+     * `http://a b:8444` —— 一个 Ktor 解析不了的地址，而 KDoc 说的是「构造即校验」。
+     */
+    @Test
+    fun copyCannotSmuggleInAnInvalidHost() {
+        val good = AdminEndpoint("http", "core.local", 8444)
+        assertFailsWith<IllegalArgumentException> { good.copy(host = "a b") }
+        assertFailsWith<IllegalArgumentException> { good.copy(host = "") }
+        assertFailsWith<IllegalArgumentException> { good.copy(host = "[:::]") }
+        // 合法值仍能 copy 过去（收紧不能误伤）。
+        assertEquals("http://[::1]:8444", good.copy(host = "[::1]").baseUrl)
     }
 }
