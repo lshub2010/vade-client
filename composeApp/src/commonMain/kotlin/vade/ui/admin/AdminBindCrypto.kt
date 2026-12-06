@@ -568,7 +568,7 @@ object AdminBindCrypto {
      *
      * 这个函数存在的唯一目的就是把「用哪个字母表」从每个调用点收回到一处。
      */
-    fun encodeField(raw: ByteArray): String = Base64.Default.encode(raw)
+    fun encodeField(raw: ByteArray): String = Base64.UrlSafe.encode(raw)
 
     /**
      * 组装 `bind.complete()` 的 POST body（`bind.py:173-220`）。
