@@ -27,8 +27,6 @@
  */
 package vade.ui.admin
 
-import kotlin.time.Clock
-import kotlin.time.ExperimentalTime
 import vade.ui.skin.Preferences
 
 /**
@@ -103,7 +101,7 @@ object AdminTokenStore {
      *   绝对过期时间 = `nowSeconds + session.expiresIn`。
      * @return 实际写下去的那份记录（调用方可以立刻用它判断过期）。
      */
-    fun store(session: BindSession, nowSeconds: Long = tokenStoreNowSeconds()): AdminTokens {
+    fun store(session: BindSession, nowSeconds: Long = epochNowSeconds()): AdminTokens {
         require(session.deviceId.isNotBlank()) { "deviceId must not be blank" }
         require(session.accessToken.isNotBlank()) { "accessToken must not be blank" }
         require(session.refreshToken.isNotBlank()) { "refreshToken must not be blank" }
@@ -138,7 +136,3 @@ object AdminTokenStore {
         Preferences.write(KEY_EXPIRES_AT, null)
     }
 }
-
-/** common-code 的 epoch 秒（与 `AdminBindFlow` 同一个 `kotlin.time.Clock`）。 */
-@OptIn(ExperimentalTime::class)
-private fun tokenStoreNowSeconds(): Long = Clock.System.now().toEpochMilliseconds() / 1000
