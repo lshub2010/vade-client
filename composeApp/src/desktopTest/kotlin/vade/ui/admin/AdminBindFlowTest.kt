@@ -244,6 +244,42 @@ class AdminBindFlowTest : IsolatedPreferencesTest() {
         }
     }
 
+    /**
+     * **Unicode 大小写扩展不能把非法输入变成合法 ticket**。
+     *
+     * `String.uppercase()` 不是逐字符等长映射：`ß`(U+00DF) → `SS`（1→2 字符）。修之前是
+     * 先 uppercase 再查长度，所以「24 个合法字符 + 一个 `ß`」（25 字符）会扩展成 26 字符
+     * 并通过字母表检查 —— 用户粘进一个非法输入，却静默绑定到**另一个** ticket 上。
+     *
+     * 用 kotlinc 实跑确认过旧实现会返回 `ABCD…2345SS`；现在必须先按 ASCII 拒掉 `ß`。
+     */
+    @Test
+    fun unicodeCaseFoldingCannotGrowAnIllegalTicketIntoALegalOne() {
+        val head = ticket.dropLast(2)                    // 24 字符合法
+        assertNull(
+            normalizeTicket(head + "\u00df"),            // 25 字符，ß 会变成 SS
+            "ß 是 1→2 的大小写扩展，必须拒，不能凑成 26 位",
+        )
+        assertNull(normalizeTicket(ticket.dropLast(1) + "\u212a"), "Kelvin 符号不是 ASCII K")
+        assertNull(normalizeTicket(head + "\u0131"), "土耳其无点 ı 不是 ASCII i")
+        assertNull(normalizeTicket(head + "\u03b1"), "希腊字母 α 必须拒")
+        Unit
+    }
+
+    /** ticket 是单次凭据，但不该出现在日志里 —— `BindUri` / `TicketOnly` 都要脱敏。 */
+    @Test
+    fun neitherBindUriNorTicketOnlyLeaksTheTicketInToString() {
+        val uri = assertNotNull(parseBindUri("vade://bind?h=$host&fp=$fp8&t=$ticket&v=1"))
+        val uriText = uri.toString()
+        assertFalse(uriText.contains(ticket), "BindUri.toString() 不许带 ticket，实际：$uriText")
+        assertTrue(uriText.contains("<redacted>"), "要显式标出脱敏位")
+
+        val only = BindInput.TicketOnly(ticket)
+        val onlyText = only.toString()
+        assertFalse(onlyText.contains(ticket), "TicketOnly.toString() 不许带 ticket，实际：$onlyText")
+        Unit
+    }
+
     @Test
     fun uppercaseHexInTheFingerprintIsNormalisedToLowercase() {
         // 用夹具 fp8 的大写形式，而不是写死的字面量 —— fp8 现在是 core_pub 的哈希算出来的。

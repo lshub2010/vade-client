@@ -130,7 +130,14 @@ data class BindUri(
     val ticket: String,
     /** 只能是 [BIND_URI_VERSION]。 */
     val version: Int,
-)
+) {
+    /**
+     * ticket 是单次凭据（10 分钟、用后即废），但仍不该进日志/崩溃上报。
+     * `data class` 的默认 `toString()` 会原样打出来，所以这里显式覆盖。
+     */
+    override fun toString(): String =
+        "BindUri(host=$host, fp8=$fp8, ticket=<redacted>, version=$version)"
+}
 
 /** 当前唯一支持的 URI 版本（`v=1`）。 */
 const val BIND_URI_VERSION: Int = 1
@@ -149,7 +156,10 @@ sealed interface BindInput {
     data class FromUri(val uri: BindUri) : BindInput
 
     /** 只有一个 ticket：host 与 scheme 由调用方另行提供（手动输入路径）。 */
-    data class TicketOnly(val ticket: String) : BindInput
+    data class TicketOnly(val ticket: String) : BindInput {
+        /** 同 [BindUri.toString]：ticket 不进日志。 */
+        override fun toString(): String = "TicketOnly(ticket=<redacted>)"
+    }
 }
 
 /**
@@ -217,10 +227,20 @@ fun parseBindInput(text: String): BindInput? {
  * 猜错就是一次无谓的失败绑定（还会消耗一次密码尝试的限流额度）。
  */
 fun normalizeTicket(input: String): String? {
+    // 先按 **ASCII** 校验，再转大写 —— 顺序不能反。
+    //
+    // `String.uppercase()` 不是逐字符等长映射：`ß`（U+00DF）会变成 `SS`（1→2），
+    // `ﬁ` 会变成 `FI`，土耳其无点 `ı` 会变成 `I`。先 uppercase 再查长度/字母表，等于让
+    // 这些字符**扩展成合法 ticket**：24 个合法字符 + 一个 `ß` 是 25 字符，转大写后凑满
+    // 26 位并通过字母表检查（已用 kotlinc 实跑确认：`ABCD…2345ß` → `ABCD…2345SS`）。
+    // 那会让用户粘进一个非法输入却静默绑定到另一个 ticket 上。
+    //
+    // 所以：只接受 `[A-Za-z0-9]`，转大写后再验长度与字母表。小写 `a-z` 是唯一允许的
+    // 非字母表字符（手工输入常打小写），由 `uppercase()` 收敛。
     val compact = buildString(input.length) {
         for (ch in input) {
-            // 只吞空白和 ASCII 连字符：其它字符留着让下面的字母表检查去拒。
             if (ch.isWhitespace() || ch == '-') continue
+            if (ch !in 'A'..'Z' && ch !in 'a'..'z' && ch !in '0'..'9') return null
             append(ch)
         }
     }.uppercase()
@@ -594,14 +614,14 @@ class AdminBindFlow(
                 method = HttpMethod.Post
                 header(HttpHeaders.Accept, ContentType.Application.Json.toString())
                 if (ticketHeader != null) header(HEADER_BIND_TICKET, ticketHeader)
-                // 显式写 header，不只靠 `contentType()`：
-                //   `contentType()` 在 Ktor 3.6.1 里只设 `body.contentType`，而 core 的
-                //   `preauth_gate` 读的是 **HTTP header** `request.headers.get("content-type")`
-                //   （`app.py:1045`）。真实引擎（CIO/OkHttp）序列化时会把 body.contentType
-                //   合进 header，所以只写 `contentType()` 在生产上能过——但那依赖引擎行为，
-                //   在 MockEngine 里 header 就是 null（实测 `headers keys = [Accept]`），
-                //   测试根本断言不到。两处都写，谁读都拿得到。
-                header(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+                // Content-Type 只设 `contentType(...)` 这一处，**不要再写 `header(...)`**。
+                //
+                // core 的 `preauth_gate` 读的是 HTTP header（`app.py:1045`），而 Ktor 3.6.1
+                // 的做法是：`contentType()` 把值放到 `body.contentType`，并在序列化时由引擎
+                // 写成真正的请求头；**同时**默认 transform 会从 builder headers 里
+                // `remove("Content-Type")`。所以再写一遍 `header(...)` 是死代码（实测
+                // `headers keys = [Accept]`，`header=null body=application/json`）。
+                // 线上能过是因为引擎把 `body.contentType` 发出去了，不是因为有那行 header。
                 contentType(ContentType.Application.Json)
                 setBody(body)
             }
