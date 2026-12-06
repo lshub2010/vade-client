@@ -14,6 +14,7 @@
 提交（未 push）：
 
 ```
+a8a70b4 docs(b7-bind): 交付报告（协议对照、API 核实、向量来源、静态自检）
 3cc2751 feat(admin): 修正 AdminBindCrypto 测试里的 Byte 赋值与用例措辞
 068dfab feat(admin): 接入 cryptography 0.6.0（core + optimal，Android 另加 BC 后端）
 cea1b3e wip(b7-bind): AdminBindCrypto 初稿（父代理保命提交）
@@ -136,4 +137,9 @@ androidMain: cryptography-provider-jdk-bc:0.6.0
 
 * 只新增 2 个 kt、改 `build.gradle.kts`（+19 行）与新增本报告；`AdminClient.kt` / `AdminApi.kt` / `ProfileScreen.kt` /
   `AdminEndpointPrefs.kt` 一个字节没动，其它 worktree 没碰，没 push、没切分支。
-* `git status --short`：干净。
+* 这个 worktree 是 **cone 模式的 sparse-checkout**（`.github / composeApp / contracts / deploy / docs / tools`），
+  `batch-results/` 不在集合里，第一次 `git add` 被拒（"matched paths that exist outside of your sparse-checkout
+  definition"）。为了让报告进版本库且 `git status` 干净，执行了 `git sparse-checkout add batch-results` ——
+  这是**本 worktree 私有**的配置（`.git/worktrees/<name>/info/sparse-checkout`），不影响其它 worktree，也没有改
+  `.gitignore`。
+* `git status --short`：干净（空）。
