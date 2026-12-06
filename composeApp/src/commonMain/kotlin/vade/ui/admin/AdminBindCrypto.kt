@@ -206,8 +206,24 @@ object AdminBindCrypto {
     /**
      * 从 32 字节私钥标量重新导出 65 字节公钥。
      *
-     * 用途是自检与「用户重装 App、只恢复了私钥」这类场景：core 需要的是 `device_pub`，
-     * 而设备只存了私钥。
+     * ## 平台限制（CI 实测，不是推测）
+     *
+     * **JDK 后端不支持这个操作**：库的 `JdkEc$EcPublicKeyDecoder.fromPrivateKey` 直接抛
+     * `IllegalStateException: Getting public key from private key for EC is not supported
+     * in JDK without BouncyCastle APIs`。桌面端跑不了。
+     *
+     * 也就是说：**能用它的只有 Android（带 BC）**。桌面 / Wasm 调用会抛库自己的异常，
+     * 而不是悄悄返回一个错的值。
+     *
+     * ## 为什么还留着
+     *
+     * 唯一需要它的场景是「用户重装 App、本地只剩私钥标量，需要重新算出 device_pub」。
+     * 那个场景依赖设备密钥的持久化，而持久化还没做（属于后续批次）。所以现在**没有任何
+     * 生产调用点**——保留它是为了那条路走通时不必重新设计，并在签名里就写明这个限制，
+     * 而不是等真机上炸了才发现。
+     *
+     * 真要在桌面 / Wasm 上支持，需要纯数学点乘（`G * d`）或 WebCrypto 的
+     * `derivePublicKey`，两者都要额外依赖面，等真有需求再做。
      */
     suspend fun devicePublicKey(privateKeyRaw: ByteArray): ByteArray {
         require(privateKeyRaw.size == P256_COORD_LEN) {

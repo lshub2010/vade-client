@@ -468,14 +468,30 @@ class AdminBindCryptoTest {
         assertFalse(first.publicKeyRaw.contentEquals(second.publicKeyRaw))
     }
 
+    /**
+     * `devicePublicKey` 在 JDK 后端上**明确不支持**（库抛 IllegalStateException）。
+     *
+     * 这条测试钉的是「它不会悄悄返回错的值」：桌面 CI 上必须抛，而不是给出一个
+     * 看起来正常的 65 字节。Android（带 BC）上能真算出来，那条路由真机验。
+     *
+     * 为什么不写成「断言能算出正确公钥」：JDK 上根本做不到，写了就是必红。
+     * 也不删这个测试：删了等于「这个已知限制没有任何测试守着」。
+     */
     @Test
-    fun devicePublicKeyReDerivesTheSamePointFromTheScalar() = runBlocking {
+    fun devicePublicKeyFailsLoudlyOnTheJdkBackend() = runBlocking {
         val keyPair = AdminBindCrypto.generateDeviceKeyPair()
-        assertContentEquals(
-            keyPair.publicKeyRaw,
-            AdminBindCrypto.devicePublicKey(keyPair.privateKeyRaw),
-            "同一个私钥必须导出同一个公钥",
+
+        val error = assertFailsWith<IllegalStateException> {
+            AdminBindCrypto.devicePublicKey(keyPair.privateKeyRaw)
+        }
+
+        // 必须是库的「不支持」错误，不是别的（比如空指针）——后者说明我们调用方式错了。
+        assertTrue(
+            error.message?.contains("not supported") == true,
+            "期望库的 not-supported 错误，实际：${error.message}",
         )
+
+        Unit
     }
 
     // ------------------------------------------------------------------ 签名
