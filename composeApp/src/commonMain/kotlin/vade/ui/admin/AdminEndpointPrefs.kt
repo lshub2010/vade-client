@@ -284,8 +284,48 @@ private fun isHostLike(host: String): Boolean {
 private fun isBracketedIpv6(host: String): Boolean {
     if (!host.startsWith("[") || !host.endsWith("]")) return false
     val inner = host.substring(1, host.length - 1)
-    if (inner.isEmpty() || !inner.contains(':')) return false
-    return inner.all { it.isLetterOrDigit() || it == ':' || it == '.' || it == '%' }
+    if (inner.isEmpty()) return false
+
+    // 区域 id：`fe80::1%eth0`。只认一个 `%`，且后面非空、只含常见字符。
+    val zoneAt = inner.lastIndexOf('%')
+    val address = if (zoneAt >= 0) {
+        val zone = inner.substring(zoneAt + 1)
+        if (zone.isEmpty() || !zone.all { it.isLetterOrDigit() || it == '_' || it == '-' || it == '.' }) {
+            return false
+        }
+        inner.substring(0, zoneAt)
+    } else {
+        inner
+    }
+    if (address.isEmpty()) return false
+
+    val compressionAt = address.indexOf("::")
+    if (compressionAt >= 0 && address.indexOf("::", compressionAt + 1) >= 0) return false
+
+    val left = if (compressionAt >= 0) address.substring(0, compressionAt) else address
+    val right = if (compressionAt >= 0) address.substring(compressionAt + 2) else ""
+
+    val leftGroups = if (left.isEmpty()) emptyList() else left.split(':')
+    val rightGroups = if (right.isEmpty()) emptyList() else right.split(':')
+
+    // 空组只可能来自 `::`（已被摘掉）或 `::: `（左侧末尾/右侧开头有空段）——后者非法。
+    if (leftGroups.any { it.isEmpty() } || rightGroups.any { it.isEmpty() }) return false
+
+    val groups = leftGroups + rightGroups
+    // `[::]` 是合法的（全部 8 组为零）：只有「没有 `::` 且没有组」才非法。
+    if (groups.isEmpty()) return compressionAt >= 0
+
+    // 末尾内嵌 IPv4：最多一个，且只能在最后一组的位置。
+    val last = groups.last()
+    val hasEmbeddedIpv4 = last.contains('.')
+    val headGroups = if (hasEmbeddedIpv4) groups.dropLast(1) else groups
+
+    if (!headGroups.all { isHexGroup(it) }) return false
+    if (hasEmbeddedIpv4 && !isIpv4Dotted(last)) return false
+
+    // 内嵌 IPv4 占两个 16 位组的位置。
+    val used = headGroups.size + if (hasEmbeddedIpv4) 2 else 0
+    return if (compressionAt >= 0) used < 8 else used == 8
 }
 
 /** 一个 16 位组：1–4 个十六进制字符。 */
