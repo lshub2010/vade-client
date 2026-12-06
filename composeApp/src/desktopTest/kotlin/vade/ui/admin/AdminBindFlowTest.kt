@@ -521,7 +521,7 @@ class AdminBindFlowTest : IsolatedPreferencesTest() {
     @Test
     fun setupLockedMapsToSetupLockedAndIsDistinguishableFromDeviceLimit() = runBlocking {
         val locked = bindWith(
-            submit = HttpStatusCode.Locked to errorJson("BIND_SETUP_LOCKED"),
+            submit = HttpStatusCode(423, "Locked") to errorJson("BIND_SETUP_LOCKED"),
         )
         assertEquals(BindResult.Failure(BindError.SetupLocked), locked)
 
