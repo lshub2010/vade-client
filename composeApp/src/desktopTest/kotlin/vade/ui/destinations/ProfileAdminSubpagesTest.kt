@@ -1,6 +1,10 @@
 package vade.ui.destinations
 
 import androidx.compose.runtime.CompositionLocalProvider
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.HttpStatusCode
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
@@ -16,6 +20,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import vade.ui.skin.BottomBarStyle
 import vade.ui.skin.LocalSkin
+import vade.ui.admin.AdminClient
+import vade.ui.admin.HttpAdminApi
 import vade.ui.skin.material.MaterialSkin
 
 /**
@@ -116,6 +122,53 @@ class ProfileAdminSubpagesTest {
             Destination.entries.none { it.label == "技能" || it.label == "记忆" },
             "技能/记忆不得成为主目的地",
         )
+    }
+
+
+    /**
+     * 「没有凭据 ⇒ 一个请求都不发」是这一棒在 PR 里写下的承诺，必须由测试撑着。
+     *
+     * 用一个**会计数**的 `MockEngine` 注入 `adminApi`：如果 `AdminClient` 真去发请求，
+     * 计数会变；它是 `token ?: return Unauthorized`（`AdminClient.kt:121-122`），
+     * 所以计数必须停在 0。
+     *
+     * 审计指出这条断言原先缺失（只断言了文案），补上。
+     */
+    @Test
+    fun noCredentialMeansZeroNetworkRequests() = runComposeUiTest {
+        var requests = 0
+        val countingApi = HttpAdminApi(
+            AdminClient(
+                baseUrl = "http://127.0.0.1:8444",
+                tokenProvider = { null },
+                http = HttpClient(
+                    MockEngine { _ ->
+                        requests += 1
+                        respond("{}", HttpStatusCode.OK)
+                    },
+                ),
+            ),
+        )
+
+        setContent {
+            CompositionLocalProvider(LocalSkin provides MaterialSkin()) {
+                ProfileScreen(
+                    skinId = "material",
+                    barStyle = BottomBarStyle.Fixed,
+                    containerLabel = "test",
+                    onSkinChange = {},
+                    onBarChange = {},
+                    adminApi = countingApi,
+                )
+            }
+        }
+        waitForIdle()
+
+        onNodeWithText("技能").performScrollTo().performClick()
+        waitForIdle()
+
+        onNodeWithText(SKILLS_UNAUTHORIZED_TEXT).assertIsDisplayed()
+        assertEquals(0, requests, "空 token 时不得发出任何请求")
     }
 
     /**
