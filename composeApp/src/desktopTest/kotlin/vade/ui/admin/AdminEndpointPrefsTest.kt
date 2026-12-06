@@ -380,7 +380,6 @@ class AdminEndpointPrefsTest : IsolatedPreferencesTest() {
         }
     }
 
-    @Test
     /**
      * 真防重斜杠的是 `AdminClient.buildUrl` 的 `trimEnd('/')`，不是「两个字符串相加」。
      *
