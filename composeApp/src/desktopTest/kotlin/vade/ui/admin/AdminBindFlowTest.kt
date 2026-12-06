@@ -6,6 +6,7 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.request.HttpRequestData
+import io.ktor.http.ContentType
 import io.ktor.http.Headers
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
@@ -779,6 +780,14 @@ class AdminBindFlowTest : IsolatedPreferencesTest() {
     }
 
     // ---------------------------------------------------------------- helpers
+    /**
+     * 请求实际会带上的 Content-Type。
+     *
+     * Ktor 把 `contentType(...)` 记在 `OutgoingContent.contentType` 上，**不一定**复制进
+     * `HttpRequestData.headers`（MockEngine 看到的就是这样）。只看 header 会把一个正确的
+     * 请求判成“没有 Content-Type”，所以先读 body 的 contentType，再退回 header。
+     */
     private fun contentTypeOf(request: HttpRequestData): String? =
-        request.headers[HttpHeaders.ContentType]?.substringBefore(';')?.trim()
+        request.body.contentType?.withoutParameters()?.toString()
+            ?: request.headers[HttpHeaders.ContentType]?.substringBefore(';')?.trim()
 }
