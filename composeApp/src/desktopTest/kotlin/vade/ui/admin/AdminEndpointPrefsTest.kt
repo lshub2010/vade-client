@@ -84,11 +84,69 @@ class AdminEndpointPrefsTest {
         assertEquals(AdminEndpoint("https", "core.local", 8444), parsed("HTTPS://core.local:8444"))
     }
 
+    /**
+     * host 也要归一化：DNS 名大小写不敏感，KDoc 承诺「存进去的与读回来的永远是同一个写法」。
+     *
+     * 不归一化的话 `HTTP://Host:8444` 与 `http://host:8444` 会存成两个不同的字符串，
+     * 用户今天写大写、明天写小写，偏好里就是两个值。
+     */
+    @Test
+    fun hostCaseIsNormalised() {
+        assertEquals("http://host:8444", parsed("HTTP://Host:8444").baseUrl)
+        assertEquals("http://host:8444", parsed("http://HOST:8444").baseUrl)
+        // 两种写法必须落到同一个规范形态（否则「规范」这个词就是假的）。
+        assertEquals(parsed("HTTP://Host:8444"), parsed("http://host:8444"))
+        // IPv6 的十六进制字母同样不敏感，方括号保留。
+        assertEquals("[::ffff:1]", parsed("[::FFFF:1]:8444").host)
+    }
+
     @Test
     fun bracketedIpv6LiteralIsAcceptedWithItsBracketsIntact() {
         val endpoint = parsed("[::1]:8444")
         assertEquals("[::1]", endpoint.host, "方括号必须留着，否则拼出来的 URL 无法解析")
         assertEquals("http://[::1]:8444", endpoint.baseUrl)
+    }
+
+    /**
+     * 审查 P1 的回归钉子：方括号里的内容**必须按 IPv6 语法验**，不能只查字符集。
+     *
+     * 旧实现只要求「含冒号 + 字符都在 `[0-9a-zA-Z:.]` 里」，于是下面这些全部放行，
+     * 会存成 `http://[:::]:8444` 这种连 URL 解析器都读不了的 baseUrl。
+     */
+    @Test
+    fun malformedBracketedIpv6IsRejected() {
+        val malformed = listOf(
+            "[:::]:8444",                  // 三个连续冒号
+            "[1:2:3]:8444",                // 只有 3 组
+            "[:::::]:8444",                // 全冒号
+            "[g:h]:8444",                  // g/h 不是十六进制
+            "[1:2:3:4:5:6:7:8:9]:8444",    // 9 组
+            "[1::2::3]:8444",              // 两个 ::
+            "[%:%]:8444",                  // 只有区域分隔符
+            "[]:8444",                     // 空方括号
+            "[:]:8444",                    // 只有冒号
+            "[::1]8444",                   // 方括号后没冒号
+        )
+        for (raw in malformed) {
+            assertNull(parseAdminEndpoint(raw), "必须拒绝：$raw")
+        }
+    }
+
+    /** 合法 IPv6 不能被上面的收紧误伤（尤其 `[::]` 全零地址）。 */
+    @Test
+    fun wellFormedBracketedIpv6IsStillAccepted() {
+        val wellFormed = listOf(
+            "[::]:8444",
+            "[2001:db8::1]:8444",
+            "[fe80::1%eth0]:8444",
+            "[::ffff:192.0.2.1]:8444",
+            "[2001:0db8:0000:0000:0000:0000:0000:0001]:8444",
+            "[1:2:3:4:5:6:7:8]:8444",
+            "[64:ff9b::192.0.2.33]:8444",
+        )
+        for (raw in wellFormed) {
+            assertNotNull(parseAdminEndpoint(raw), "必须接受：$raw")
+        }
     }
 
     // --- ② 默认值 -------------------------------------------------------------

@@ -203,7 +203,10 @@ fun evaluateAdminEndpoint(raw: String): AdminEndpointParse {
     } else {
         port = portOf(portText) ?: return AdminEndpointParse.Invalid(AdminEndpointError.InvalidPort)
     }
-    return AdminEndpointParse.Valid(AdminEndpoint(scheme, authority.host, port))
+    // host 归一化到小写：DNS 名大小写不敏感，而 KDoc 承诺「存进去的与读回来的永远是同一个
+    // 写法」——不归一化的话 `HTTP://Host:8444` 与 `http://host:8444` 会存成两个不同的字符串。
+    // IPv6 字面量的十六进制字母同样不敏感，小写是 RFC 5952 的推荐写法；方括号不受影响。
+    return AdminEndpointParse.Valid(AdminEndpoint(scheme, authority.host.lowercase(), port))
 }
 
 /** [evaluateAdminEndpoint] 的一行提示；合法时为 `null`。 */
@@ -264,12 +267,84 @@ private fun isHostLike(host: String): Boolean {
     return host.all { it.isLetterOrDigit() || it == '.' || it == '-' || it == '_' }
 }
 
-/** `[...]` 形式的 IPv6 字面量：有冒号，且只有字母数字 / 冒号 / 点 / 区域 id 的 `%`。 */
+/**
+ * `[...]` 形式的 IPv6 字面量（RFC 4291 §2.2），**真的按语法验**，不是查字符集。
+ *
+ * 为什么不能只查字符集：`[:::]`、`[1:2:3]`、`[g:h]`、`[1:2:3:4:5:6:7:8:9]` 的字符
+ * 全在 `[0-9a-fA-F:.]` 里，查字符集全部放行，而它们都不是合法地址——放过去就会
+ * 存成 `http://[:::]:8444` 这种连 URL 解析器都读不了的 baseUrl。
+ *
+ * 规则（只用 commonMain 能用的纯字符串运算，不依赖 `java.net.InetAddress`——那是
+ * JVM-only，三端里 Wasm 没有）：
+ *  - 可带一个区域 id（`%eth0` / `%25eth0`），它在**最后一个 `%`** 之后，不参与段数；
+ *  - `::` 最多出现一次，且它代表「零个或多个」16 位组；
+ *  - 没有 `::` 时必须恰好 8 组；有 `::` 时两侧组数之和必须 < 8（`::` 至少压掉一组）；
+ *  - 每组 1–4 个十六进制字符；允许末尾内嵌 IPv4（`::ffff:192.0.2.1`）。
+ */
 private fun isBracketedIpv6(host: String): Boolean {
     if (!host.startsWith("[") || !host.endsWith("]")) return false
     val inner = host.substring(1, host.length - 1)
-    if (inner.isEmpty() || !inner.contains(':')) return false
-    return inner.all { it.isLetterOrDigit() || it == ':' || it == '.' || it == '%' }
+    if (inner.isEmpty()) return false
+
+    // 区域 id：`fe80::1%eth0`。只认一个 `%`，且后面非空、只含常见字符。
+    val zoneAt = inner.lastIndexOf('%')
+    val address = if (zoneAt >= 0) {
+        val zone = inner.substring(zoneAt + 1)
+        if (zone.isEmpty() || !zone.all { it.isLetterOrDigit() || it == '_' || it == '-' || it == '.' }) {
+            return false
+        }
+        inner.substring(0, zoneAt)
+    } else {
+        inner
+    }
+    if (address.isEmpty()) return false
+
+    val compressionAt = address.indexOf("::")
+    if (compressionAt >= 0 && address.indexOf("::", compressionAt + 1) >= 0) return false
+
+    val left = if (compressionAt >= 0) address.substring(0, compressionAt) else address
+    val right = if (compressionAt >= 0) address.substring(compressionAt + 2) else ""
+
+    val leftGroups = if (left.isEmpty()) emptyList() else left.split(':')
+    val rightGroups = if (right.isEmpty()) emptyList() else right.split(':')
+
+    // 空组只可能来自 `::`（已被摘掉）或 `::: `（左侧末尾/右侧开头有空段）——后者非法。
+    if (leftGroups.any { it.isEmpty() } || rightGroups.any { it.isEmpty() }) return false
+
+    val groups = leftGroups + rightGroups
+    // `[::]` 是合法的（全部 8 组为零）：只有「没有 `::` 且没有组」才非法。
+    if (groups.isEmpty()) return compressionAt >= 0
+
+    // 末尾内嵌 IPv4：最多一个，且只能在最后一组的位置。
+    val last = groups.last()
+    val hasEmbeddedIpv4 = last.contains('.')
+    val headGroups = if (hasEmbeddedIpv4) groups.dropLast(1) else groups
+
+    if (!headGroups.all { isHexGroup(it) }) return false
+    if (hasEmbeddedIpv4 && !isIpv4Dotted(last)) return false
+
+    // 内嵌 IPv4 占两个 16 位组的位置。
+    val used = headGroups.size + if (hasEmbeddedIpv4) 2 else 0
+    return if (compressionAt >= 0) used < 8 else used == 8
+}
+
+/** 一个 16 位组：1–4 个十六进制字符。 */
+private fun isHexGroup(group: String): Boolean =
+    group.length in 1..4 && group.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
+
+/** 点分十进制 IPv4（内嵌在 IPv6 尾部时用）：4 段，每段 0–255，不允许前导零之外的花样。 */
+private fun isIpv4Dotted(text: String): Boolean {
+    val parts = text.split('.')
+    if (parts.size != 4) return false
+    for (part in parts) {
+        if (part.isEmpty() || part.length > 3) return false
+        if (!part.all { ch -> ch in '0'..'9' }) return false
+        // 前导零（`01`）不接受：`::ffff:01.2.3.4` 这类写法在不同解析器里行为不一致。
+        if (part.length > 1 && part[0] == '0') return false
+        val value = part.toIntOrNull() ?: return false
+        if (value !in 0..255) return false
+    }
+    return true
 }
 
 /**
