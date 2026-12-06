@@ -542,11 +542,11 @@ class AdminBindCryptoTest {
 
     @Test
     fun verifyChallengeRejectsACompressedOrTruncatedPublicKey() = runBlocking {
-        assertFailsWith<IllegalArgumentException>("64 字节的压缩点必须先被长度检查挡住") {
+        assertFailsWith<IllegalArgumentException>("65 字节被截断成 64 字节后必须先被长度检查挡住") {
             AdminBindCrypto.verifyChallenge(devicePublic.copyOf(64), challenge, deviceSignatureLow)
         }
         val wrongTag = devicePublic.copyOf()
-        wrongTag[0] = 0x03
+        wrongTag[0] = 0x03.toByte()
         assertFailsWith<IllegalArgumentException> {
             AdminBindCrypto.verifyChallenge(wrongTag, challenge, deviceSignatureLow)
         }
