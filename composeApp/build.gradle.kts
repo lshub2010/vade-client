@@ -166,6 +166,12 @@ kotlin {
             implementation("com.composables:icons-tabler-cmp:2.2.1")
             implementation("com.composables:icons-tabler-outline-cmp:2.2.1")
             implementation("com.composables:icons-tabler-filled-cmp:2.2.1")
+            // B7-probe · 设备绑定要用的加密原语（X25519 / HKDF / AES-GCM / ECDSA P-256）。
+            // 0.6.0 的 POM 声明 kotlin-stdlib 2.3.20，本仓 Ktor 3.6.1 已用 2.3.21 编过
+            // （见上方注释「metadata is read one minor ahead」），所以这一行是**探针**：
+            // 只为验证 Kotlin 2.4.20 能否消费它，通过后才写真正的绑定代码。
+            implementation("dev.whyoleg.cryptography:cryptography-core:0.6.0")
+            implementation("dev.whyoleg.cryptography:cryptography-provider-optimal:0.6.0")
         }
 
         desktopMain.dependencies {
