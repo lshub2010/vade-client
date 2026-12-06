@@ -55,8 +55,13 @@ class ProfileAdminSubpagesTest {
 
         onNodeWithText("技能").performScrollTo().performClick()
 
-        // 子页标题 + 未授权卡都在：证明 `SkillsScreen` 真被组合，且状态是诚实的。
-        onNodeWithText("技能").assertIsDisplayed()
+        // 子页真的被组合了：点完之后树上**同时**有入口和子页标题两个「技能」，
+        // 而点之前只有一个。这个「变多」本身就是「子页打开了」的证据。
+        assertEquals(
+            2,
+            onAllNodesWithText("技能").fetchSemanticsNodes().size,
+            "点开技能子页后应有入口 + 子页标题两个「技能」",
+        )
         onNodeWithTag(SKILLS_ERROR_TAG).assertIsDisplayed()
         onNodeWithText(SKILLS_UNAUTHORIZED_TEXT).assertIsDisplayed()
     }
@@ -67,7 +72,11 @@ class ProfileAdminSubpagesTest {
 
         onNodeWithText("记忆").performScrollTo().performClick()
 
-        onNodeWithText("记忆").assertIsDisplayed()
+        assertEquals(
+            2,
+            onAllNodesWithText("记忆").fetchSemanticsNodes().size,
+            "点开记忆子页后应有入口 + 子页标题两个「记忆」",
+        )
         onNodeWithTag(MEMORY_ERROR_TAG).assertIsDisplayed()
         onNodeWithText(MEMORY_UNAUTHORIZED_TEXT).assertIsDisplayed()
     }
