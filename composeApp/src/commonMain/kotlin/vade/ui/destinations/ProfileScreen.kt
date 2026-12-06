@@ -385,7 +385,7 @@ fun ProfileScreen(
                     } else {
                         "需要管理面凭据 · 点按查看状态"
                     },
-                    onClick = { showSkills = true },
+                    onClick = { },
                 )
                 skin.ListItem(
                     title = "记忆",
