@@ -12,6 +12,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
+import kotlin.io.encoding.Base64
 
 /**
  * B7 · [AdminBindCrypto] 的行为验收。
@@ -91,9 +92,17 @@ class AdminBindCryptoTest {
             "e109c6967244583589615474eb7042a0e8d2ca6ccd8f56c086621f06",
     )
 
-    /** P-256 的阶 n（`auth.py:692`）与 `floor(n/2)`，用来给 low-S 判定做独立参照。 */
-    private val nHex = "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551"
-    private val halfHex = "7fffffff800000007fffffffffffffffde737d56d38bcf4279dce5617e3192a8"
+    /**
+     * P-256 的阶 n（`auth.py:692`）与 `floor(n/2)`，用来给 low-S 判定做独立参照。
+     *
+     * **用十进制写，不用十六进制**：这两个值的十六进制形态和生产常量 `P256_ORDER_HEX`
+     * 一模一样，抄过来就是「A == A'」——常量被改错照样绿，而断言消息还在说「必须等于
+     * NIST 的 n」。换成十进制表示，两串字面量不可能同时被同一个手误改坏。
+     */
+    private val nDec =
+        "115792089210356248762697446949407573529996955224135760342422259061068512044369"
+    private val halfDec =
+        "57896044605178124381348723474703786764998477612067880171211129530534256022184"
 
     /**
      * core 风格签名的一份样本：P-256/SHA-256 over [challenge]，raw `r || s`，已 low-S。
@@ -162,9 +171,15 @@ class AdminBindCryptoTest {
         // 这里用 BigInteger 重算同一个定义并在 200 组随机值上逐一比对。
         val order = BigInteger(1, AdminBindCrypto.P256_ORDER)
         val half = order.shiftRight(1)
-        assertEquals(AdminBindCrypto.P256_ORDER_HEX, nHex, "P256_ORDER 必须等于 NIST 的 n")
-        assertEquals(AdminBindCrypto.P256_ORDER_HEX, order.toFixed32().hex())
-        assertEquals(halfHex, half.toFixed32().hex(), "P256_HALF_ORDER 必须等于 floor(n/2)")
+        // 三条都要真承重：期望值是十进制字面量，被测值是生产常量。
+        assertEquals(nDec, BigInteger(1, AdminBindCrypto.P256_ORDER).toString(), "P256_ORDER 必须等于 NIST 的 n")
+        assertEquals(nDec, order.toString(), "nDec 自检：十进制字面量要能解析回同一个 n")
+        assertEquals(
+            halfDec,
+            BigInteger(1, AdminBindCrypto.P256_HALF_ORDER).toString(),
+            "P256_HALF_ORDER 必须等于 floor(n/2)",
+        )
+        assertEquals(halfDec, half.toString(), "floor(n/2) 的十进制自检")
 
         repeat(200) {
             val r = ByteArray(32).also(SECURE_RANDOM::nextBytes)
@@ -628,4 +643,132 @@ private fun BigInteger.toFixed32(): ByteArray {
     val magnitude = if (raw.size > 32 && raw[0] == 0.toByte()) raw.copyOfRange(1, raw.size) else raw
     require(magnitude.size <= 32) { "value does not fit in 32 bytes" }
     return ByteArray(32 - magnitude.size) + magnitude
+
+    // ------------------------------------------------- 编码契约（审查 P1-6）
+    // core 的 _b64 是 base64.b64decode(validate=True)：只认标准字母表。
+    // 这组测试钉住「我们发出去的每个字段 core 都能解」。
+
+    @Test
+    fun encodeFieldUsesTheStandardAlphabetNotUrlSafe() {
+        // 0xFB 0xFF 0xBF -> 标准字母表产出 "+/+/"，URL-safe 会产出 "-_-_"
+        val raw = byteArrayOf(0xFB.toByte(), 0xFF.toByte(), 0xBF.toByte())
+        val encoded = AdminBindCrypto.encodeField(raw)
+
+        assertEquals("+/+/", encoded, "必须是标准 base64（+ /），不是 URL-safe（- _）")
+        assertFalse(encoded.contains('-'), "不能出现 URL-safe 的 '-'")
+        assertFalse(encoded.contains('_'), "不能出现 URL-safe 的 '_'")
+    }
+
+    @Test
+    fun encodeFieldRoundTripsEveryByteValue() {
+        val raw = ByteArray(256) { it.toByte() }
+        val encoded = AdminBindCrypto.encodeField(raw)
+        assertContentEquals(raw, Base64.Default.decode(encoded), "标准 base64 必须能无损往返")
+    }
+
+    @Test
+    fun bindPayloadFieldsAreAllStandardBase64AndTicketIsVerbatim() = runBlocking {
+        val keyPair = AdminBindCrypto.generateDeviceKeyPair()
+        val payload = AdminBindCrypto.buildBindPayload(
+            fp8 = fp8,
+            ticket = ticket,
+            password = "correct horse battery staple",
+            deviceKeyPair = keyPair,
+            challenge = challenge,
+            kexPub = serverPublic,
+            ts = 1_760_000_000L,
+            nonce = hex("0f".repeat(12)),
+        )
+
+        // ticket 原样，不进 base64（core 是 body.get("ticket") 直接比字母表）
+        assertEquals(ticket, payload.ticket)
+        // 三个二进制字段必须是标准 base64，且长度符合各自原长
+        assertEquals(32, Base64.Default.decode(payload.ephPub).size, "eph_pub 必须解出 32B")
+        assertEquals(12, Base64.Default.decode(payload.nonce).size, "nonce 必须解出 12B")
+        assertTrue(Base64.Default.decode(payload.ct).size > 16, "ct 必须包含密文 + 16B tag")
+        for ((name, value) in payload.toJsonObject()) {
+            if (name == "ticket") continue
+            assertFalse(value.contains('-'), "$name 不能含 URL-safe '-'")
+            assertFalse(value.contains('_'), "$name 不能含 URL-safe '_'")
+        }
+
+        Unit
+    }
+
+    @Test
+    fun bindPayloadSealsAJsonThatDecryptsBackToTheCoreFieldNames() = runBlocking {
+        val keyPair = AdminBindCrypto.generateDeviceKeyPair()
+        val nonce = hex("2a".repeat(12))
+        val payload = AdminBindCrypto.buildBindPayload(
+            fp8 = fp8,
+            ticket = ticket,
+            password = "hunter2",
+            deviceKeyPair = keyPair,
+            challenge = challenge,
+            kexPub = serverPublic,
+            ts = 1_760_000_000L,
+            nonce = nonce,
+        )
+
+        // 用服务端视角解开（openEnvelope 的镜像），确认内层 JSON 的键名与 core 读取点一致
+        val plaintext = AdminBindCrypto.openEnvelope(
+            fp8 = fp8,
+            ticket = ticket,
+            challenge = challenge,
+            kexPub = serverPublic,
+            recipientPrivateRaw = serverPrivate,
+            ephPub = Base64.Default.decode(payload.ephPub),
+            nonce = Base64.Default.decode(payload.nonce),
+            ciphertext = Base64.Default.decode(payload.ct),
+        ).decodeToString()
+
+        for (key in listOf("password", "device_pub", "alg", "sig", "ts", "label", "hardware_backed")) {
+            assertTrue(plaintext.contains("\"$key\":"), "内层 JSON 必须有 core 读的 $key 字段，实际：$plaintext")
+        }
+        assertTrue(plaintext.contains("\"alg\":\"p256\""), "alg 必须是 p256")
+        // device_pub 在密文里，且是 65B 点的标准 base64
+        assertTrue(
+            plaintext.contains(AdminBindCrypto.encodeField(keyPair.publicKeyRaw)),
+            "device_pub 必须是设备公钥的标准 base64",
+        )
+
+        Unit
+    }
+
+    @Test
+    fun jsonStringEscapesWhatJsonRequires() {
+        // 通过 buildBindPayload 间接验证转义：密码里塞引号、反斜杠、换行、控制字符
+        runBlocking {
+            val keyPair = AdminBindCrypto.generateDeviceKeyPair()
+            val nasty = "a\"b\\c\nd\te\u0001f"
+            val payload = AdminBindCrypto.buildBindPayload(
+                fp8 = fp8,
+                ticket = ticket,
+                password = nasty,
+                deviceKeyPair = keyPair,
+                challenge = challenge,
+                kexPub = serverPublic,
+                ts = 1_760_000_000L,
+                nonce = hex("3b".repeat(12)),
+            )
+            val plaintext = AdminBindCrypto.openEnvelope(
+                fp8 = fp8,
+                ticket = ticket,
+                challenge = challenge,
+                kexPub = serverPublic,
+                recipientPrivateRaw = serverPrivate,
+                ephPub = Base64.Default.decode(payload.ephPub),
+                nonce = Base64.Default.decode(payload.nonce),
+                ciphertext = Base64.Default.decode(payload.ct),
+            ).decodeToString()
+
+            // 解出来必须能被 Python 的 json.loads 吃下 —— 这里用最简单的结构性检查：
+            // 引号必须成对且转义正确，控制字符必须以 \u00XX 出现。
+            assertFalse(plaintext.contains("\u0001"), "0x01 必须转义成 \\u0001，不能原样出现")
+            assertTrue(plaintext.contains("\\u0001"), "0x01 必须以 \\u0001 形式出现")
+
+            Unit
+        }
+    }
+
 }
