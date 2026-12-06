@@ -1,8 +1,9 @@
 # B8 · `/admin/bind` HTTP 流程（不含相机扫码）
 
 - 分支：`tmp/b8-bind-flow`，基线 `main@b1e5d72`
-- 代码提交：`be79804 feat(admin): 接 /admin/bind 的 URI 解析与两跳绑定流程`
-- 本机**没有编译**（无 Android SDK / 无 Gradle 缓存）；CI 是首次真编译。报告里的“通过”全部指静态检查。
+- 代码提交：`be79804`（主实现）→ `e8520b4`、`df55717`、`df9b9bb`、`393a8f1`（编译/测试修正；`df55717` 是并行 CI 修复对 `epochNowSeconds` 可见性的改动）
+- 报告提交：`65934dc` + 本文件的后续更新
+- 本机**没有跑 Gradle**（无 compileSdk 37 / 无 Gradle 依赖缓存）。但用 `kotlinc 2.4.20` + 真实依赖 jar 做了一次 JVM 编译，并用 JUnit4 跑了测试：**45/45 通过**（细节见“本地编译与运行”）。Gradle 三端编译（Android / Desktop / Wasm）仍由 CI 首次执行。
 
 ## 交付内容
 
@@ -83,7 +84,22 @@
 3. **每个 `@Test` 后紧跟 `fun`**：45 个 `@Test`，0 个违反。
 4. **新测试在类内**：文件只有一个 `class AdminBindFlowTest`，最后一个非空字符是类的 `}`；45 个测试全在该类里。
 5. **`= runBlocking { … }` 的末句**：逐个人工 + 脚本核对，全部以 `assertEquals` / `assertTrue` / `assertFalse` / `assertNull` / `Unit` 收尾；`assertIs` 作为末句的用例都显式补了 `Unit`。
-6. **没有声称编译通过**：本机未运行 `./gradlew`，以上只是静态检查；首次真编译在 CI。
+
+## 本地编译与运行（不是 Gradle）
+
+在 `/root/.hermes/cache/scratch/b8` 用 `kotlin-compiler-embeddable 2.4.20` 直接调用 `K2JVMCompiler`：
+
+- **main**：编译 `AdminBindFlow.kt`、`AdminTokenStore.kt`、`AdminBindCrypto.kt`、`AdminEndpointPrefs.kt`。其中 `AdminBindCrypto` / `AdminEndpointPrefs` 是**仓库原文**；只有 `Preferences`（interface + InMemory + object，签名与 `Preferences.kt` 一致）、`AdminJson`（`Json { ignoreUnknownKeys = true }`，与 `AdminClient.kt` 一致）、`platformHttpClient`（body 换成 `NotImplementedError`）三个符号用了签名相同的 stub，因为真实文件拖进 Compose/三端 actual。
+- **test**：同一编译器 + `-Xfriend-paths` 编译 `AdminBindFlowTest.kt` + `IsolatedPreferencesTest.kt`。
+- **运行**：JUnit4 `JUnitCore`，结果 `OK (45 tests)`，耗时约 3s。
+- 依赖来自 `/root/.m2`（Ktor 3.6.1、coroutines、serialization）与本机下载的 cryptography 0.6.0 / ktor-client-mock 3.6.1。JDK 21，P-256 / X25519 走 JDK provider。
+- **没有覆盖**：Gradle 的 Android / Wasm 目标、`commonTest` 之外的源集、真实的 `platformHttpClient`。这些仍需 CI。
+
+### 这轮真编译/真运行发现并修掉的问题
+
+1. `AdminTokenStore.store` 的默认参数引用了一个文件级 `private` 的时钟函数 → `Cannot access 'fun epochNowSeconds(): Long': it is private in file`。已改为共享的 `internal fun epochNowSeconds()`（并行 CI 修复提交 `df55717` 先做了可见性调整，最终 `393a8f1` 收敛为单一函数）。
+2. 测试最初从 `HttpRequestData.headers` 读 `Content-Type`，但 Ktor 把它放在 `OutgoingContent.contentType` 上 → `assertEquals("application/json", null)` 失败。`contentTypeOf()` 现在先读 body 的 contentType、再退回 header。
+3. 45 条测试从“只有静态检查”变成**真实执行通过**，包括 X25519 反向解包与 low-S 断言。
 
 ## 本棒明确没做 / 已知缺口
 
@@ -95,6 +111,7 @@
 
 ## 上 CI 时值得先看的点
 
-1. `AdminBindFlowTest` 的 `MockEngine` 断言依赖 `setBody(String)` 落成 `TextContent`（本仓 `MemoryScreenStateTest` 已有同样用法）。
+1. `AdminBindFlowTest` 的 `MockEngine` 断言依赖 `setBody(String)` 落成 `TextContent`（本仓 `MemoryScreenStateTest` 已有同样用法）；Content-Type 从 `OutgoingContent.contentType` 读，已按 MockEngine 的实际行为修正。
 2. `AdminEndpoint` 的 host 规范化会把 `h=core.local` 补成 `core.local:8444`；若 core 的 `core.admin_host` 不带端口且监听 443，Host 头会变成 `core.local:8444` 而被 `ORIGIN_MISMATCH` 拒 —— 这属于“URI 的 h 必须与 core 配置一致”，不是本层能猜的。
 3. `parseInfo` 严格校验 `core_pub` 32B / `hello_sig` 64B；若 schema 骨架与实现漂移，会得到 `Protocol` 而不是静默继续。
+4. 本地编译用的是 JVM 目标；Wasm 上 `kotlin.time.Clock` / `Base64` 的可编译性有仓内先例（`SessionRowMapping` / `AdminBindCrypto`），但三端真编译仍以 CI 为准。
