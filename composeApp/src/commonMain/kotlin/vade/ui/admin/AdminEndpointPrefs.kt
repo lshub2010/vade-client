@@ -38,7 +38,12 @@ data class AdminEndpoint(
         require(scheme == SCHEME_HTTP || scheme == SCHEME_HTTPS) {
             "admin endpoint scheme must be '$SCHEME_HTTP' or '$SCHEME_HTTPS', was '$scheme'"
         }
-        require(host.isNotEmpty()) { "admin endpoint host must not be empty" }
+        // host 必须真像一个 host：要么是 `[...]` 的 IPv6 字面量，要么是一个合法主机名。
+        // 只查 `isNotEmpty()` 会让 `copy(host = "a b")` 造出 `http://a b:8444`——
+        // KDoc 说的是「构造即校验」，那就得真校验，不能只挡空串。
+        require(isBracketedIpv6(host) || isHostLike(host)) {
+            "admin endpoint host is not a hostname or a bracketed IPv6 literal: '$host'"
+        }
         require(port in MIN_PORT..MAX_PORT) {
             "admin endpoint port must be in $MIN_PORT..$MAX_PORT, was $port"
         }
