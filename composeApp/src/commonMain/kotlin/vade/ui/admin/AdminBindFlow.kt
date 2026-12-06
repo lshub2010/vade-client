@@ -221,7 +221,7 @@ fun normalizeTicket(input: String): String? {
             if (ch.isWhitespace() || ch == '-') continue
             append(ch)
         }
-    }.uppercase()
+    }
     if (compact.length != TICKET_LENGTH) return null
     if (compact.any { it !in TICKET_ALPHABET }) return null
     return compact
