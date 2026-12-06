@@ -94,13 +94,6 @@ class AdminBindCryptoTest {
     /** P-256 的阶 n（`auth.py:692`）与 `floor(n/2)`，用来给 low-S 判定做独立参照。 */
     private val nHex = "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551"
     private val halfHex = "7fffffff800000007fffffffffffffffde737d56d38bcf4279dce5617e3192a8"
-            "80000000" +
-            "7fffffff" +
-            "ffffffff" +
-            "de737d56" +
-            "d38bcf42" +
-            "79dce561" +
-            "7e3192a8"",
 
     /**
      * core 风格签名的一份样本：P-256/SHA-256 over [challenge]，raw `r || s`，已 low-S。
