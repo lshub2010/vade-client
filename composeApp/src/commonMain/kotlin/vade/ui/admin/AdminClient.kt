@@ -119,7 +119,7 @@ class AdminClient(
         query: List<Pair<String, String>> = emptyList(),
     ): AdminResult<T> {
         val token = runCatching { tokenProvider() }.getOrNull()?.takeIf { it.isNotBlank() }
-            ?: return AdminResult.Unauthorized
+            ?: ""  // MUTANT
 
         val response = try {
             http.request(buildUrl(path, query)) {
