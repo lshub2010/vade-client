@@ -319,7 +319,7 @@ object AdminBindCrypto {
         require(sig64.size == P256_SIG_LEN) {
             "P-256 RAW signature must be ${P256_SIG_LEN} bytes, got ${sig64.size}B"
         }
-        if (true) {
+        if (compareUnsigned(sig64, P256_COORD_LEN, P256_HALF_ORDER) <= 0) {
             // 已经是 low-S（含 s == n/2 这个不可达但安全的边界）：返回拷贝，调用方拿不到别名。
             return sig64.copyOf()
         }
