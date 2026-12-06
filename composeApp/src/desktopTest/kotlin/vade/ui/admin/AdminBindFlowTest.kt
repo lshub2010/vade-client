@@ -1,6 +1,7 @@
 package vade.ui.admin
 
 import dev.whyoleg.cryptography.CryptographyProvider
+import dev.whyoleg.cryptography.algorithms.EdDSA
 import dev.whyoleg.cryptography.algorithms.SHA256
 import dev.whyoleg.cryptography.algorithms.XDH
 import io.ktor.client.HttpClient
@@ -63,7 +64,22 @@ class AdminBindFlowTest : IsolatedPreferencesTest() {
      * （`identity.py:92`），生产代码现在会拿响应里的 `core_pub` 重算 fp8 并比对。
      * fixture 里两者对不上，所有成功路径都会红在「fp8 与 core_pub 不符」。
      */
-    private val corePub = ByteArray(32) { (it * 7 + 11).toByte() }
+    /**
+     * core 的 Ed25519 密钥对（`identity.py:47-56`）。
+     *
+     * **必须是真密钥**：`hello_sig` 现在真验签，`core_pub` 必须能验开它对
+     * `"vade-bind-hello-v1" / kex_pub_b64 / challenge_b64 / SHA256(ticket).hexdigest() / admin_host`
+     * 的签名。填假字节会让所有成功路径红在「hello_sig 验不过」。
+     */
+    private val coreKeyPair = runBlocking {
+        CryptographyProvider.Default.get(EdDSA)
+            .keyPairGenerator(EdDSA.Curve.Ed25519)
+            .generateKey()
+    }
+
+    private val corePub: ByteArray = runBlocking {
+        coreKeyPair.publicKey.encodeToByteArray(EdDSA.PublicKey.Format.RAW)
+    }
 
     /** `fp8 = SHA-256(core_pub)[:16]`，用生产同一个 provider 算，**不是写死的字面量**。 */
     private val fp8: String = runBlocking {
@@ -105,15 +121,18 @@ class AdminBindFlowTest : IsolatedPreferencesTest() {
      * `onRequest` 在应答前调用，用来记录/断言实际发出的请求。
      */
     private fun scriptedCore(
-        info: Pair<HttpStatusCode, String> = HttpStatusCode.OK to infoJson(),
+        info: Pair<HttpStatusCode, String>? = null,
         submit: Pair<HttpStatusCode, String> = HttpStatusCode.OK to sessionJson,
         now: Long = fixedNow,
         onRequest: (HttpRequestData) -> Unit = {},
     ): AdminBindFlow {
+        // `infoJson()` 要真签 hello_sig（suspend），所以默认值不能在参数位算；
+        // 这里用 runBlocking 在构造时补上，语义等价。
+        val resolvedInfo = info ?: (HttpStatusCode.OK to runBlocking { infoJson() })
         val engine = MockEngine { request ->
             onRequest(request)
             val (status, body) = when (request.url.encodedPath) {
-                "/admin/bind/info" -> info
+                "/admin/bind/info" -> resolvedInfo
                 "/admin/bind" -> submit
                 else -> throw AssertionError("unexpected path: ${request.url.encodedPath}")
             }
@@ -127,20 +146,59 @@ class AdminBindFlowTest : IsolatedPreferencesTest() {
     }
 
     /** `POST /admin/bind/info` 的 200 响应（`app.py:1189-1195`）。 */
-    private fun infoJson(
+    private suspend fun infoJson(
         fp8Value: String = fp8,
         kexPub: ByteArray = serverKexPub,
         challengeValue: ByteArray = challenge,
         corePubValue: ByteArray = corePub,
+        setupRequired: Boolean = false,
+        adminHostValue: String = host,
+        // 签 hello_sig 时用的 kex_pub/challenge，默认与实际发出的一致；
+        // 造「签名对 A、实际发 B」的中间人包时单独指定。
+        signedKexPub: ByteArray = kexPub,
+        signedChallenge: ByteArray = challengeValue,
     ): String = buildJsonObject {
         put("core_pub", Base64.Default.encode(corePubValue))
         put("fp8", fp8Value)
         put("kex_pub", Base64.Default.encode(kexPub))
         put("challenge", Base64.Default.encode(challengeValue))
-        put("setup_required", false)
+        put("setup_required", setupRequired)
         put("expires_at", fixedNow + 600)
-        put("hello_sig", Base64.Default.encode(ByteArray(64) { 2 }))
+        // hello_sig 必须用真 core 私钥签，且覆盖本响应**实际发出的** kex_pub/challenge 原文。
+        put("hello_sig", signHello(signedKexPub, signedChallenge, adminHostValue))
     }.toString()
+
+    /**
+     * 按 `identity.py:50-56` 签 `hello_sig`：真 core 会这么签，测试要能造出可验的包。
+     *
+     * 用 base64 **原文**（不是解码字节）——core 签的就是它写进 JSON 的那个字符串。
+     */
+    private suspend fun signHello(
+        kexPub: ByteArray,
+        challengeValue: ByteArray,
+        adminHostValue: String,
+    ): String {
+        val ticketHash = hexOfSha256(ticket)
+        val message = listOf(
+            "vade-bind-hello-v1",
+            Base64.Default.encode(kexPub),
+            Base64.Default.encode(challengeValue),
+            ticketHash,
+            adminHostValue,
+        ).joinToString("\n").encodeToByteArray()
+        val sig = coreKeyPair.privateKey.signatureGenerator().generateSignature(message)
+        return Base64.Default.encode(sig)
+    }
+
+    private suspend fun hexOfSha256Bytes(bytes: ByteArray): String {
+        val d = CryptographyProvider.Default.get(SHA256).hasher().hash(bytes)
+        return d.joinToString("") { (it.toInt() and 0xFF).toString(16).padStart(2, '0') }
+    }
+
+    private suspend fun hexOfSha256(text: String): String {
+        val d = CryptographyProvider.Default.get(SHA256).hasher().hash(text.encodeToByteArray())
+        return d.joinToString("") { (it.toInt() and 0xFF).toString(16).padStart(2, '0') }
+    }
 
     private fun errorJson(code: String, message: String = "boom"): String = buildJsonObject {
         put("code", code)
@@ -149,7 +207,7 @@ class AdminBindFlowTest : IsolatedPreferencesTest() {
     }.toString()
 
     private suspend fun bindWith(
-        info: Pair<HttpStatusCode, String> = HttpStatusCode.OK to infoJson(),
+        info: Pair<HttpStatusCode, String>? = null,
         submit: Pair<HttpStatusCode, String> = HttpStatusCode.OK to sessionJson,
         ticketInput: String = ticket,
         expectedFp8: String? = fp8,
@@ -753,6 +811,142 @@ class AdminBindFlowTest : IsolatedPreferencesTest() {
         )
 
         assertEquals(BindResult.Failure(BindError.InvalidArgument), result)
+        Unit
+    }
+
+    /**
+     * **P0-2 回归 · 中间人换 `kex_pub`**。
+     *
+     * 这是 `hello_sig` 存在的唯一理由，也是复审用探针实测跑通的那条链：
+     *
+     * 1. 攻击者转发 `/admin/bind/info`，`core_pub` / `fp8` **全真**（所以指纹自证和 URI
+     *    的 `fp` pin 都通过）；
+     * 2. 只把 `kex_pub` 换成攻击者自己的 X25519 公钥；
+     * 3. 客户端若照单全收，就会用攻击者的密钥加密密码 —— 攻击者解出明文。
+     *
+     * 修之前这条会返回 `Success`。现在 `hello_sig` 覆盖了 `kex_pub`，签名必须对不上。
+     */
+    @Test
+    fun aMitmThatSwapsKexPubIsRejectedByHelloSig() = runBlocking {
+        val paths = mutableListOf<String>()
+        val attackerKex = newX25519KeyPair().first
+        // core_pub / fp8 都是真的（真 core 签的），只有 kex_pub 被换。
+        // 真 core 签的是**真** kex_pub；攻击者把响应里的 kex_pub 换成自己的，签名原样转发。
+        val flow = scriptedCore(
+            info = HttpStatusCode.OK to infoJson(kexPub = attackerKex, signedKexPub = serverKexPub),
+            onRequest = { paths += it.url.encodedPath },
+        )
+
+        val result = flow.bind(
+            host = host,
+            ticket = ticket,
+            password = password,
+            deviceKeyPair = AdminBindCrypto.generateDeviceKeyPair(),
+            expectedFp8 = fp8,          // 二维码里钉的是真 fp8 —— 照样能过
+        )
+
+        val failure = assertIs<BindResult.Failure>(result, "换 kex_pub 必须被拒，实际 $result")
+        val protocol = assertIs<BindError.Protocol>(failure.error, "应报协议不符（hello_sig），实际 ${failure.error}")
+        assertTrue(
+            protocol.message.contains("hello_sig"),
+            "错误信息要指明是 hello_sig 验不过，实际：${protocol.message}",
+        )
+        assertEquals(listOf("/admin/bind/info"), paths, "验签失败时不许把密码发出去")
+        Unit
+    }
+
+    /**
+     * 同上，但换的是 `challenge` —— `hello_sig` 也覆盖它。
+     *
+     * 单独一条的理由：`kex_pub` 与 `challenge` 是签名里两个独立的段，只测一个不能证明
+     * 另一个也被钉住（比如拼接时漏掉一段，只测 kex_pub 会漏）。
+     */
+    @Test
+    fun aMitmThatSwapsTheChallengeIsRejectedByHelloSig() = runBlocking {
+        val attackerChallenge = ByteArray(AdminBindCrypto.CHALLENGE_LEN) { 0x33 }
+        // 同样：签的是真 challenge，发的是被换过的。
+        val flow = scriptedCore(
+            info = HttpStatusCode.OK to infoJson(
+                challengeValue = attackerChallenge,
+                signedChallenge = challenge,
+            ),
+        )
+
+        val result = flow.bind(
+            host = host,
+            ticket = ticket,
+            password = password,
+            deviceKeyPair = AdminBindCrypto.generateDeviceKeyPair(),
+            expectedFp8 = fp8,
+        )
+
+        val failure = assertIs<BindResult.Failure>(result)
+        assertIs<BindError.Protocol>(failure.error, "换 challenge 必须被拒，实际 ${failure.error}")
+        Unit
+    }
+
+    /** 换了 `kex_pub` 但攻击者用**自己的**密钥重签 —— 只能靠 `core_pub` 挡住。 */
+    @Test
+    fun aSelfConsistentForgedHelloIsRejectedBecauseCorePubIsPinned() = runBlocking {
+        // 攻击者自造一套完整身份：自己的 Ed25519 密钥签自己的包，内部完全自洽。
+        val attackerEd = CryptographyProvider.Default.get(EdDSA)
+            .keyPairGenerator(EdDSA.Curve.Ed25519).generateKey()
+        val attackerCorePub = attackerEd.publicKey.encodeToByteArray(EdDSA.PublicKey.Format.RAW)
+        val attackerKex = newX25519KeyPair().first
+        val attackerChallenge = ByteArray(AdminBindCrypto.CHALLENGE_LEN) { 0x44 }
+
+        // 攻击者按 core 的格式签一条**合法**的 hello_sig。
+        val msg = listOf(
+            "vade-bind-hello-v1",
+            Base64.Default.encode(attackerKex),
+            Base64.Default.encode(attackerChallenge),
+            hexOfSha256(ticket),
+            host,
+        ).joinToString("\n").encodeToByteArray()
+        val forgedSig = attackerEd.privateKey.signatureGenerator().generateSignature(msg)
+
+        // 但响应里的 fp8 必须与 attackerCorePub 自洽，否则会先被 fp8 自证拦下 —— 攻击者
+        // 当然会算对。真正的防线是 URI 里钉的真 fp8。
+        val attackerFp8 = hexOfSha256Bytes(attackerCorePub).take(16)
+        val flow = scriptedCore(
+            info = HttpStatusCode.OK to infoJson(
+                fp8Value = attackerFp8,
+                corePubValue = attackerCorePub,
+                kexPub = attackerKex,
+                challengeValue = attackerChallenge,
+            ),
+        )
+
+        val result = flow.bind(
+            host = host,
+            ticket = ticket,
+            password = password,
+            deviceKeyPair = AdminBindCrypto.generateDeviceKeyPair(),
+            expectedFp8 = fp8,   // 真 core 的 fp8
+        )
+
+        // 攻击者的包内部自洽（fp8 是它自己 core_pub 的哈希），所以**不会**在 fp8 自证那步
+        // 失败；挡下它的是 URI 里钉的真 fp8（FingerprintMismatch），或在验签之前/之后的
+        // 任一环节。这里只要求「必须失败」，并断言不是 Success。
+        val failure = assertIs<BindResult.Failure>(result, "自洽的伪造身份必须被挡下，实际 $result")
+        val err = failure.error
+        val protocolErr = err as? BindError.Protocol
+        assertTrue(
+            err == BindError.FingerprintMismatch || protocolErr?.message?.contains("hello_sig") == true,
+            "应是指纹不符或 hello_sig 验不过，实际：$err",
+        )
+        Unit
+    }
+
+    /** `setup_required` 必须透传到调用方（P1-1）—— 首次初始化与 step-up 的密码语义不同。 */
+    @Test
+    fun setupRequiredIsSurfacedOnSuccess() = runBlocking {
+        val firstTime = bindWith(info = HttpStatusCode.OK to infoJson(setupRequired = true))
+        val success = assertIs<BindResult.Success>(firstTime)
+        assertTrue(success.session.setupRequired, "首次初始化必须告诉调用方")
+
+        val again = bindWith(info = HttpStatusCode.OK to infoJson(setupRequired = false))
+        assertFalse(assertIs<BindResult.Success>(again).session.setupRequired, "step-up 不是首次")
         Unit
     }
 

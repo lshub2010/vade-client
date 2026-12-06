@@ -47,6 +47,7 @@
 package vade.ui.admin
 
 import dev.whyoleg.cryptography.CryptographyProvider
+import dev.whyoleg.cryptography.algorithms.EdDSA
 import dev.whyoleg.cryptography.algorithms.SHA256
 import io.ktor.client.HttpClient
 import io.ktor.client.request.header
@@ -86,6 +87,12 @@ private const val ED25519_PUBLIC_KEY_LEN = 32
 
 /** `hello_sig` 是 Ed25519 签名，64 字节。 */
 private const val ED25519_SIGNATURE_LEN = 64
+
+/**
+ * `hello_sig` 消息的第一段（`core/vade/admin/identity.py:24` 的 `HELLO_PREFIX`）。
+ * 逐字复制 —— 多一个空格签名就验不过。
+ */
+private const val HELLO_PREFIX = "vade-bind-hello-v1"
 
 /**
  * core 的 ticket 字母表（`bind.py:95`）：大写字母去掉 `I` / `O`，数字去掉 `0` / `1`。
@@ -340,6 +347,13 @@ data class BindSession(
     val expiresIn: Long,
     /** CSRF token；浏览器模式才用得上，device 模式先存着。 */
     val csrfToken: String,
+    /**
+     * 这次绑定是不是**首次初始化**（`bind.py:231-257` 的 `setup_required`）。
+     *
+     * `true` = 刚设定了管理员密码；`false` = 用已有密码做了一次 step-up。UI 据此决定
+     * 提示语，别把「设密码」和「验证密码」混成一句。
+     */
+    val setupRequired: Boolean = false,
 ) {
     override fun toString(): String =
         "BindSession(deviceId=$deviceId, label=$label, expiresIn=${expiresIn}s, " +
@@ -468,7 +482,7 @@ class AdminBindFlow(
                     return BindResult.Failure(errorOf(outcome.status, outcome.text))
                 }
                 try {
-                    parseInfo(outcome.text)
+                    parseInfo(outcome.text, normalizedTicket, host)
                 } catch (failure: ProtocolFailure) {
                     return protocol(failure.detail)
                 }
@@ -510,7 +524,7 @@ class AdminBindFlow(
                     BindResult.Failure(errorOf(outcome.status, outcome.text))
                 } else {
                     try {
-                        BindResult.Success(parseSession(outcome.text))
+                        BindResult.Success(parseSession(outcome.text, info.setupRequired))
                     } catch (failure: ProtocolFailure) {
                         BindResult.Failure(BindError.Protocol(null, failure.detail))
                     }
@@ -530,16 +544,27 @@ class AdminBindFlow(
     /**
      * `POST /admin/bind/info` 的 200 响应（`app.py:1189-1195`）。
      *
-     * 七个必需字段全部校验（schema/device-bind.json 的 `required`），但只保留后两步要用的
-     * 三个。`core_pub` / `hello_sig` 只验形状：本棒不验 Ed25519 签名，见文件头。
+     * 七个必需字段全部校验（schema/device-bind.json 的 `required`）。`core_pub` 用于两件事：
+     * ① 自证 `fp8`（`fp8 = SHA-256(core_pub)[:16]`）；② 验 `hello_sig`，从而钉住
+     * `kex_pub` / `challenge`。**`hello_sig` 是真验的**，不是只验形状。
      */
     private data class BindInfo(
         val fp8: String,
         val kexPub: ByteArray,
         val challenge: ByteArray,
+        /**
+         * `setup_required`（`bind.py:231-257`）：`true` = 首次初始化，密码是**新密码**；
+         * `false` = 已有绑定，密码是**当前密码**（step-up）。两者的密码策略与 UI 文案完全不同，
+         * 折叠成一个「成功」会让用户把一次笔误变成管理员密码。
+         */
+        val setupRequired: Boolean,
     )
 
-    private suspend fun parseInfo(text: String): BindInfo {
+    private suspend fun parseInfo(
+        text: String,
+        ticket: String,
+        adminHost: String,
+    ): BindInfo {
         val obj = text.asJsonObject("bind/info")
         // core_pub 必须解出来**并且**参与校验：`fp8 = SHA-256(core_pub)[:16]`
         // （`identity.py:92`）。只比 URI 的 fp 与响应里的 fp8 是**假指纹钉** —— 两个都是
@@ -557,10 +582,36 @@ class AdminBindFlow(
         }
         val kexPub = decodeBase64Field(obj, "kex_pub", AdminBindCrypto.X25519_KEY_LEN)
         val challenge = decodeBase64Field(obj, "challenge", AdminBindCrypto.CHALLENGE_LEN)
-        obj.requiredBoolean("setup_required")
+        val setupRequired = obj.requiredBoolean("setup_required")
         obj.requiredLong("expires_at")
-        decodeBase64Field(obj, "hello_sig", ED25519_SIGNATURE_LEN)
-        return BindInfo(fp8 = fp8, kexPub = kexPub, challenge = challenge)
+        // ---- hello_sig：钉住 kex_pub / challenge 的那把锁 -------------------------
+        //
+        // `fp8` 只绑定 `core_pub`，**管不到 `kex_pub` 与 `challenge`**。没有这一步，
+        // 能终止 TLS 的攻击者可以：转发真 core_pub / 真 fp8（指纹校验照样过）→ 只把
+        // `kex_pub` 换成自己的 → 客户端把密码用攻击者的密钥加密 → 攻击者解出明文再
+        // 用真 core 的 kex_pub 重封转发 → core 验签（签名是对 challenge 的，明文未变）
+        // 通过并发放 token。已用探针实测这条链能解出密码。
+        //
+        // 签名消息严格按 `identity.py:50-56`：
+        //   "vade-bind-hello-v1" / kex_pub_b64 / challenge_b64 / SHA256(ticket).hexdigest() / admin_host
+        //   （段与段之间是一个 "\n"）
+        // 注意三处易错点：
+        //   · `kex_pub` / `challenge` 用**响应里的 base64 原文**，不是解码后的字节；
+        //   · `ticket` 这里是 **hexdigest**（AAD 里用的才是 raw digest）；
+        //   · `admin_host` 必须与 core 配置逐字一致 —— 所以 `BindUri.h` 不能小写化。
+        val helloSignature = decodeBase64Field(obj, "hello_sig", ED25519_SIGNATURE_LEN)
+        if (!verifyHelloSignature(corePub, helloSignature, ticket, adminHost, obj)) {
+            throw ProtocolFailure(
+                "bind/info 的 hello_sig 验不过 —— kex_pub / challenge / ticket / admin_host 中" +
+                    "至少有一项不是那台 core 签的（疑似中间人）",
+            )
+        }
+        return BindInfo(
+            fp8 = fp8,
+            kexPub = kexPub,
+            challenge = challenge,
+            setupRequired = setupRequired,
+        )
     }
 
     // ----------------------------------------------------------- session 解析
@@ -571,7 +622,7 @@ class AdminBindFlow(
      * 客户端只要求自己真正会用的六个字段，未知字段一律忽略（[AdminJson] 的
      * `ignoreUnknownKeys` 纪律）。
      */
-    private fun parseSession(text: String): BindSession {
+    private fun parseSession(text: String, setupRequired: Boolean): BindSession {
         val obj = text.asJsonObject("bind")
         return BindSession(
             deviceId = requireString(obj, "device_id"),
@@ -582,6 +633,7 @@ class AdminBindFlow(
                 if (it <= 0) throw ProtocolFailure("bind 的 expires_in 必须是正数，收到 $it")
             },
             csrfToken = requireString(obj, "csrf_token"),
+            setupRequired = setupRequired,
         )
     }
 
@@ -722,6 +774,63 @@ private fun decodeBase64Field(obj: JsonObject, name: String, expectedSize: Int):
         throw ProtocolFailure("字段 '$name' 必须是 $expectedSize 字节，实际 ${raw.size}B")
     }
     return raw
+}
+
+/**
+ * 用 `core_pub` 验 `hello_sig`，钉住 `kex_pub` / `challenge` / `ticket` / `admin_host`。
+ *
+ * ## 为什么这一步不可省
+ *
+ * `fp8` 是 `SHA-256(core_pub)`，只回答「对面是不是那台 core」；它**不覆盖信封公钥**。
+ * 攻击者保留真 `core_pub` + 真 `fp8`（指纹校验照样通过），只把 `kex_pub` 换成自己的，
+ * 就能解出密码 —— 这条链已用 MockEngine 探针实测跑通。
+ *
+ * ## 消息格式（`identity.py:50-56`，一个字节都不能漂）
+ *
+ * ```
+ * "vade-bind-hello-v1" ‖ "\n" ‖ kex_pub_b64 ‖ "\n" ‖ challenge_b64 ‖ "\n"
+ *                     ‖ SHA256(ticket).hexdigest() ‖ "\n" ‖ admin_host
+ * ```
+ *
+ * 三处易错：
+ *  - `kex_pub` / `challenge` 用**响应里的 base64 原文**，不是解码后的字节；
+ *  - `ticket` 这里是 **hexdigest**（AAD 里用的是 raw digest，两者不同）；
+ *  - `admin_host` 必须与 core 配置逐字一致。
+ *
+ * 用 B7 同一个 provider（桌面 JDK / Android BC / 浏览器 WebCrypto，三者都支持 Ed25519）。
+ */
+private suspend fun verifyHelloSignature(
+    corePubRaw: ByteArray,
+    signature: ByteArray,
+    ticket: String,
+    adminHost: String,
+    info: JsonObject,
+): Boolean {
+    // 原文必须从 JSON 里取 base64 字符串，不能拿解码后的字节再编回去（编码不一定等价）。
+    val kexPubB64 = requireString(info, "kex_pub")
+    val challengeB64 = requireString(info, "challenge")
+    val ticketHashHex = sha256Hex(ticket.encodeToByteArray())
+    val message = listOf(HELLO_PREFIX, kexPubB64, challengeB64, ticketHashHex, adminHost)
+        .joinToString("\n")
+        .encodeToByteArray()
+    return try {
+        CryptographyProvider.Default.get(EdDSA)
+            .publicKeyDecoder(EdDSA.Curve.Ed25519)
+            .decodeFromByteArray(EdDSA.PublicKey.Format.RAW, corePubRaw)
+            .signatureVerifier()
+            .tryVerifySignature(message, signature)
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (t: Throwable) {
+        // provider 不可用 / 公钥不是合法 Ed25519 点 —— 一律当验签失败（fail closed）。
+        false
+    }
+}
+
+/** `SHA-256` 的十六进制小写形式；`hello_sig` 消息里的 ticket 用这个。 */
+private suspend fun sha256Hex(input: ByteArray): String {
+    val digest = CryptographyProvider.Default.get(SHA256).hasher().hash(input)
+    return digest.toHexString()
 }
 
 /**
