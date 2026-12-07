@@ -87,6 +87,9 @@ class AdminBindFlowTest : IsolatedPreferencesTest() {
         digest.joinToString("") { (it.toInt() and 0xFF).toString(16).padStart(2, '0') }.take(16)
     }
 
+    /** token 绑定的管理面地址（P1-6）。 */
+    private val testEndpoint = "https://127.0.0.1:8444"
+
     /** 26 字符，全部取自 core 的 ticket 字母表（无 0/O/1/I）。 */
     private val ticket = "ABCD2345EFGH6789JKLM2345PQ"
 
@@ -1076,6 +1079,7 @@ class AdminBindFlowTest : IsolatedPreferencesTest() {
     @Test
     fun adminTokensToStringNeverContainsAnyToken() {
         val tokens = AdminTokens(
+            endpoint = testEndpoint,
             deviceId = "dev_01",
             accessToken = "acc_RAW_SECRET",
             refreshToken = "ref_RAW_SECRET",
@@ -1108,21 +1112,23 @@ class AdminBindFlowTest : IsolatedPreferencesTest() {
     )
 
     @Test
-    fun storeWritesAllFourKeysWithAnAbsoluteExpiry() {
+    fun storeWritesAllKeysWithAnAbsoluteExpiry() {
         val session = storedSession()
 
-        val stored = AdminTokenStore.store(session, nowSeconds = 1_000L)
+        val stored = AdminTokenStore.store(session, endpoint = testEndpoint, nowSeconds = 1_000L)
 
         assertEquals(1_900L, stored.expiresAtEpochSeconds, "过期时间 = 绑定时刻 + expires_in")
         assertEquals(
             mapOf(
+                // P1-6 新增：凭据必须记住它属于哪台 core，否则换地址会把旧 token 发出去。
+                AdminTokenStore.KEY_ENDPOINT to testEndpoint,
                 AdminTokenStore.KEY_DEVICE_ID to "dev_store_1",
                 AdminTokenStore.KEY_ACCESS_TOKEN to "acc_store_token_1",
                 AdminTokenStore.KEY_REFRESH_TOKEN to "ref_store_token_1",
                 AdminTokenStore.KEY_EXPIRES_AT to "1900",
             ),
             storedSnapshot(),
-            "四个键是一份记录，键名是已发布的契约",
+            "这五个键是一份记录，键名是已发布的契约",
         )
     }
 
@@ -1130,10 +1136,11 @@ class AdminBindFlowTest : IsolatedPreferencesTest() {
     fun storedTokensReadBackEqual() {
         val session = storedSession()
 
-        AdminTokenStore.store(session, nowSeconds = 1_000L)
+        AdminTokenStore.store(session, endpoint = testEndpoint, nowSeconds = 1_000L)
 
         assertEquals(
             AdminTokens(
+                endpoint = testEndpoint,
                 deviceId = "dev_store_1",
                 accessToken = "acc_store_token_1",
                 refreshToken = "ref_store_token_1",
@@ -1146,7 +1153,7 @@ class AdminBindFlowTest : IsolatedPreferencesTest() {
 
     @Test
     fun isExpiredIsInclusiveAtTheBoundary() {
-        val tokens = assertNotNull(AdminTokenStore.store(storedSession(), nowSeconds = 1_000L))
+        val tokens = assertNotNull(AdminTokenStore.store(storedSession(), endpoint = testEndpoint, nowSeconds = 1_000L))
 
         assertFalse(tokens.isExpired(1_899L))
         assertTrue(tokens.isExpired(1_900L), "到点即过期")
@@ -1164,7 +1171,7 @@ class AdminBindFlowTest : IsolatedPreferencesTest() {
 
     @Test
     fun aCorruptExpiryReadsAsNothing() {
-        AdminTokenStore.store(storedSession(), nowSeconds = 1_000L)
+        AdminTokenStore.store(storedSession(), endpoint = testEndpoint, nowSeconds = 1_000L)
         Preferences.write(AdminTokenStore.KEY_EXPIRES_AT, "not-a-number")
 
         assertNull(AdminTokenStore.load())
@@ -1172,7 +1179,7 @@ class AdminBindFlowTest : IsolatedPreferencesTest() {
 
     @Test
     fun clearRemovesAllFourKeys() {
-        AdminTokenStore.store(storedSession(), nowSeconds = 1_000L)
+        AdminTokenStore.store(storedSession(), endpoint = testEndpoint, nowSeconds = 1_000L)
         assertNotNull(AdminTokenStore.load())
 
         AdminTokenStore.clear()
@@ -1200,4 +1207,112 @@ class AdminBindFlowTest : IsolatedPreferencesTest() {
     private fun contentTypeOf(request: HttpRequestData): String? =
         request.body.contentType?.withoutParameters()?.toString()
             ?: request.headers[HttpHeaders.ContentType]?.substringBefore(';')?.trim()
+
+    // ==================================================== P1-6 · token 绑 endpoint
+
+    /**
+     * **换管理面地址后，旧 token 不许发出去**。
+     *
+     * `AdminClient` 的 `tokenProvider` 是无参 lambda，拿不到 baseUrl。修之前
+     * `AdminTokenStore::accessToken` 会把 core A 的 `acc_…` 原样发给 core B —— 一份还能
+     * 用 15 分钟的凭据被交给了另一台机器。
+     */
+    @Test
+    fun aTokenIssuedForOneEndpointIsNotHandedToAnother() = runBlocking {
+        AdminTokenStore.store(storedSession(), endpoint = testEndpoint, nowSeconds = 1_000L)
+
+        assertEquals(
+            "acc_store_token_1",
+            AdminTokenStore.accessTokenFor(testEndpoint),
+            "同一地址必须能取到",
+        )
+        assertNull(
+            AdminTokenStore.accessTokenFor("https://10.0.0.9:8444"),
+            "换了地址就不许再给 token",
+        )
+        Unit
+    }
+
+    /** 老记录没有 endpoint 键时按「未绑定」处理 —— 无法判断它属于谁，宁可重绑。 */
+    @Test
+    fun aRecordWithoutEndpointIsTreatedAsNotBound() = runBlocking {
+        // 模拟老版本写下的四个键（没有 endpoint）。
+        Preferences.write(AdminTokenStore.KEY_DEVICE_ID, "dev_01")
+        Preferences.write(AdminTokenStore.KEY_ACCESS_TOKEN, "acc_legacy")
+        Preferences.write(AdminTokenStore.KEY_REFRESH_TOKEN, "ref_legacy")
+        Preferences.write(AdminTokenStore.KEY_EXPIRES_AT, "9999999999")
+
+        assertNull(AdminTokenStore.load(), "缺 endpoint 的旧记录必须当未绑定")
+        assertNull(AdminTokenStore.accessToken(), "同上，不许把来历不明的 token 交出去")
+        Unit
+    }
+
+    /** `clear()` 连 endpoint 一起清，避免留下「有地址没凭据」的半条记录。 */
+    @Test
+    fun clearRemovesTheEndpointToo() = runBlocking {
+        AdminTokenStore.store(storedSession(), endpoint = testEndpoint, nowSeconds = 1_000L)
+        assertNotNull(AdminTokenStore.load())
+
+        AdminTokenStore.clear()
+
+        assertNull(AdminTokenStore.load())
+        assertNull(Preferences.read(AdminTokenStore.KEY_ENDPOINT), "endpoint 键也要清掉")
+        Unit
+    }
+
+    // ============================================== P1-3 · 明文 http 只允许回环
+
+    /**
+     * 明文 http 只放行回环地址。
+     *
+     * 信封本身不提供身份认证（靠 `hello_sig` 钉 kex_pub），而明文信道上攻击者可以整段
+     * 替换响应、连自洽的 hello_sig 一起伪造；ticket-only 路径连 fp 都没有先验。
+     * core 自己也拒绝在非回环跑明文管理面（`server.py:70-86`）。
+     */
+    @Test
+    fun plainHttpIsRejectedForNonLoopbackHostsBeforeAnyRequest() = runBlocking {
+        val nonLoopback = listOf("192.168.1.5:8444", "core.example.com:8444", "[2001:db8::1]:8444")
+        for (h in nonLoopback) {
+            var calls = 0
+            val flow = scriptedCore(onRequest = { calls += 1 })
+
+            val result = flow.bind(
+                host = h,
+                ticket = ticket,
+                password = password,
+                deviceKeyPair = AdminBindCrypto.generateDeviceKeyPair(),
+                scheme = "http",
+            )
+
+            val failure = assertIs<BindResult.Failure>(result, "http + '$h' 必须被拒，实际 $result")
+            assertIs<BindError.Protocol>(failure.error)
+            assertEquals(0, calls, "'$h' 一个请求都不许发")
+        }
+        Unit
+    }
+
+    /**
+     * 回环地址允许明文 http（core 的 `admin_host` 默认就是 127.0.0.1）。
+     *
+     * 注意每个 host 都要单独签 `hello_sig` —— 签名覆盖 `admin_host`，用别的 host 的签名
+     * 会先被验签拦下，那就测不到 scheme 校验了。
+     */
+    @Test
+    fun plainHttpIsAllowedOnLoopback() = runBlocking {
+        for (h in listOf("127.0.0.1:8444", "localhost:8444", "[::1]:8444")) {
+            val flow = scriptedCore(
+                info = HttpStatusCode.OK to infoJson(adminHostValue = h),
+            )
+            val result = flow.bind(
+                host = h,
+                ticket = ticket,
+                password = password,
+                deviceKeyPair = AdminBindCrypto.generateDeviceKeyPair(),
+                scheme = "http",
+            )
+            assertIs<BindResult.Success>(result, "回环 + http 应当放行（$h），实际 $result")
+        }
+        Unit
+    }
+
 }

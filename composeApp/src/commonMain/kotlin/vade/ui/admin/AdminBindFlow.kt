@@ -456,6 +456,21 @@ class AdminBindFlow(
         ) {
             return protocol("scheme 只支持 http / https，收到 '$scheme'")
         }
+        // `http` 只允许回环。
+        //
+        // 信封用的是 X25519 + AES-GCM，**本身不提供身份认证** —— 靠的是 `hello_sig` 钉住
+        // kex_pub。但明文信道上攻击者可以整段替换响应（包括自洽伪造的 core_pub + fp8 +
+        // hello_sig），此时客户端没有任何先验能识破；ticket-only 路径更是连 fp 都没有。
+        // core 自己也拒绝在非回环地址上跑明文管理面（`server.py:70-86` 的 require_tls），
+        // 所以这里和它对齐：远程必须是 https。
+        //
+        // 回环放行是因为「本机调试」是 core 官方支持的用法（`admin_host` 默认
+        // `127.0.0.1`），且明文不出网卡。
+        if (normalizedScheme == AdminEndpoint.SCHEME_HTTP && !isLoopbackHost(host)) {
+            return protocol(
+                "明文 http 只允许回环地址（127.0.0.1 / ::1 / localhost），'$host' 必须用 https",
+            )
+        }
         val rawPinnedFp8 = expectedFp8?.trim()?.takeIf { it.isNotEmpty() }
         val pinnedFp8 = if (rawPinnedFp8 == null) {
             null
@@ -735,6 +750,22 @@ class AdminBindFlow(
 // ---------------------------------------------------------------- 文本工具
 /** 解析阶段发现契约不符时抛它；在 [AdminBindFlow.bind] 里统一转成 [BindError.Protocol]。 */
 private class ProtocolFailure(val detail: String) : Exception(detail)
+
+/**
+ * `host` 是不是回环（可带端口、IPv6 可带方括号）。
+ *
+ * 只认 `127.0.0.0/8`、`::1`、`localhost`。刻意**不**做 DNS 解析 —— 一个指向 127.0.0.1 的
+ * 域名在解析前后可能被改，判断必须基于字面量。
+ */
+private fun isLoopbackHost(host: String): Boolean {
+    val bare = host.trim().lowercase()
+    val withoutBrackets = bare.removePrefix("[").substringBefore(']')
+    val hostPart = if (bare.startsWith("[")) withoutBrackets else bare.substringBeforeLast(':', bare)
+    return hostPart == "localhost" ||
+        hostPart == "::1" ||
+        hostPart == "0:0:0:0:0:0:0:1" ||
+        (hostPart.startsWith("127.") && hostPart.removePrefix("127.").all { it.isDigit() || it == '.' })
+}
 
 /** 响应体必须是一个 JSON object；否则是 [ProtocolFailure]。 */
 private fun String.asJsonObject(what: String): JsonObject = try {

@@ -39,6 +39,15 @@ import vade.ui.skin.Preferences
  * 所以这里显式覆盖。**不要**为了“调试方便”把它改回去。
  */
 data class AdminTokens(
+    /**
+     * 这份凭据属于哪个管理面，形如 `https://127.0.0.1:8444`（`AdminEndpoint.baseUrl`）。
+     *
+     * **必须存**：`AdminClient` 的 `tokenProvider` 是个无参 lambda，拿不到当前 baseUrl。
+     * 不记 endpoint 的话，用户把地址从 core A 改成 core B（或打错一个 IP），
+     * `AdminClient(baseUrl = B, tokenProvider = AdminTokenStore::accessToken)` 会把 A 的
+     * `acc_…` 原样发给 B —— 一份能用的凭据被交给了另一台机器。
+     */
+    val endpoint: String,
     val deviceId: String,
     /** `acc_…`，给 `AdminClient` 的 `tokenProvider` 用。 */
     val accessToken: String,
@@ -51,7 +60,7 @@ data class AdminTokens(
     fun isExpired(nowSeconds: Long): Boolean = nowSeconds >= expiresAtEpochSeconds
 
     override fun toString(): String =
-        "AdminTokens(deviceId=$deviceId, expiresAtEpochSeconds=$expiresAtEpochSeconds, " +
+        "AdminTokens(endpoint=$endpoint, deviceId=$deviceId, expiresAtEpochSeconds=$expiresAtEpochSeconds, " +
             "accessToken=<redacted>, refreshToken=<redacted>)"
 }
 
@@ -76,17 +85,27 @@ object AdminTokenStore {
     const val KEY_EXPIRES_AT: String = "vade.admin.bind.expiresAt"
 
     /**
+     * 这份凭据绑定的管理面（`scheme://host:port`）。
+     *
+     * 老版本没有这个键 —— 读不到时按「未绑定」处理（[load] 返回 null），因为无法判断那条
+     * 旧 token 属于哪台 core，宁可在下次启动时重绑，也不能把它发给当前配置的地址。
+     */
+    const val KEY_ENDPOINT: String = "vade.admin.bind.endpoint"
+
+    /**
      * 读出完整记录；任何一个键缺失/空白/不是数字都返回 `null`。
      *
      * 刻意**不**在读取时判断「是否过期」：过期与否是一个时间问题，调用方（UI / 重连逻辑）
      * 才持有“现在”。要看这个判断用 [AdminTokens.isExpired]。
      */
     fun load(): AdminTokens? {
+        val endpoint = Preferences.read(KEY_ENDPOINT)?.takeIf { it.isNotBlank() } ?: return null
         val deviceId = Preferences.read(KEY_DEVICE_ID)?.takeIf { it.isNotBlank() } ?: return null
         val accessToken = Preferences.read(KEY_ACCESS_TOKEN)?.takeIf { it.isNotBlank() } ?: return null
         val refreshToken = Preferences.read(KEY_REFRESH_TOKEN)?.takeIf { it.isNotBlank() } ?: return null
         val expiresAt = Preferences.read(KEY_EXPIRES_AT)?.toLongOrNull() ?: return null
         return AdminTokens(
+            endpoint = endpoint,
             deviceId = deviceId,
             accessToken = accessToken,
             refreshToken = refreshToken,
@@ -101,18 +120,26 @@ object AdminTokenStore {
      *   绝对过期时间 = `nowSeconds + session.expiresIn`。
      * @return 实际写下去的那份记录（调用方可以立刻用它判断过期）。
      */
-    fun store(session: BindSession, nowSeconds: Long = epochNowSeconds()): AdminTokens {
+    fun store(
+        session: BindSession,
+        endpoint: String,
+        nowSeconds: Long = epochNowSeconds(),
+    ): AdminTokens {
+        require(endpoint.isNotBlank()) { "endpoint must not be blank" }
         require(session.deviceId.isNotBlank()) { "deviceId must not be blank" }
         require(session.accessToken.isNotBlank()) { "accessToken must not be blank" }
         require(session.refreshToken.isNotBlank()) { "refreshToken must not be blank" }
         require(session.expiresIn > 0) { "expiresIn must be positive, was ${session.expiresIn}" }
 
         val tokens = AdminTokens(
+            endpoint = endpoint,
             deviceId = session.deviceId,
             accessToken = session.accessToken,
             refreshToken = session.refreshToken,
             expiresAtEpochSeconds = nowSeconds + session.expiresIn,
         )
+        // 先写 endpoint：它是「这份 token 属于谁」的判断依据，必须和其它键同时可见。
+        Preferences.write(KEY_ENDPOINT, tokens.endpoint)
         Preferences.write(KEY_DEVICE_ID, tokens.deviceId)
         Preferences.write(KEY_ACCESS_TOKEN, tokens.accessToken)
         Preferences.write(KEY_REFRESH_TOKEN, tokens.refreshToken)
@@ -121,15 +148,34 @@ object AdminTokenStore {
     }
 
     /**
-     * 给 `AdminClient(tokenProvider = …)` 用的便捷读取：没有完整记录时返回 `null`。
+     * 读出 access token，**不校验 endpoint**。
      *
      * 走 [load] 而不是只读 access token 键：一条缺 refresh token / device_id 的记录
      * 不是“还能凑合用”，它说明存储被改过或写了一半，应当按未绑定处理。
+     *
+     * ⚠️ **不要直接把它交给 `AdminClient(tokenProvider = …)`** —— 它不知道当前连的是哪台
+     * core，会把旧地址的凭据发出去。用 [accessTokenFor]。保留这个入口只因为：
+     * 展示「有没有绑定」、以及调用方已经自己确认过地址的场景。
      */
     fun accessToken(): String? = load()?.accessToken
 
+    /**
+     * 只在**当前管理面就是当初绑定的那台**时给出 token，否则 `null`。
+     *
+     * 这是 `AdminClient(tokenProvider = …)` 该用的入口。用无参的 [accessToken] 会把旧
+     * core 的凭据发给新 host（见 [AdminTokens.endpoint] 的说明）。
+     *
+     * 比较用**规范化后的 baseUrl**（`AdminEndpoint.baseUrl` 的形状），调用方传
+     * `endpoint.baseUrl` 即可；大小写、多余斜杠这类差异由调用方先归一化。
+     */
+    fun accessTokenFor(endpoint: String): String? {
+        val tokens = load() ?: return null
+        return if (tokens.endpoint == endpoint) tokens.accessToken else null
+    }
+
     /** 删掉四个键。设备已在 core 侧撤销时也要调它，否则下一次启动会拿旧 token 发 401。 */
     fun clear() {
+        Preferences.write(KEY_ENDPOINT, null)
         Preferences.write(KEY_DEVICE_ID, null)
         Preferences.write(KEY_ACCESS_TOKEN, null)
         Preferences.write(KEY_REFRESH_TOKEN, null)
