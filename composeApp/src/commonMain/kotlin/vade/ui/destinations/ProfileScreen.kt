@@ -188,6 +188,34 @@ fun ProfileScreen(
     // B9 · 「绑定管理面」也是同一形态的全屏子页（D91）。它是技能页 / 记忆页拿凭据的唯一入口：
     // 管理面凭据（`Bearer acc_…`）与数据面 cookie 是两套 SessionStore，配对数据面拿不到它。
     var showAdminBind by remember { mutableStateOf(false) }
+    // B10 · 「从哪张未授权卡进来的」。绑定成功后关掉绑定子页时回到那一页（用户是点卡片上的
+    // 「去绑定管理面」来的，绑完却掉回「我的」= 又得自己找一遍）；取消则照旧回「我的」，
+    // 不把用户塞回一张还是未授权的卡里。
+    var bindOrigin by remember { mutableStateOf<AdminBindOrigin?>(null) }
+    /** B10 · 本次打开绑定子页期间是否真的绑定成功过（决定关页时回哪里）。 */
+    var bindBound by remember { mutableStateOf(false) }
+    // B10 · 打开 / 关闭绑定子页的**唯一**入口。五个 `show*` 是同一个 Box 里的同级覆盖层：
+    // 两个同时为 true 会画出两层 `BackLayer` + 两页叠在一起（语义树里也会同时出现），
+    // 所以打开绑定页时先把技能 / 记忆子页关掉 —— 切换是「替换」，不是「叠加」。
+    val openAdminBind: (AdminBindOrigin?) -> Unit = { origin ->
+        showSkills = false
+        showMemory = false
+        bindOrigin = origin
+        bindBound = false
+        showAdminBind = true
+    }
+    val closeAdminBind: () -> Unit = {
+        showAdminBind = false
+        if (bindBound) {
+            when (bindOrigin) {
+                AdminBindOrigin.Skills -> showSkills = true
+                AdminBindOrigin.Memory -> showMemory = true
+                null -> Unit
+            }
+        }
+        bindOrigin = null
+        bindBound = false
+    }
     // B9 · 绑定成功后的重读开关。`AdminEndpointPrefs` / `AdminTokenStore` 是普通偏好存储，
     // 不是 compose state —— 写完不回读，页面就永远停在这一帧的「未授权」。这里用一个计数当
     // remember key：绑定成功 → 自增 → endpoint 与 AdminApi 一起重建（技能页 / 记忆页才真的有
@@ -401,8 +429,9 @@ fun ProfileScreen(
                 // 没接 adminApi 时入口照样可点：进去是诚实的未授权卡（零网络请求），
                 // 不是灰按钮、也不是假数据 —— 用户至少知道「功能在，但要先绑定设备」。
                 //
-                // B9 · 未绑定时的文案直接指向下面的「绑定管理面」那一行：未授权卡里没有
-                // 第二个出口，这里就是那个出口（同一个返回栈、同一个页面）。
+                // B9 · 未绑定时的副标题指向下面的「绑定管理面」那一行（入口页仍然是最好的出口）。
+                // B10 · 但未授权卡里现在**也有**一个「去绑定管理面」按钮了：用户已经在技能页里，
+                // 不该被迫退回来找路线。两处出口打开的是同一个子页（同一个返回栈）。
                 skin.ListItem(
                     title = "技能",
                     subtitle = if (effectiveAdminApi.writable) {
@@ -440,7 +469,7 @@ fun ProfileScreen(
                         adminEndpoint != null -> "地址已保存（${adminEndpoint.baseUrl}），还没有凭据 · 点按绑定"
                         else -> "未绑定 · 技能页 / 记忆页会显示未授权"
                     },
-                    onClick = { showAdminBind = true },
+                    onClick = { openAdminBind(null) },
                 )
                 // 缺陷⑩ · 不再是灰的占位：未配对 = 配对入口，已配对 = 换一台 core 的入口。
                 skin.ListItem(
@@ -495,6 +524,9 @@ fun ProfileScreen(
             SkillsSubpage(
                 api = effectiveAdminApi,
                 onBack = { showSkills = false },
+                // B10 · 未授权卡上的「去绑定管理面」：点卡片进绑定子页（技能子页先关掉，
+                // 一屏只留一张子页）。纯导航，零请求。
+                onBindAdmin = { openAdminBind(AdminBindOrigin.Skills) },
                 contentPadding = contentPadding,
             )
         }
@@ -503,18 +535,23 @@ fun ProfileScreen(
             MemorySubpage(
                 api = effectiveAdminApi,
                 onBack = { showMemory = false },
+                onBindAdmin = { openAdminBind(AdminBindOrigin.Memory) },
                 contentPadding = contentPadding,
             )
         }
         if (showAdminBind) {
             // B9 · 同一返回栈口径：Esc / 系统返回先退「绑定管理面」子页。取消 = 一个请求都不发
             // （提交中的返回由子页自己拦住 —— 它是两跳往返，中途离开会停在中间态）。
-            BackLayer(enabled = showAdminBind, onBack = { showAdminBind = false })
+            BackLayer(enabled = showAdminBind, onBack = closeAdminBind)
             AdminBindPage(
-                onBack = { showAdminBind = false },
+                onBack = closeAdminBind,
                 // 绑定成功且凭据真的写下去了：自增版本号 → endpoint 与 AdminApi 重建 →
                 // 这一页的入口文案翻成「已连接 …」、技能页 / 记忆页拿到 Bearer token。
-                onBound = { adminBindingVersion++ },
+                // B10 · 同时记下「绑成功过」，关页时才能回到用户进来的那一页。
+                onBound = {
+                    adminBindingVersion++
+                    bindBound = true
+                },
                 contentPadding = contentPadding,
                 // 地址框初值 = 上次保存的地址（带 scheme，所以重新绑定沿用同一个协议）。
                 initialHost = adminEndpoint?.baseUrl.orEmpty(),
@@ -522,6 +559,15 @@ fun ProfileScreen(
         }
     }
 }
+
+/**
+ * B10 · 未授权卡上的「去绑定管理面」把用户从哪张卡带过来的。
+ *
+ * 为什么记来源：从技能卡点进绑定页 → 绑成功 → 关掉绑定页时回到技能页（此时它已经拿到
+ * token，会直接读出真实列表）；不记来源的话用户会被丢回「我的」，还得自己再点一次。
+ * 只用两个取值，所以是一个私有 enum 而不是字符串 —— 拼错的字面量编译期就没了。
+ */
+private enum class AdminBindOrigin { Skills, Memory }
 
 /**
  * 技能子页：**不另画标题栏**。`SkillsScreen` 自己就有「技能」大标题，
@@ -532,9 +578,15 @@ fun ProfileScreen(
 private fun SkillsSubpage(
     api: AdminApi,
     onBack: () -> Unit,
+    onBindAdmin: () -> Unit,
     contentPadding: PaddingValues,
 ) {
-    SkillsScreen(api = api, contentPadding = contentPadding, onBack = onBack)
+    SkillsScreen(
+        api = api,
+        contentPadding = contentPadding,
+        onBack = onBack,
+        onBindAdmin = onBindAdmin,
+    )
 }
 
 /** 记忆子页；形态与 [SkillsSubpage] 一致。 */
@@ -542,9 +594,15 @@ private fun SkillsSubpage(
 private fun MemorySubpage(
     api: AdminApi,
     onBack: () -> Unit,
+    onBindAdmin: () -> Unit,
     contentPadding: PaddingValues,
 ) {
-    MemoryScreen(api = api, contentPadding = contentPadding, onBack = onBack)
+    MemoryScreen(
+        api = api,
+        contentPadding = contentPadding,
+        onBack = onBack,
+        onBindAdmin = onBindAdmin,
+    )
 }
 
 /**

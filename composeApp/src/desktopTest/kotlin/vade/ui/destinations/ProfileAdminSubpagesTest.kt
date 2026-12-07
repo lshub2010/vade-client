@@ -20,6 +20,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import vade.ui.skin.BottomBarStyle
 import vade.ui.skin.LocalSkin
+import vade.ui.admin.ADMIN_BIND_ENTRY_LABEL
+import vade.ui.admin.ADMIN_UNAUTHORIZED_TEXT_WITH_ENTRY
 import vade.ui.admin.AdminClient
 import vade.ui.admin.HttpAdminApi
 import vade.ui.skin.material.MaterialSkin
@@ -44,7 +46,12 @@ class ProfileAdminSubpagesTest {
     /**
      * 未授权态：`adminApi = null` 时组合根会退化成「空 token」的 `HttpAdminApi`，
      * `AdminClient.request` 对空 token 直接返回 `Unauthorized`（一个请求都不发），
-     * 页面渲染 `SKILLS_UNAUTHORIZED_TEXT` / `MEMORY_UNAUTHORIZED_TEXT`。
+     * 页面渲染未授权卡。
+     *
+     * B10 · 断言的是 [ADMIN_UNAUTHORIZED_TEXT_WITH_ENTRY] 而不是过去的
+     * `SKILLS_UNAUTHORIZED_TEXT`：**子页形态**传了 `onBindAdmin`，卡上真的画了「去绑定管理面」
+     * 按钮，正文就该说「点下面的按钮」；「回到『我的』…」那版只属于没有按钮的独立目的地形态
+     * （`SKILLS_UNAUTHORIZED_TEXT` / `MEMORY_UNAUTHORIZED_TEXT` 仍是那一版的钉子）。
      */
     @Test
     fun adminSubpageEntriesAreReachableFromProfile() = runComposeUiTest {
@@ -69,7 +76,7 @@ class ProfileAdminSubpagesTest {
             "点开技能子页后应有入口 + 子页标题两个「技能」",
         )
         onNodeWithTag(SKILLS_ERROR_TAG).assertIsDisplayed()
-        onNodeWithText(SKILLS_UNAUTHORIZED_TEXT).assertIsDisplayed()
+        onNodeWithText(ADMIN_UNAUTHORIZED_TEXT_WITH_ENTRY).assertIsDisplayed()
     }
 
     @Test
@@ -84,7 +91,56 @@ class ProfileAdminSubpagesTest {
             "点开记忆子页后应有入口 + 子页标题两个「记忆」",
         )
         onNodeWithTag(MEMORY_ERROR_TAG).assertIsDisplayed()
-        onNodeWithText(MEMORY_UNAUTHORIZED_TEXT).assertIsDisplayed()
+        onNodeWithText(ADMIN_UNAUTHORIZED_TEXT_WITH_ENTRY).assertIsDisplayed()
+    }
+
+    /**
+     * B10 · 未授权卡上的「去绑定管理面」：点了必须真的打开绑定子页，且**技能子页先离开组合**。
+     *
+     * 为什么这条断言要写在导航测试里：五个 `show*` 是同一个 Box 里的同级覆盖层，若只把
+     * `showAdminBind` 打开而不关 `showSkills`，两层 `BackLayer` 与两页会同时存在 ——
+     * 视觉上看着「能用」，Esc 一次却只退一层、语义树里还能读到已经看不见的未授权卡。
+     */
+    @Test
+    fun unauthorizedSkillsCardOpensTheBindSubpageAndClosesSkills() = runComposeUiTest {
+        setProfile()
+
+        onNodeWithText("技能").performScrollTo().performClick()
+        onNodeWithTag(SKILLS_ERROR_TAG).assertIsDisplayed()
+
+        onNodeWithText(ADMIN_BIND_ENTRY_LABEL).performScrollTo().performClick()
+        waitForIdle()
+
+        onNodeWithTag(ADMIN_BIND_PAGE_TAG).assertIsDisplayed()
+        assertEquals(
+            0,
+            onAllNodesWithText(ADMIN_UNAUTHORIZED_TEXT_WITH_ENTRY).fetchSemanticsNodes().size,
+            "打开绑定子页后技能子页必须离开组合（两页不能叠着）",
+        )
+        assertEquals(
+            1,
+            onAllNodesWithText("技能").fetchSemanticsNodes().size,
+            "只剩「我的」页那一个入口；子页标题必须已经离开组合",
+        )
+    }
+
+    /** 记忆页的同一个出口（另一处调用的回调，接线接错不会有编译错误，只能靠这条钉住）。 */
+    @Test
+    fun unauthorizedMemoryCardOpensTheBindSubpageAndClosesMemory() = runComposeUiTest {
+        setProfile()
+
+        onNodeWithText("记忆").performScrollTo().performClick()
+        onNodeWithTag(MEMORY_ERROR_TAG).assertIsDisplayed()
+
+        onNodeWithText(ADMIN_BIND_ENTRY_LABEL).performScrollTo().performClick()
+        waitForIdle()
+
+        onNodeWithTag(ADMIN_BIND_PAGE_TAG).assertIsDisplayed()
+        assertEquals(
+            0,
+            onAllNodesWithText(ADMIN_UNAUTHORIZED_TEXT_WITH_ENTRY).fetchSemanticsNodes().size,
+            "打开绑定子页后记忆子页必须离开组合",
+        )
     }
 
     @Test
@@ -99,7 +155,7 @@ class ProfileAdminSubpagesTest {
         // 子页关掉后，未授权卡不在树上；「我的」页的入口还在。
         assertEquals(
             0,
-            onAllNodesWithText(SKILLS_UNAUTHORIZED_TEXT).fetchSemanticsNodes().size,
+            onAllNodesWithText(ADMIN_UNAUTHORIZED_TEXT_WITH_ENTRY).fetchSemanticsNodes().size,
             "返回后技能子页必须离开组合",
         )
         onNodeWithText("技能").performScrollTo().assertIsDisplayed()
@@ -167,7 +223,7 @@ class ProfileAdminSubpagesTest {
         onNodeWithText("技能").performScrollTo().performClick()
         waitForIdle()
 
-        onNodeWithText(SKILLS_UNAUTHORIZED_TEXT).assertIsDisplayed()
+        onNodeWithText(ADMIN_UNAUTHORIZED_TEXT_WITH_ENTRY).assertIsDisplayed()
         assertEquals(0, requests, "空 token 时不得发出任何请求")
     }
 
