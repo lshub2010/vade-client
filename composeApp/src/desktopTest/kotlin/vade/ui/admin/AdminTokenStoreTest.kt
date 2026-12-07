@@ -276,6 +276,46 @@ class AdminTokenStoreTest : IsolatedPreferencesTest() {
         assertNull(AdminTokenStore.load())
     }
 
+    // ============================================================ ③b require 拒绝不动盘面
+
+    /**
+     * P2-7 · `require` 拒绝发生在 `clear()` **之前**：旧记录必须原封不动。
+     *
+     * 其它测试要么用全新盘面，要么只盯着「半写之后」；看不到「旧记录有没有被动过」。
+     * 这里先存一份完整的 A，再用 `expiresIn = 0` 命中最后一个 `require`：若把校验挪到
+     * `clear()` 之后（或删掉），A 会被清掉 / 被 B 覆盖，这条测试就会红。
+     */
+    @Test
+    fun aRequireRejectionLeavesTheOldRecordUntouched() {
+        val backing = InMemoryPreferenceStore()
+        Preferences.store = backing
+
+        // 1) 先完整绑定到 A。
+        AdminTokenStore.store(session("acc_A"), endpointA, now)
+        val before = AdminTokenStore.load()
+        assertEquals("acc_A", before?.accessToken, "前置：A 已完整落盘")
+
+        // 2) 非法 session：expiresIn = 0 命中最后一个 require，异常类型必须是 IllegalArgumentException。
+        val failure = assertFailsWith<IllegalArgumentException> {
+            AdminTokenStore.store(session("acc_B", expiresIn = 0), endpointB, now)
+        }
+        assertTrue(failure.message.orEmpty().contains("expiresIn"), failure.message.orEmpty())
+
+        // 3) 盘面一格都没动：旧记录仍读得出来，且仍然是 A 的。
+        assertEquals(before, AdminTokenStore.load(), "require 拒绝不能清空/改写旧记录")
+        assertEquals(endpointA, AdminTokenStore.load()?.endpoint)
+        assertEquals("acc_A", AdminTokenStore.load()?.accessToken)
+        assertEquals("acc_A", AdminTokenStore.accessTokenFor(endpointA), "旧绑定对旧地址仍有效")
+        // P1-6 在这个分支同样成立：A 的 bearer 不会因为一次被拒绝的 store 被归到 B。
+        assertNull(AdminTokenStore.accessTokenFor(endpointB), "require 分支也必须守住地址绑定")
+        // 五个键逐一对照，防止未来只改其中一格。
+        assertEquals(endpointA, backing.read(AdminTokenStore.KEY_ENDPOINT))
+        assertEquals("dev_acc_A", backing.read(AdminTokenStore.KEY_DEVICE_ID))
+        assertEquals("acc_A", backing.read(AdminTokenStore.KEY_ACCESS_TOKEN))
+        assertEquals("ref_acc_A", backing.read(AdminTokenStore.KEY_REFRESH_TOKEN))
+        assertEquals("${now + 900}", backing.read(AdminTokenStore.KEY_EXPIRES_AT))
+    }
+
     // ============================================================ ④ 真的落到 NotSaved
 
     @Test
@@ -321,8 +361,13 @@ class AdminTokenStoreTest : IsolatedPreferencesTest() {
     /**
      * P2-3 · 回读发现半写之后，**清空自己也失败**：那一格凭据留在盘上。
      *
-     * 这是唯一会在 UI 上显示「安全提示」的失败分支（凭据可能还残留），以前零测试覆盖。
-     * 断言三件事：
+     * 这条分支**没有**专属的 UI「安全提示」：所有 [AdminBindPersist.NotSaved] 共用
+     * [adminBindNotSavedText] 按 `reason` 选出的同一句中文，残留信息只出现在折叠的
+     * 「详情（排障用）」里（[AdminBindPersist.NotSaved.detail]）。写前清空失败那条分支
+     * （[aStoreThatCannotClearTheOldRecordRefusesToWriteTheNewEndpoint]）同样会留一格旧凭据、
+     * 同样把「could not be cleared」放进 detail —— 所以「唯一」无论指 UI 还是指盘面都不成立。
+     * 它的独特之处只在异常消息的结论：说 `could not be cleared` 而不是 `was cleared`，
+     * 以前零测试覆盖。断言三件事：
      *  1. `store` 抛 [IllegalStateException]；
      *  2. 消息说「could not be cleared」，**不谎报**「was cleared」；
      *  3. 点得出留在盘上的那个键。

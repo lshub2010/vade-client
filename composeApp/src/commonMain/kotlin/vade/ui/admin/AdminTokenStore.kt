@@ -28,16 +28,23 @@
  * 桌面 actual 是**每键一次 `flush()`**，所以「五次写」不是一个原子动作：第一格 endpoint
  * 落盘之后，磁盘上就已经是「新 endpoint + 旧 token」。回读校验再准也发生在**五次写之后**
  * —— 进程在那之前被杀 / 断电，回读根本不会跑。所以 [store] 的顺序是
- * **先 [clear]，再逐键写，最后回读比对**。别把下面这段读成「已经原子了」：
+ * **先校验参数（五个 `require`），再 [clear]，再逐键写，最后回读比对**。别把下面这段读成
+ * 「已经原子了」：
  *
  * - **已闭合**：同一次 `store` 里某一格写入被吞掉（`runCatching`）。写完回读 [load] 逐字段
- *   比对，不符就整条清空再抛 [IllegalStateException]。
+ *   比对，不符就整条清空再抛 [IllegalStateException]（清空本身也失败时，异常消息如实报告
+ *   残留，不谎报已清空）。
  * - **已缩小**：进程在五次写中间被杀。`clear()` 先删掉整条记录，于是任何中间时刻磁盘上
  *   都是「部分键」= `load()` 返回 `null` = **零请求态**（`adminTokenProvider` → `null`，
  *   `AdminClient` 一个请求都不发）。宁可丢一次绑定让用户重绑，也不能把旧凭据发给新地址。
  * - **仍未闭合**：`clear()` 自己被打断。那时记录是「部分键」，`load()` 仍返回 `null`，仍然
  *   安全；但 `clear()` 里某一格删除若被吞掉而其余成功，[store] 会在**写之前**逐键校验
  *   发现残留并抛错，不带着旧 token 去写新 endpoint。
+ * - **不在「清空」叙事里**：五个 `require` 在 [clear] **之前**。参数契约不符时 `store` 抛
+ *   [IllegalArgumentException]，**盘面一个键都没动** —— 旧记录原封不动（`load()` 仍读得
+ *   出、仍属于旧 endpoint）。这不是「已清空」，更不能把「store 失败」一律读成「零请求态」：
+ *   对另一台 core 零请求成立是因为 endpoint 不匹配（P1-6），不是因为记录被清掉。正常路径
+ *   下 core 不会返回空 token / 非正 `expiresIn`，这条分支是防御性的，但注释必须如实描述。
  *
  * 不改 [Preferences.write] 的吞异常行为：那是全局契约，改它会影响外观偏好等所有调用方；
  * 这里只需要「store 自己不信 write 的返回值」。
@@ -145,7 +152,13 @@ object AdminTokenStore {
     /**
      * 保存一次成功的绑定。
      *
-     * 顺序：**先 [clear]，再逐键写，最后回读**（[load]）**逐字段比对**。
+     * 顺序：**先校验参数（五个 `require`），再 [clear]，再逐键写，最后回读**（[load]）
+     * **逐字段比对**。
+     *
+     * `require` 拒绝发生在任何 `clear()` 之前：此时存储**一个键都没动**，旧记录原封不动
+     * （`load()` 仍读得出来、仍属于旧 endpoint）。别把它和下面「半写后清空」的分支混为
+     * 一谈 —— 那条会清盘面，这条不会；对另一台 core 的零请求来自 endpoint 不匹配（P1-6），
+     * 不是来自「记录被清掉」。
      *
      * 先清空是唯一能挡住「写到一半进程被杀」的办法：桌面 `Preferences.write` 每键一次
      * `flush()`，写 endpoint 那一刻磁盘上就已经是「新地址 + 旧 token」，而回读在五次写之后
@@ -153,12 +166,15 @@ object AdminTokenStore {
      * 零请求，代价只是丢一次绑定。
      *
      * 回读比对负责另一头：存储吞掉某一格写入（[Preferences.write] 不回报成功）时，
-     * 整条记录会被清空并抛 [IllegalStateException] —— 绝不把「读不回来 / 读回来的是旧
-     * 凭据」当成写成功返回给调用方。
+     * 整条记录会被清空并抛 [IllegalStateException]；若清空本身也失败，异常消息会明说
+     * 「could not be cleared」并点名残留字段 —— 绝不把「读不回来 / 读回来的是旧凭据」
+     * 当成写成功返回给调用方。
      *
      * @param nowSeconds 绑定的时刻（Unix 秒）；测试注入，生产用 [epochNowSeconds]。
      *   绝对过期时间 = `nowSeconds + session.expiresIn`。
      * @return **回读确认过**的那一份记录（调用方可以立刻用它判断过期）。
+     * @throws IllegalArgumentException 参数契约不符（任一 token / deviceId 空白，或
+     *   `expiresIn <= 0`）。校验在写之前，所以**盘面未动**：已有记录（若有）原封不动。
      * @throws IllegalStateException 存储没把这次写入落住，或旧记录清不掉（此时不写新记录）。
      *   异常消息只点名字段，不带 token。
      */
