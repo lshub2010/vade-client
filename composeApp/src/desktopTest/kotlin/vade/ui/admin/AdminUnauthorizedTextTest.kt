@@ -5,8 +5,6 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
-import vade.ui.destinations.MEMORY_UNAUTHORIZED_TEXT
-import vade.ui.destinations.SKILLS_UNAUTHORIZED_TEXT
 
 /**
  * B10 · 未授权卡正文的两版口径。
@@ -48,10 +46,30 @@ class AdminUnauthorizedTextTest {
     /**
      * 技能页 / 记忆页的常量与这里同源：两页回答的是同一个问题，各写一份字面量必然漂移
      * （B10 之前就是逐字重复了两遍）。
+     *
+     * 为什么读源码文本而不是 `import vade.ui.destinations.SKILLS_UNAUTHORIZED_TEXT`：
+     * 那两个文件 import 了 Compose，本机编不了，一 import 整支测试就跑不起来（只能等 CI）。
+     * 读文本能在本机钉住同一件事 —— 「两页的常量确实指向这里」，而不是各抄一份字面量。
+     * 代价是它验的是源码形状不是运行时值；运行时值由上面两条 `assertEquals` 覆盖。
      */
     @Test
-    fun bothScreensShareTheSameNoEntryText() {
-        assertEquals(ADMIN_UNAUTHORIZED_TEXT_NO_ENTRY, SKILLS_UNAUTHORIZED_TEXT)
-        assertEquals(ADMIN_UNAUTHORIZED_TEXT_NO_ENTRY, MEMORY_UNAUTHORIZED_TEXT)
+    fun bothScreensDelegateToThisFileInsteadOfCopyingTheLiteral() {
+        val root = System.getProperty("vade.src.root")
+            ?: error("需要 -Dvade.src.root=<composeApp/src>，否则读不到源码")
+        for (file in listOf("SkillsScreen.kt", "MemoryScreen.kt")) {
+            val src = java.io.File(root, "commonMain/kotlin/vade/ui/destinations/$file").readText()
+            assertTrue(
+                "ADMIN_UNAUTHORIZED_TEXT_NO_ENTRY" in src,
+                "$file 必须引用本文件的常量，不能自己抄一份字面量（抄了就会漂移）",
+            )
+            // 只查 `const val` 定义行 —— 注释里解释「旧文案为什么错」是正常的，不该被误伤。
+            val literalLines = src.lines().filter { it.contains("const val") && it.contains("UNAUTHORIZED_TEXT") }
+            for (line in literalLines) {
+                assertFalse(
+                    "请在 core 的管理面" in line,
+                    "$file 的常量里还有 B10 之前的过时文案：$line",
+                )
+            }
+        }
     }
 }
