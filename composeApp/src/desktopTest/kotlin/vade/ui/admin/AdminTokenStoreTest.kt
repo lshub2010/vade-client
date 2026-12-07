@@ -129,6 +129,38 @@ class AdminTokenStoreTest : IsolatedPreferencesTest() {
         }
     }
 
+    /**
+     * 前 [allowDeletes] 次删除放行、之后按 [deletesToDrop] 吞掉删除；[writesToDrop] 里的键写入
+     * 一并吞掉 —— 「半写之后的清空也失败」的那个存储。
+     *
+     * `store` 写前会 `clear()` 五个键，正好是前 5 次删除：放行它才能走到写入 + 回读。
+     * [writesToDrop] 让回读比对出不一致（触发「清掉半写记录」这一步），而这一步的删除被吞掉，
+     * 于是那一格旧/半写凭据留在盘上 —— 真实存储里 `Preferences.write(key, null)` 同样不回报
+     * 失败，调用方只能靠回读发现。
+     */
+    private class DropDeletesAfter(
+        private val backing: InMemoryPreferenceStore,
+        private val allowDeletes: Int,
+        private val deletesToDrop: Set<String>,
+        private val writesToDrop: Set<String> = emptySet(),
+    ) : PreferenceStore {
+
+        private var deletes = 0
+
+        override fun read(key: String): String? = backing.read(key)
+
+        override fun write(key: String, value: String?) {
+            if (value == null) {
+                deletes++
+                if (deletes > allowDeletes && key in deletesToDrop) return
+                backing.write(key, value)
+                return
+            }
+            if (key in writesToDrop) return
+            backing.write(key, value)
+        }
+    }
+
     // ============================================================ ① 漏洞本体
 
     @Test
@@ -265,12 +297,77 @@ class AdminTokenStoreTest : IsolatedPreferencesTest() {
 
         // T1 的 IllegalStateException 必须落在这层：不能变成崩、也不能变成 Saved。
         val notSaved = assertIs<AdminBindPersist.NotSaved>(outcome)
-        assertTrue(notSaved.message.contains("accessToken"), "NotSaved 要带 store 的细节：${notSaved.message}")
-        assertFalse(notSaved.message.contains("acc_B"), notSaved.message)
+        assertEquals(NotSavedReason.StorageRejected, notSaved.reason)
+        assertTrue(
+            notSaved.detail.contains("accessToken"),
+            "detail 要带 store 的细节：${notSaved.detail}",
+        )
+        assertFalse(notSaved.detail.contains("acc_B"), notSaved.detail)
+        // 用户正文是中文一句话，字段名只留在 detail 里（P2-6）。
+        assertFalse(
+            adminBindNotSavedText(notSaved.reason).contains("accessToken"),
+            adminBindNotSavedText(notSaved.reason),
+        )
 
         // 地址偏好写成了 B（用户填的那台），但凭据一个都没留下 → 零请求的未授权态。
         assertEquals(endpointB, AdminEndpointPrefs.endpoint()?.baseUrl)
         assertEquals(emptyList(), storedBindingKeys(backing), "凭据不能残留：${backing.snapshot()}")
+        assertNull(AdminTokenStore.load())
+        assertNull(AdminTokenStore.accessTokenFor(endpointB))
+    }
+
+    // ============================================================ ④b 清空也失败
+
+    /**
+     * P2-3 · 回读发现半写之后，**清空自己也失败**：那一格凭据留在盘上。
+     *
+     * 这是唯一会在 UI 上显示「安全提示」的失败分支（凭据可能还残留），以前零测试覆盖。
+     * 断言三件事：
+     *  1. `store` 抛 [IllegalStateException]；
+     *  2. 消息说「could not be cleared」，**不谎报**「was cleared」；
+     *  3. 点得出留在盘上的那个键。
+     *
+     * 盘面同时钉住：那格确实还在（否则这条测试测的是别的分支）。
+     */
+    @Test
+    fun aFailedClearAfterAHalfWriteIsReportedAndNeverClaimsTheRecordWasCleared() {
+        val backing = InMemoryPreferenceStore()
+        Preferences.store = backing
+        AdminTokenStore.store(session("acc_A"), endpointA, now)
+
+        Preferences.store = DropDeletesAfter(
+            backing = backing,
+            allowDeletes = 5, // 写前 clearAndVerify() 正好 5 次删除：放行，才能走到回读那一步
+            deletesToDrop = setOf(AdminTokenStore.KEY_ACCESS_TOKEN), // 写后的清空删不掉这一格
+            writesToDrop = setOf(AdminTokenStore.KEY_DEVICE_ID), // 制造回读不一致
+        )
+        val failure = assertFailsWith<IllegalStateException> {
+            AdminTokenStore.store(session("acc_B"), endpointB, now)
+        }
+        val message = failure.message.orEmpty()
+
+        // ② 说的是「清不掉」；「was cleared」这半句绝不能出现。
+        assertTrue(message.contains("could not be cleared"), "要报告清空失败：$message")
+        assertFalse(message.contains("was cleared"), "不能谎报已清空：$message")
+        // ③ 残留的键被点名，而且就在结论里（第一个分号之前）。
+        assertTrue(
+            message.substringBefore(";").contains("accessToken"),
+            "结论里要点名删不掉的键：$message",
+        )
+        // 结论在消息开头：300 字符的 detail 上限再切也切不到它（P2-5）。
+        assertTrue(
+            message.startsWith(
+                "admin binding was not persisted: the half-written record could not be cleared",
+            ),
+            "清空结论必须在开头：$message",
+        )
+        // 异常消息不能带 token 值。
+        assertFalse(message.contains("acc_"), message)
+
+        // 盘面：半写的 accessToken=B 真的还在 —— 报「清不掉」的事实依据。
+        assertEquals("acc_B", backing.read(AdminTokenStore.KEY_ACCESS_TOKEN))
+        assertNull(backing.read(AdminTokenStore.KEY_DEVICE_ID), "被丢的写入不能落盘")
+        // 零请求：孤立的一格读不成记录。
         assertNull(AdminTokenStore.load())
         assertNull(AdminTokenStore.accessTokenFor(endpointB))
     }

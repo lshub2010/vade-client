@@ -533,6 +533,24 @@ fun adminBindSuccessDetail(session: BindSession): String =
     "设备 ${session.deviceId}（${session.label}）· 凭据 ${adminBindExpiryText(session.expiresIn)} 后过期"
 
 /**
+ * 「core 侧已绑上、本机没存住」给用户的正文——**只有中文，只有用户要做的决定**。
+ *
+ * 三件事按顺序说：凭据没留在本机 → 重启要重绑 → 重试需要新码（旧码已被 core 消费）。
+ * 存储点名的字段、endpoint、异常原话全在 [AdminBindPersist.NotSaved.detail] 里，属于排障
+ * 信息，**不上屏**：以前把英文原话拼在这句后面，用户看到的是一条中英混杂、还带内部字段名
+ * 的长句，真正要做的动作被挤到末尾看不出来。
+ *
+ * [NotSavedReason.AddressInvalid] 单独一句：这次连「写」都没发生，说「写不进去」是假话。
+ */
+fun adminBindNotSavedText(reason: NotSavedReason): String = when (reason) {
+    NotSavedReason.AddressInvalid ->
+        "管理面地址没能识别，凭据没有保存。core 那边已经绑好了，重启后需要重新绑定；" +
+            "如果重试请先用新邀请码。"
+    NotSavedReason.StorageRejected, NotSavedReason.StorageUnavailable ->
+        "凭据没能写进本机存储，重启后需要重新绑定。core 那边已经绑好了，如果重试请先用新邀请码。"
+}
+
+/**
  * `expires_in`（秒）→ 人话。整分 / 整点才换单位，其它情况原样报秒数 —— 四舍五入成
  * 「15 分钟」而实际是 780 秒，就是一条假信息。
  */
@@ -555,9 +573,37 @@ sealed interface AdminBindPersist {
 
     /**
      * 写盘失败（含 `store` 回读发现存储丢弃了写入）。绑定本身已经成功（core 侧已建记录），
-     * 但本机**没有留下任何可用凭据**：半写记录已被清空，下次启动要重新绑定。
+     * 但本机**没有留下任何可用凭据**：半写/旧记录已被整条清空（清不干净时 [detail] 会说），
+     * 下次启动要重新绑定。
+     *
+     * [reason] 决定 UI 那一句中文（[adminBindNotSavedText]）；[detail] 是存储/校验的英文原话
+     * （字段名、endpoint），**只给日志与排障**。两者刻意分开：把 [detail] 拼进正文，中文页面
+     * 里就会冒出「storage did not keep accessToken」这种中英混杂、还带内部字段名的句子。
      */
-    data class NotSaved(val message: String) : AdminBindPersist
+    data class NotSaved(
+        val reason: NotSavedReason,
+        val detail: String,
+    ) : AdminBindPersist
+}
+
+/**
+ * [AdminBindPersist.NotSaved] 的原因。UI 据此**选**一句中文，而不是从英文消息里猜。
+ *
+ * 取值只影响用户看到的那一句话；英文细节一律走 [AdminBindPersist.NotSaved.detail]。
+ */
+enum class NotSavedReason {
+
+    /**
+     * [AdminTokenStore.store] 拒了这次写入：`require` 契约不符，或回读发现存储吞掉了某一格
+     * （此时半写/旧记录已被整条清空）。这是最常见的一种，也是本机存储「说过要写、其实没写」。
+     */
+    StorageRejected,
+
+    /** 地址无法规范化成 `scheme://host:port`：凭据一个字节都没写下去。 */
+    AddressInvalid,
+
+    /** 存储实现自己抛了（偏好不可用、IO 失败……），除了异常原话没有更多信息。 */
+    StorageUnavailable,
 }
 
 /**
@@ -590,10 +636,10 @@ sealed interface AdminBindPersist {
  * ## 不吞掉失败
  *
  * 写盘失败（[AdminTokenStore.store] 的 `require`、三端 `Preferences` 的实现、或 **回读校验**
- * 抛出的 [IllegalStateException]）统一返回 [AdminBindPersist.NotSaved]，
- * [AdminBindPersist.NotSaved.message] 带上 `store` 点名的字段。UI 显示「core 侧已绑定，但
- * 本机没能保存凭据」。**不要**把它变回「绑定失败」：core 那边设备已经建好了，用户需要知道
- * 的是「这次启动不记得，重启要重来」，而不是「再点一次」。
+ * 抛出的异常）统一返回 [AdminBindPersist.NotSaved]，并把异常原话留在
+ * [AdminBindPersist.NotSaved.detail]（点名字段、不带 token）。UI 只画
+ * [adminBindNotSavedText] 选出的那句中文。**不要**把它变回「绑定失败」：core 那边设备已经
+ * 建好了，用户需要知道的是「这次启动不记得，重启要重来」，而不是「再点一次」。
  */
 fun persistAdminBinding(
     session: BindSession,
@@ -601,14 +647,27 @@ fun persistAdminBinding(
     nowSeconds: Long = epochNowSeconds(),
 ): AdminBindPersist {
     val endpoint = plan.endpoint
-        ?: return AdminBindPersist.NotSaved("地址无法规范化（'${plan.host}'），凭据没有保存")
+        ?: return AdminBindPersist.NotSaved(
+            reason = NotSavedReason.AddressInvalid,
+            detail = "admin binding was not persisted: endpoint could not be normalized " +
+                "from host '${plan.host}'",
+        )
     return try {
         AdminEndpointPrefs.storeEndpoint(endpoint)
         AdminBindPersist.Saved(AdminTokenStore.store(session, endpoint.baseUrl, nowSeconds))
     } catch (t: Throwable) {
-        // 存储实现（三端 Preferences）可能抛；`store` 的回读校验也会抛 IllegalStateException。
-        // 两者都只降级成「没保存」，但凭据不会留在存储里（store 已 clear）。
-        AdminBindPersist.NotSaved(t.message?.take(200) ?: "本机存储不可用")
+        // `store` 的 require / 回读校验抛的是 IllegalStateException / IllegalArgumentException
+        // （契约没守住 = 写不进去）；其余 Throwable 是存储实现自己抛的（不可用）。
+        val reason = when (t) {
+            is IllegalStateException, is IllegalArgumentException -> NotSavedReason.StorageRejected
+            else -> NotSavedReason.StorageUnavailable
+        }
+        // detail 只进日志/排障，所以不截断结论：clear 成没成写在消息开头（见 AdminTokenStore.store），
+        // 300 的上限只防超长堆栈串，不会把「有没有清干净」那半句切掉。
+        AdminBindPersist.NotSaved(
+            reason = reason,
+            detail = (t.message ?: t.toString()).take(300),
+        )
     }
 }
 

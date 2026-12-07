@@ -95,7 +95,7 @@ data class AdminTokens(
  */
 object AdminTokenStore {
 
-    //: 四个键是一个整体。改名 = 让所有已绑定设备失效，不为了“可读性”动它们。
+    //: 五个键是一个整体。改名 = 让所有已绑定设备失效，不为了“可读性”动它们。
     const val KEY_DEVICE_ID: String = "vade.admin.bind.deviceId"
     const val KEY_ACCESS_TOKEN: String = "vade.admin.bind.accessToken"
     const val KEY_REFRESH_TOKEN: String = "vade.admin.bind.refreshToken"
@@ -211,16 +211,19 @@ object AdminTokenStore {
             // A 的 bearer 发给 B —— 这正是 P1-6 要挡的那件事；抛异常只是让调用方知道，
             // 不让存储本身恢复干净就还不够。
             val residue = clearAndVerify()
+            // 结论（旧记录到底清干净没有）放在消息**开头**：它虽然只进日志/排障，但正是
+            // 排查时要看的那半句；字段明细排在后面，截断也只截到明细。反过来写，200/300 字符
+            // 的截断会把「could not be cleared」切掉，读日志的人就会以为清空成功了（P2-5）。
+            val cleared = if (residue.isEmpty()) {
+                "the half-written record was cleared"
+            } else {
+                "the half-written record could not be cleared (" +
+                    residue.joinToString(", ") { fieldName(it) } + " still present)"
+            }
             throw IllegalStateException(
-                "admin binding was not persisted: storage did not keep " +
-                    mismatched.joinToString(", ") +
-                    " (endpoint=$endpoint); " +
-                    if (residue.isEmpty()) {
-                        "the half-written record was cleared"
-                    } else {
-                        "the stale record could not be cleared either (" +
-                            residue.joinToString(", ") { fieldName(it) } + " still present)"
-                    },
+                "admin binding was not persisted: $cleared; " +
+                    "storage did not keep " + mismatched.joinToString(", ") +
+                    " (endpoint=$endpoint)",
             )
         }
         return tokens
