@@ -42,6 +42,7 @@ import vade.ui.UiText
 import vade.ui.admin.AdminBindFlow
 import vade.ui.admin.AdminBindCrypto
 import vade.ui.admin.AdminBindForm
+import vade.ui.admin.AdminBindInterruptReceipt
 import vade.ui.admin.AdminBindPersist
 import vade.ui.admin.AdminBindPlan
 import vade.ui.admin.BindError
@@ -50,6 +51,9 @@ import vade.ui.admin.BindSession
 import vade.ui.admin.adminBindErrorDetail
 import vade.ui.admin.adminBindErrorHeadline
 import vade.ui.admin.adminBindErrorNextStep
+import vade.ui.admin.adminBindInterruptDetail
+import vade.ui.admin.adminBindInterruptHeadline
+import vade.ui.admin.adminBindInterruptNextStep
 import vade.ui.admin.adminBindReadyToSubmit
 import vade.ui.admin.adminBindSuccessDetail
 import vade.ui.admin.adminBindSuccessTitle
@@ -80,6 +84,14 @@ import vade.ui.skin.LocalSkin
  * 形参，而管理面密码是**管理员密码**（core 侧就是这一串），不该以明文停在屏幕上。所以密码框
  * 直接用 `BasicTextField` + [PasswordVisualTransformation]，样式取自同一批公开 token
  * （`surfaceVariant` / `hairline` / `onSurface`），不引入 material3，也不动 Skin 的签名。
+ *
+ * ## 中途离开 ≠ 什么都没发生
+ *
+ * 请求挂在 `rememberCoroutineScope()` 上（组合生命周期）：提交途中切走 / 系统返回，作用域取消，
+ * 在途握手被掐断。此时 core 可能已经消费掉 ticket、登记了设备，而本机没有 token —— 「成没成」
+ * 无从判断。所以 `finally` 里不是只把提交态改回可点，而是留一条**结果未知**的回执：页面上直接
+ * 显示三段话（[adminBindInterruptHeadline] 起），页面已经离开组合的话写进
+ * [AdminBindInterruptReceipt]，回来再读出来。文案明确要求「不要直接重试，先去管理面确认」。
  *
  * ## 不做的
  *
@@ -123,6 +135,14 @@ internal fun AdminBindPage(
     var failure by remember { mutableStateOf<BindError?>(null) }
     /** 「core 侧已绑定，但本机没保存」。与 [failure] 互斥：这不是一次绑定失败。 */
     var notSaved by remember { mutableStateOf<String?>(null) }
+    /**
+     * 「上一次尝试被中断，结果未知」。
+     *
+     * 初值从进程级回执读，而不是 `false`：中断通常**发生在页面离开组合的那一刻**，写在本页
+     * `remember` 里的东西跟着组合一起消失，用户回来看到的会是「什么都没发生」（就是审查报的
+     * 那个空洞）。[AdminBindInterruptReceipt] 活在页面之外，所以重新进组合时能把这条回执接上。
+     */
+    var interrupted by remember { mutableStateOf(AdminBindInterruptReceipt.isPending()) }
 
     fun submit() {
         if (submitting) return
@@ -138,8 +158,15 @@ internal fun AdminBindPage(
         failure = null
         notSaved = null
         boundSession = null
+        // 重新提交 = 用户已经处理过上一次中断（去过管理面、换了新码）。清掉那条回执：这次
+        // 无论成败都会给出新的回执，旧的那条留着只会误导。
+        AdminBindInterruptReceipt.clear()
+        interrupted = false
         submitting = true
         scope.launch {
+            // 「这次尝试有没有拿到结局」。拿不到就只有一种可能：协程被取消（作用域随组合一起
+            // 没了），此时 core 那边可能已经登记了设备，而本机什么都没有 —— 见 finally。
+            var settled = false
             try {
                 val result = try {
                     bind(plan as AdminBindPlan.Ready)
@@ -149,6 +176,8 @@ internal fun AdminBindPage(
                     // 注入缝 / 客户端构造失败也不该把页面掀掉：当成传输层失败报出去。
                     BindResult.Failure(BindError.Network(t.message ?: "绑定过程中出现异常"))
                 }
+                // 到这里为止结果都是已知的（成功 or 一次真失败）：没有歧义，也就没有中断回执。
+                settled = true
                 when (result) {
                     is BindResult.Success -> {
                         boundSession = result.session
@@ -164,6 +193,19 @@ internal fun AdminBindPage(
                 }
             } finally {
                 submitting = false
+                if (!settled) {
+                    // 被取消（或非正常退出）：请求可能已经到过 core —— 消费了 ticket、登记了
+                    // 设备 —— 而客户端什么都没拿到。只把 submitting 改回 false 等于**静默**：
+                    // 用户回来看到按钮可点、表单还在，会以为那次什么都没发生，然后用一个可能
+                    // 已用掉的码重试，得到「密码不对 / 码已用过」的误导报错。
+                    //
+                    // 所以两条路都要留回执：
+                    //  · 页面还在组合里 → interrupted 立刻把三段话画出来；
+                    //  · 页面已经随取消一起没了（中断的常态）→ 写进程级回执，下次进来读到。
+                    // 取消本身仍然照结构化并发重抛（上面 `throw cancelled`），不吞掉。
+                    AdminBindInterruptReceipt.mark()
+                    interrupted = true
+                }
             }
         }
     }
@@ -349,6 +391,31 @@ internal fun AdminBindPage(
                     }
                     UiText(
                         text = adminBindErrorNextStep(error),
+                        size = 11,
+                        color = skin.colors.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
+        // 中断回执：不是失败、也不是成功 —— 「结果未知」。刻意不接进 BindError：它不是 core
+        // 给的错误码，而是我们自己把请求掐断了；套进 adminBindError* 的文案表只会把它说成一次
+        // 普通失败，反而诱导用户直接重试。
+        if (interrupted) {
+            SectionLabel(adminBindInterruptHeadline())
+            GroupCard {
+                Column(
+                    Modifier.padding(14.dp).testTag(ADMIN_BIND_RESULT_TAG),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    UiText(
+                        text = adminBindInterruptDetail(),
+                        size = 12,
+                        weight = FontWeight.SemiBold,
+                        color = skin.colors.warning,
+                    )
+                    UiText(
+                        text = adminBindInterruptNextStep(),
                         size = 11,
                         color = skin.colors.onSurfaceVariant,
                     )

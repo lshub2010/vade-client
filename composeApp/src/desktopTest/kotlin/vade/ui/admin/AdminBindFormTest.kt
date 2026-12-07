@@ -247,6 +247,68 @@ class AdminBindFormTest : IsolatedPreferencesTest() {
         assertNull(adminBindErrorDetail(BindError.Network("  ")), "空白消息没有信息量")
     }
 
+    // ============================================================ ②b 中断回执
+
+    /**
+     * 中断不是失败：三段话必须说清「结果未知 + 不要直接重试 + 先去管理面确认」。
+     *
+     * 这一条钉的是审查报的那个空洞的一半 —— 文案不能缺项；另一半（`finally` 真的写回执）
+     * 在 Composable 里，只能靠 CI 编译 + 人工走查，见交付报告。
+     */
+    @Test
+    fun anInterruptedAttemptNeverReadsLikeAPlainFailure() {
+        val headline = adminBindInterruptHeadline()
+        val detail = adminBindInterruptDetail()
+        val nextStep = adminBindInterruptNextStep()
+
+        listOf(headline, detail, nextStep).forEach { assertTrue(it.isNotBlank(), "中断回执不能是空句") }
+        assertEquals(3, setOf(headline, detail, nextStep).size, "三段话不能互相顶替")
+        assertTrue(headline.contains("中断"), headline)
+        assertTrue(headline.contains("未知"), "标题必须点明「结果未知」：$headline")
+
+        // 不能写成「绑定失败」：那会诱导用户直接重试一个可能已用掉的 ticket。
+        val all = "$headline $detail $nextStep"
+        assertFalse(all.contains("绑定失败"), "中断不是失败：$headline / $detail")
+        assertFalse(
+            allErrors.map(::adminBindErrorHeadline).contains(headline),
+            "中断的标题不能与任何一条真失败的标题撞句：$headline",
+        )
+
+        // 必须点名 ticket 可能已被消费，并给出唯一安全的下一步。
+        assertTrue(all.contains("邀请码"), "要说清「码可能已经用掉」：$detail")
+        assertTrue(nextStep.contains("不要直接重试"), nextStep)
+        assertTrue(nextStep.contains("管理面"), "下一步是先去管理面确认：$nextStep")
+        assertTrue(nextStep.contains("确认"), nextStep)
+    }
+
+    /** 回执不带任何凭据：它会在页面上显示，而且可能一直停在那里（进程级）。 */
+    @Test
+    fun theInterruptCopyCarriesNoCredentials() {
+        val plan = assertIs<AdminBindPlan.Ready>(planAdminBind(uriForm()))
+        val copy = adminBindInterruptHeadline() + adminBindInterruptDetail() + adminBindInterruptNextStep()
+        assertFalse(copy.contains(plan.ticket), "回执不许带 ticket：$copy")
+        assertFalse(copy.contains(plan.password), "回执不许带密码：$copy")
+        assertFalse(copy.contains(plan.host), "回执不许带管理面地址：$copy")
+    }
+
+    /**
+     * 进程级回执：中断发生在页面**离开组合**的那一刻，所以标记必须活过组合 ——
+     * 页面重新打开（新的 `remember`）时 `isPending()` 仍然要是 true。
+     */
+    @Test
+    fun theInterruptReceiptOutlivesThePageThatRecordedIt() {
+        AdminBindInterruptReceipt.clear()
+        assertFalse(AdminBindInterruptReceipt.isPending(), "默认没有未处理的回执")
+
+        AdminBindInterruptReceipt.mark()
+        assertTrue(AdminBindInterruptReceipt.isPending(), "记下之后必须读得回来（新组合同样读它）")
+        AdminBindInterruptReceipt.mark()
+        assertTrue(AdminBindInterruptReceipt.isPending(), "重复 mark 不该把它推回未记录态")
+
+        AdminBindInterruptReceipt.clear()
+        assertFalse(AdminBindInterruptReceipt.isPending(), "用户重新提交 / 绑定成功之后要能清掉")
+    }
+
     // ============================================================ ③ 成功文案
 
     @Test
