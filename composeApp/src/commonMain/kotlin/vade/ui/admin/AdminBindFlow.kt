@@ -277,8 +277,12 @@ fun normalizeTicket(input: String): String? {
  *    `BeforeBind`（`/admin/bind/info` 之前就失败了，core 什么都没看到）可以重试；
  *    `AfterBindSent`（`/admin/bind` 已发出、响应丢了）是**结果未知**，不能直接重试 —— 那个码
  *    可能已经被 core 消费掉，再点一次只会得到「码已用过」这种误导报错。见 [Network]。
- *  - [Protocol] — 服务端响应不符合契约，或本层的本地前置条件不满足（ticket / host /
- *    key 形状）。`code` 是 core 返回的原始码（如果有），便于排障。
+ *  - [BoundButUnreadable] — core 用 **2xx** 回答了 `/admin/bind`（ticket 已消费、设备已登记、
+ *    token 已签发），但响应体读不出会话，本机没存下凭据。**这不是一次失败的绑定**，用户该做
+ *    的是去管理面删掉那台已登记的设备，而不是去查地址 / 换服务。
+ *  - [Protocol] — 服务端响应不符合契约（且**没有**发生绑定，例如 `bind/info` 那一跳），或本层的
+ *    本地前置条件不满足（ticket / host / key 形状）。`code` 是 core 返回的原始码（如果有），
+ *    便于排障。
  */
 sealed interface BindError {
 
@@ -342,6 +346,32 @@ sealed interface BindError {
             AfterBindSent,
         }
     }
+
+    /**
+     * **core 说绑定成功了（2xx），但本机读不懂它的回复**：token 在 core 侧已经签发，本机却
+     * 没有拿到 —— 所以这台设备现在在本机用不了。
+     *
+     * ## 为什么必须与 [Protocol] 分开
+     *
+     * 两者的「谁成功了」正好相反：
+     *
+     * - [Protocol] —— 响应不符合契约，且**绑定没有发生**（`bind/info` 那一跳，或服务端返回了
+     *   错误码）。用户该查地址 / 版本，重来一次不会撞上「码已用过」。
+     * - [BoundButUnreadable] —— `/admin/bind` 返回了 **2xx**。按 core 的契约，这表示 ticket 已
+     *   被消费、这台设备已登记进 5 台上限里、token 已签发；只是客户端这一段（字段缺失 / 类型
+     *   不对 / 客户端版本旧）解析不出会话。**绑定本身成功了**。
+     *
+     * 把它塞进 [Protocol] 会让页面上出现「绑定没有成功 / 确认这个地址上跑的是 Vade core」——
+     * 两句都是假的：设备已经绑上了，用户会去查一个根本没问题的地址；下次他拿同一个码重试，
+     * 只会得到「码已用过」。与 B12 修掉的 `AfterBindSent` 是同一类误导，只是这一次 core 的
+     * 回复**到了**，只是读不懂。
+     *
+     * [detail] 是解析失败的本地原因（已被截到 300 字符，不含任何凭据），给排障用。刻意不复用
+     * [Protocol] 加一个 `boundAtCore: Boolean` 之类的标志位：那个标志在每个 `when` 里都有一个
+     * 「忘记检查」的默认值，而漏掉一处的代价正好是把「已绑定」说成「没有成功」。新增一个类型
+     * 会让编译器点名每一处必须回答的分支。
+     */
+    data class BoundButUnreadable(val detail: String) : BindError
 
     /** 契约不符 / 本地前置条件不满足。`code` 只在服务端给过错误码时非空。 */
     data class Protocol(val code: String?, val message: String) : BindError
@@ -466,8 +496,9 @@ class AdminBindFlow(
      *  2. `POST /admin/bind/info` → 传输失败 [BindError.Network]（stage = `BeforeBind`），非 2xx 按错误码映射；
      *  3. [BindError.FingerprintMismatch]（仅在给了 `expectedFp8` 时）；
      *  4. [AdminBindCrypto.buildBindPayload] 封包（本地失败 → [BindError.Protocol]）；
-     *  5. `POST /admin/bind` → 同样的错误映射，2xx 解析成 [BindSession]；传输失败是
-     *     `Stage.AfterBindSent`（**结果未知**，ticket 可能已被消费）。
+     *  5. `POST /admin/bind` → 同样的错误映射；2xx 解析成 [BindSession]。传输失败是
+     *     `Stage.AfterBindSent`（**结果未知**，ticket 可能已被消费）；2xx 但解析失败是
+     *     [BindError.BoundButUnreadable]（core **已经**绑上了，只是本机没拿到凭据）。
      */
     suspend fun bind(
         host: String,
@@ -582,7 +613,12 @@ class AdminBindFlow(
                     try {
                         BindResult.Success(parseSession(outcome.text, info.setupRequired))
                     } catch (failure: ProtocolFailure) {
-                        BindResult.Failure(BindError.Protocol(null, failure.detail))
+                        // 走到这里时 core **已经绑成功了**：2xx 意味着 ticket 已消费、设备已登记
+                        // （占掉 5 台上限之一）、token 已签发。只是客户端读不懂响应体（字段缺失 /
+                        // 类型不对 / 版本旧），所以本机没有凭据。报成 Protocol 会让页面说「绑定
+                        // 没有成功 / 确认是不是 Vade core」—— 两句都是假的，且用户下次拿同一个
+                        // 码重试只会得到「码已用过」。见 [BindError.BoundButUnreadable]。
+                        BindResult.Failure(BindError.BoundButUnreadable(failure.detail.take(300)))
                     }
                 }
             }
@@ -789,7 +825,11 @@ class AdminBindFlow(
 }
 
 // ---------------------------------------------------------------- 文本工具
-/** 解析阶段发现契约不符时抛它；在 [AdminBindFlow.bind] 里统一转成 [BindError.Protocol]。 */
+/**
+ * 解析阶段发现契约不符时抛它；在 [AdminBindFlow.bind] 里统一转换：`bind/info` 那一跳 →
+ * [BindError.Protocol]（什么都没绑定），`bind` 的 2xx 响应 → [BindError.BoundButUnreadable]
+ * （core 已经绑上了，本机没拿到凭据）。两者的区别见 [BindError.BoundButUnreadable]。
+ */
 private class ProtocolFailure(val detail: String) : Exception(detail)
 
 /**

@@ -146,12 +146,14 @@ internal fun AdminBindPage(
     /** 「core 侧已绑定，但本机没保存」。与 [failure] 互斥：这不是一次绑定失败。 */
     var notSaved by remember { mutableStateOf<String?>(null) }
     /**
-     * 「上一次尝试没拿到结局，结果未知」——**哪一种**未知（取消 / 第二跳丢了回复）。
+     * 「上一次尝试没拿到结局，结果未知」——**哪一种**未知（取消 / 第二跳丢了回复 / 2xx 但读不懂
+     * 回复）。
      *
      * 初值从进程级回执读，而不是 `null`：中断通常**发生在页面离开组合的那一刻**，写在本页
      * `remember` 里的东西跟着组合一起消失，用户回来看到的会是「什么都没发生」（就是审查报的
      * 那个空洞）。[AdminBindInterruptReceipt] 活在页面之外，所以重新进组合时能把这条回执接上，
-     * 并且用 `pendingReason()` 选对标题（取消说「被中断」，第二跳丢响应说「没收到回复」）。
+     * 并且用 `pendingReason()` 选对标题（取消说「被中断」，第二跳丢响应说「没收到回复」，
+     * 2xx 但读不懂回复说「已在 core 上登记、本机没拿到凭据」）。
      */
     var unknown by remember { mutableStateOf(AdminBindInterruptReceipt.pendingReason()) }
 
@@ -223,10 +225,18 @@ internal fun AdminBindPage(
                         // 当次**不**再画一张「结果未知」卡：下面那张失败卡已经用 stage 选对了小
                         // 标题（「结果未知」）、标题与下一步（adminBindError*），同一屏摆两遍只会
                         // 让人以为出了两次事。回执在下次进组合时自己冒出来（带「我已确认」出口）。
-                        if (result.error is BindError.Network &&
-                            result.error.stage == BindError.Network.Stage.AfterBindSent
-                        ) {
-                            AdminBindInterruptReceipt.markAfterSendLost()
+                        //
+                        // 2xx 但读不懂回复（BoundButUnreadable）同理、而且更该记：core 已经确认
+                        // 绑上了，设备与被消费的邀请码都留在 core 上，用户往往过一会儿才去管理面
+                        // 删设备 —— 等他关页再回来，当次那张卡早没了，页面又会像「什么都没发生」。
+                        when (val error = result.error) {
+                            is BindError.Network -> if (
+                                error.stage == BindError.Network.Stage.AfterBindSent
+                            ) {
+                                AdminBindInterruptReceipt.markAfterSendLost()
+                            }
+                            is BindError.BoundButUnreadable -> AdminBindInterruptReceipt.markUnreadableReply()
+                            else -> Unit
                         }
                     }
                 }
@@ -415,11 +425,13 @@ internal fun AdminBindPage(
             // 一条 BindError 一句人话 + 一步可执行动作；三种「看起来都像失败」的错误分开。
             //
             // 小标题也要分：`AfterBindSent` 的传输失败不是「没有成功」，而是「结果未知」（core
-            // 可能已经绑上了，只是没回话）。把它摆到「绑定没有成功」底下就是同一句误导换位置重犯，
-            // 所以 `adminBindErrorSectionLabel` 单独给这一种「结果未知」，颜色也从 error 换成
-            // warning（它不是一个已确定的坏结局）。
-            val unknownAfterSend = error is BindError.Network &&
-                error.stage == BindError.Network.Stage.AfterBindSent
+            // 可能已经绑上了，只是没回话）；`BoundButUnreadable` 则更干脆 —— core 用 2xx 确认
+            // 绑上了，只是本机没拿到凭据。把它摆到「绑定没有成功」底下就是同一句误导换位置重犯，
+            // 所以 `adminBindErrorSectionLabel` 单独给这两种各一句，颜色也从 error 换成 warning
+            // （它们都不是一个已确定的坏结局）。
+            val notAPlainFailure = (error is BindError.Network &&
+                error.stage == BindError.Network.Stage.AfterBindSent) ||
+                error is BindError.BoundButUnreadable
             SectionLabel(adminBindErrorSectionLabel(error))
             GroupCard {
                 Column(
@@ -430,7 +442,7 @@ internal fun AdminBindPage(
                         text = adminBindErrorHeadline(error),
                         size = 12,
                         weight = FontWeight.SemiBold,
-                        color = if (unknownAfterSend) skin.colors.warning else skin.colors.error,
+                        color = if (notAPlainFailure) skin.colors.warning else skin.colors.error,
                     )
                     adminBindErrorDetail(error)?.let { detail ->
                         UiText(detail, size = 10, color = skin.colors.onSurfaceVariant)
@@ -462,7 +474,7 @@ internal fun AdminBindPage(
                         color = skin.colors.warning,
                     )
                     UiText(
-                        text = adminBindUnknownNextStep(),
+                        text = adminBindUnknownNextStep(reason),
                         size = 11,
                         color = skin.colors.onSurfaceVariant,
                     )

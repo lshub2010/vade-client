@@ -1173,12 +1173,79 @@ class AdminBindFlowTest : IsolatedPreferencesTest() {
         Unit
     }
 
+    /**
+     * 2xx 但响应体读不出会话：**core 已经绑成功了**，只是本机读不懂回复。
+     *
+     * 这一条原来断言 [BindError.Protocol]（b12 及以前）。那是错的：core 用 2xx 表示 ticket 已
+     * 消费、设备已登记、token 已签发；把它报成 Protocol 会让页面说「绑定没有成功 / 确认这个地址
+     * 上跑的是 Vade core」—— 用户会去查一个根本没问题的地址，下次拿同一个码重试还会得到
+     * 「码已用过」。b13 起它必须是 [BindError.BoundButUnreadable]。
+     */
     @Test
-    fun aMalformedBindSuccessBodyIsProtocol() = runBlocking {
+    fun aMalformedBindSuccessBodyIsBoundButUnreadableNotProtocol() = runBlocking {
         val result = bindWith(submit = HttpStatusCode.OK to """{"device_id":"dev_01"}""")
 
         val failure = assertIs<BindResult.Failure>(result)
-        assertIs<BindError.Protocol>(failure.error)
+        assertFalse(
+            failure.error is BindError.Protocol,
+            "2xx 解析失败不是 Protocol（core 已经绑成功了），实际 ${failure.error}",
+        )
+        val unreadable = assertIs<BindError.BoundButUnreadable>(failure.error)
+        assertEquals("响应缺字段 'label'", unreadable.detail, "保留解析失败的具体原因，便于排障")
+        Unit
+    }
+
+    /**
+     * T4-1：**200 但 body 是垃圾**时，绝不能报成一次「绑定没有成功」。
+     *
+     * MockEngine 的第二跳返回 200 + `{"garbage": 1}`。断言三件事：
+     * 1. 失败类型是 [BindError.BoundButUnreadable]，不是 [BindError.Protocol]；
+     * 2. 小标题不含「绑定没有成功」（core 已经绑上了）；
+     * 3. 技术上确实走完了两跳（否则测的不是这个位置）。
+     */
+    @Test
+    fun aSuccessStatusWithAnUnreadableBodyIsNotReportedAsAFailure() = runBlocking {
+        val paths = mutableListOf<String>()
+        val engine = MockEngine { request ->
+            val path = request.url.encodedPath
+            paths += path
+            val body = when (path) {
+                "/admin/bind/info" -> infoJson()
+                "/admin/bind" -> """{"garbage": 1}"""
+                else -> throw AssertionError("unexpected path: $path")
+            }
+            respond(
+                content = body,
+                status = HttpStatusCode.OK,
+                headers = Headers.build { append(HttpHeaders.ContentType, "application/json") },
+            )
+        }
+        val flow = AdminBindFlow(http = HttpClient(engine), nowSeconds = { fixedNow })
+
+        val result = flow.bind(
+            host = host,
+            ticket = ticket,
+            password = password,
+            deviceKeyPair = AdminBindCrypto.generateDeviceKeyPair(),
+            expectedFp8 = fp8,
+        )
+
+        assertEquals(
+            listOf("/admin/bind/info", "/admin/bind"),
+            paths,
+            "前提：两跳都真的发出了（ticket 才会被消费、设备才会被登记）",
+        )
+        val failure = assertIs<BindResult.Failure>(result)
+        assertFalse(
+            failure.error is BindError.Protocol,
+            "core 已经绑成功（2xx），不许报成 Protocol：${failure.error}",
+        )
+        val unreadable = assertIs<BindError.BoundButUnreadable>(failure.error)
+        assertTrue(unreadable.detail.contains("device_id"), "细节要指向缺失的字段：${unreadable.detail}")
+
+        val label = adminBindErrorSectionLabel(unreadable)
+        assertFalse(label.contains("绑定没有成功"), "小标题不许说「绑定没有成功」：$label")
+        assertTrue(label.contains("已绑定"), "要说清 core 侧已经绑定：$label")
         Unit
     }
 
