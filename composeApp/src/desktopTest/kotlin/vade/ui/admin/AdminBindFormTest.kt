@@ -15,6 +15,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -190,7 +191,12 @@ class AdminBindFormTest : IsolatedPreferencesTest() {
 
     // ============================================================ ② 失败文案
 
-    /** 全部十三种错误（十二个 object + 两个 data class 各一份实例）。 */
+    /**
+     * 全部错误（十二个 object + 三个 data class 实例 —— `Network` 按两跳各算一条）。
+     *
+     * `Network` 必须两条都在列表里：两跳的标题 / 下一步**不一样**，只放一条就会把「第二跳也该
+     * 分开说」这件事从测试里漏掉。
+     */
     private val allErrors: List<BindError> = listOf(
         BindError.Unauthorized,
         BindError.ClockSkew,
@@ -202,7 +208,8 @@ class AdminBindFormTest : IsolatedPreferencesTest() {
         BindError.OriginMismatch,
         BindError.FingerprintMismatch,
         BindError.InvalidArgument,
-        BindError.Network("connection refused"),
+        BindError.Network("connection refused", BindError.Network.Stage.BeforeBind),
+        BindError.Network("connection reset by peer", BindError.Network.Stage.AfterBindSent),
         BindError.Protocol("BIND_UNKNOWN", "core said no"),
     )
 
@@ -213,13 +220,18 @@ class AdminBindFormTest : IsolatedPreferencesTest() {
         assertEquals(
             headlines.size,
             headlines.toSet().size,
-            "十三种错误的标题必须两两不同，否则等于把下一步动作抹平：$headlines",
+            "每种错误的标题必须两两不同，否则等于把下一步动作抹平：$headlines",
         )
-        // 三种「看起来都像失败」的错误必须分开（任务书点名要求）。
+        // 三种「看起来都像失败」的错误必须分开（任务书点名要求），第一跳与第二跳也要分开。
         val invalid = adminBindErrorHeadline(BindError.InvalidArgument)
         val protocol = adminBindErrorHeadline(BindError.Protocol(null, "x"))
-        val network = adminBindErrorHeadline(BindError.Network("x"))
-        assertEquals(3, setOf(invalid, protocol, network).size)
+        val network = adminBindErrorHeadline(
+            BindError.Network("x", BindError.Network.Stage.BeforeBind),
+        )
+        val lost = adminBindErrorHeadline(
+            BindError.Network("x", BindError.Network.Stage.AfterBindSent),
+        )
+        assertEquals(4, setOf(invalid, protocol, network, lost).size)
     }
 
     @Test
@@ -231,7 +243,12 @@ class AdminBindFormTest : IsolatedPreferencesTest() {
 
     @Test
     fun onlyNetworkAndProtocolCarryRawDetail() {
-        assertEquals("connection refused", adminBindErrorDetail(BindError.Network("connection refused")))
+        assertEquals(
+            "connection refused",
+            adminBindErrorDetail(
+                BindError.Network("connection refused", BindError.Network.Stage.BeforeBind),
+            ),
+        )
 
         val protocol = adminBindErrorDetail(BindError.Protocol("BIND_UNKNOWN", "core said no"))
         assertNotNull(protocol)
@@ -244,7 +261,12 @@ class AdminBindFormTest : IsolatedPreferencesTest() {
         for (error in allErrors.filterNot { it is BindError.Network || it is BindError.Protocol }) {
             assertNull(adminBindErrorDetail(error), "$error 不该硬塞技术细节")
         }
-        assertNull(adminBindErrorDetail(BindError.Network("  ")), "空白消息没有信息量")
+        assertNull(
+            adminBindErrorDetail(
+                BindError.Network("  ", BindError.Network.Stage.AfterBindSent),
+            ),
+            "空白消息没有信息量",
+        )
     }
 
     // ============================================================ ②b 中断回执
@@ -289,6 +311,76 @@ class AdminBindFormTest : IsolatedPreferencesTest() {
         assertFalse(copy.contains(plan.ticket), "回执不许带 ticket：$copy")
         assertFalse(copy.contains(plan.password), "回执不许带密码：$copy")
         assertFalse(copy.contains(plan.host), "回执不许带管理面地址：$copy")
+    }
+
+    /**
+     * 第二跳丢响应也是「结果未知」，但它和「取消」不是同一种：回执要记下**哪一种**。
+     *
+     * 页面重新进组合时读 `pendingReason()` 选标题 —— 取消说「被中断」，第二跳丢响应说「已发出、
+     * 没收到回复」。只记一个布尔值的话，用户关页再来会被告知「你离开这一页时请求还在路上」，
+     * 而那次他根本没走（是 core 没回话），又是一句不准确的话。
+     */
+    @Test
+    fun aLostResponseAfterTheBindWasSentIsItsOwnKindOfUnknown() {
+        AdminBindInterruptReceipt.clear()
+
+        AdminBindInterruptReceipt.markAfterSendLost()
+        assertTrue(AdminBindInterruptReceipt.isPending(), "关页再回来必须还看得见")
+        assertEquals(
+            AdminBindUnknownReason.LostAfterSent,
+            AdminBindInterruptReceipt.pendingReason(),
+            "第二跳丢响应要记成 LostAfterSent，而不是 Interrupted",
+        )
+
+        // 同一位：一次新的中断覆盖它（同一时刻只可能有一次未处理的尝试）。
+        AdminBindInterruptReceipt.mark()
+        assertEquals(AdminBindUnknownReason.Interrupted, AdminBindInterruptReceipt.pendingReason())
+
+        AdminBindInterruptReceipt.clear()
+        assertNull(AdminBindInterruptReceipt.pendingReason(), "清掉之后没有哪一种")
+    }
+
+    /**
+     * 两种「结果未知」共用骨架，但「为什么不知道」那半句必须不同，且两者都不能读成一次失败。
+     */
+    @Test
+    fun theTwoKindsOfUnknownEachSayWhyTheyDoNotKnow() {
+        val interruptedHeadline = adminBindUnknownHeadline(AdminBindUnknownReason.Interrupted)
+        val lostHeadline = adminBindUnknownHeadline(AdminBindUnknownReason.LostAfterSent)
+        assertEquals(
+            adminBindInterruptHeadline(),
+            interruptedHeadline,
+            "B9 的旧入口必须是同一句话（不另起一套会漂移的文案）",
+        )
+        assertEquals(
+            adminBindInterruptDetail(),
+            adminBindUnknownDetail(AdminBindUnknownReason.Interrupted),
+        )
+        assertNotEquals(interruptedHeadline, lostHeadline, "两种未知的标题不能互相顶替")
+        assertTrue(lostHeadline.contains("没收到回复"), lostHeadline)
+
+        val lostDetail = adminBindUnknownDetail(AdminBindUnknownReason.LostAfterSent)
+        assertFalse(
+            lostDetail.contains("你离开这一页"),
+            "第二跳丢响应时用户没离开，不能说「你离开这一页」：$lostDetail",
+        )
+        assertTrue(lostDetail.contains("邀请码"), "要说清码可能已经用掉：$lostDetail")
+        assertTrue(lostDetail.contains("无法判断"), lostDetail)
+
+        // 下一步两种共用（处置相同：先确认），但绝不能出现裸露的「重试」许可。
+        val nextStep = adminBindUnknownNextStep()
+        assertTrue(nextStep.contains("不要直接重试"), nextStep)
+        assertFalse(
+            nextStep.replace("不要直接重试", "").contains("重试"),
+            "「重试」只允许出现在否定句里：$nextStep",
+        )
+        // 回执卡上的「怎么消失」是单独一句：只有画着「我已确认」按钮的卡片才带它。
+        assertTrue(adminBindUnknownDismissNote().contains("我已确认"))
+        assertEquals(
+            adminBindInterruptNextStep(),
+            nextStep + adminBindUnknownDismissNote(),
+            "B9 的旧入口 = 共用下一步 + 消失说明",
+        )
     }
 
     /**

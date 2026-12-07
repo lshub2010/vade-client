@@ -273,7 +273,10 @@ fun normalizeTicket(input: String): String? {
  *  - [FingerprintMismatch] — URI 里的 `fp` 与 `/admin/bind/info` 返回的 `fp8` 不一致。
  *    这是**客户端侧**判定（schema/device-bind.json 的 `BIND_FINGERPRINT_MISMATCH`），
  *    发现时不会发出第二个请求。
- *  - [Network] — 传输层失败（连不上 / 超时 / 连接被重置）。可以重试。
+ *  - [Network] — 传输层失败（连不上 / 超时 / 连接被重置）。**能不能重试看它的 `stage`**：
+ *    `BeforeBind`（`/admin/bind/info` 之前就失败了，core 什么都没看到）可以重试；
+ *    `AfterBindSent`（`/admin/bind` 已发出、响应丢了）是**结果未知**，不能直接重试 —— 那个码
+ *    可能已经被 core 消费掉，再点一次只会得到「码已用过」这种误导报错。见 [Network]。
  *  - [Protocol] — 服务端响应不符合契约，或本层的本地前置条件不满足（ticket / host /
  *    key 形状）。`code` 是 core 返回的原始码（如果有），便于排障。
  */
@@ -309,8 +312,36 @@ sealed interface BindError {
      */
     data object InvalidArgument : BindError
 
-    /** 传输层失败；[message] 已截断到 core 的错误文案上限（300），不含任何凭据。 */
-    data class Network(val message: String) : BindError
+    /**
+     * 传输层失败；[message] 已截断到 core 的错误文案上限（300），不含任何凭据。
+     *
+     * [stage] 是**这个错误签名里最重要的一个字**：它决定用户能不能直接重试。
+     *
+     * 两跳的含义完全不同，而传输层失败本身长得一模一样（`connection reset` / 超时 / 读 body
+     * 失败）：
+     *
+     * - [Stage.BeforeBind] —— `POST /admin/bind/info` 就没成。core **没看到这次绑定的 ticket**，
+     *   什么都没发生，重试是安全的；用户该做的是查地址 / 端口 / 网络，然后重试。
+     * - [Stage.AfterBindSent] —— `POST /admin/bind` **已经发出**，响应在回程丢了。core 可能已经
+     *   消费掉 ticket、把这台设备登记进 5 台上限里。此时「重试」会拿一个已用掉的码去撞
+     *   `BIND_UNAUTHORIZED`，页面就会说「密码不对，或者这个码已经用过 / 过期了」—— 用户拿着
+     *   完全正确的密码和码被告知二者之一有问题。这是 B9 那轮 P1-1 要消灭的那种误导（「结果
+     *   未知」被说成「确定失败」），所以这一跳必须单独一个阶段。
+     *
+     * 没有默认值：每个构造点都被迫回答「这一跳发出去了没有」。默认成 [Stage.BeforeBind] 会让
+     * 以后新加的一处静默地说「重试安全」，而错的那一侧正好是最贵的一侧。
+     */
+    data class Network(val message: String, val stage: Stage) : BindError {
+
+        /** 失败发生在哪一跳。见 [Network] 的 KDoc。 */
+        enum class Stage {
+            /** `/admin/bind/info` 之前 / 之中：core 什么都没看到，重试安全。 */
+            BeforeBind,
+
+            /** `/admin/bind` 已发出：core 可能已经建了设备，重试会撞「码已用过」。 */
+            AfterBindSent,
+        }
+    }
 
     /** 契约不符 / 本地前置条件不满足。`code` 只在服务端给过错误码时非空。 */
     data class Protocol(val code: String?, val message: String) : BindError
@@ -432,10 +463,11 @@ class AdminBindFlow(
      *
      * 步骤与失败点：
      *  1. 本地校验（ticket / scheme / fp8 / password / 设备密钥形状）→ [BindError.Protocol]；
-     *  2. `POST /admin/bind/info` → 传输失败 [BindError.Network]，非 2xx 按错误码映射；
+     *  2. `POST /admin/bind/info` → 传输失败 [BindError.Network]（stage = `BeforeBind`），非 2xx 按错误码映射；
      *  3. [BindError.FingerprintMismatch]（仅在给了 `expectedFp8` 时）；
      *  4. [AdminBindCrypto.buildBindPayload] 封包（本地失败 → [BindError.Protocol]）；
-     *  5. `POST /admin/bind` → 同样的错误映射，2xx 解析成 [BindSession]。
+     *  5. `POST /admin/bind` → 同样的错误映射，2xx 解析成 [BindSession]；传输失败是
+     *     `Stage.AfterBindSent`（**结果未知**，ticket 可能已被消费）。
      */
     suspend fun bind(
         host: String,
@@ -490,8 +522,12 @@ class AdminBindFlow(
         val baseUrl = endpoint.copy(scheme = normalizedScheme).baseUrl
 
         // ---- 2. POST /admin/bind/info ------------------------------------------
+        // 这一跳失败 = core **没看到 ticket**（ticket 只在 header 里，且这一跳不消费它）：
+        // 什么都没发生，标 BeforeBind，用户可以直接重试。
         val info = when (val outcome = post(baseUrl, PATH_BIND_INFO, normalizedTicket, "{}")) {
-            is HttpOutcome.Transport -> return BindResult.Failure(BindError.Network(outcome.message))
+            is HttpOutcome.Transport -> return BindResult.Failure(
+                BindError.Network(outcome.message, BindError.Network.Stage.BeforeBind),
+            )
             is HttpOutcome.Ok -> {
                 if (outcome.status !in 200..299) {
                     return BindResult.Failure(errorOf(outcome.status, outcome.text))
@@ -532,8 +568,13 @@ class AdminBindFlow(
         }.toString()
 
         // ---- 5. POST /admin/bind ----------------------------------------------
+        // 这一跳失败和上一跳**不是一回事**：请求已经发出去了，core 可能已经消费掉 ticket、
+        // 登记了设备，只是响应在回程丢了（连接重置 / `bodyAsText()` 失败 / socket reset）。
+        // 标 AfterBindSent：结果未知，不能对用户说「重试」—— 见 [BindError.Network] 的 KDoc。
         return when (val outcome = post(baseUrl, PATH_BIND, ticketHeader = null, body = body)) {
-            is HttpOutcome.Transport -> BindResult.Failure(BindError.Network(outcome.message))
+            is HttpOutcome.Transport -> BindResult.Failure(
+                BindError.Network(outcome.message, BindError.Network.Stage.AfterBindSent),
+            )
             is HttpOutcome.Ok -> {
                 if (outcome.status !in 200..299) {
                     BindResult.Failure(errorOf(outcome.status, outcome.text))

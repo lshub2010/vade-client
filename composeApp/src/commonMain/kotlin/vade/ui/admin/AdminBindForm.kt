@@ -173,7 +173,11 @@ fun adminBindReadyToSubmit(form: AdminBindForm): Boolean =
  * 一条 [BindError] 一句，互不可替换 —— 合成一句「绑定失败」等于把「改系统时间」「去删设备」
  * 「换版本」三种完全不同的下一步抹平（B8 的 KDoc 逐条写了原因）。三种必须分开的是
  * [BindError.InvalidArgument]（我们发的请求被拒）、[BindError.Protocol]（对方响应不符契约）、
- * [BindError.Network]（根本没连上）。
+ * [BindError.Network]（传输层失败）。
+ *
+ * [BindError.Network] 又按 `stage` 分成两句，因为两跳的含义不同（见 [BindError.Network]）：
+ * 第一跳「确实没连上」；第二跳只能说「没收到回复」—— 说成「失败」等于替 core 编一个它没说过的
+ * 结论，用户就会拿着一个可能已被消费的码去重试。
  */
 fun adminBindErrorHeadline(error: BindError): String = when (error) {
     BindError.Unauthorized -> "密码不对，或者这个码已经用过 / 过期了"
@@ -186,8 +190,26 @@ fun adminBindErrorHeadline(error: BindError): String = when (error) {
     BindError.OriginMismatch -> "core 拒绝了这次请求的来源地址（Host 不匹配）"
     BindError.FingerprintMismatch -> "这台 core 的指纹与邀请链接里的不一致"
     BindError.InvalidArgument -> "core 说请求格式不对（客户端侧问题）"
-    is BindError.Network -> "网络不通：没连上 core"
+    is BindError.Network -> when (error.stage) {
+        // 第一跳：core 连 ticket 都没看到，这句话是真的。
+        BindError.Network.Stage.BeforeBind -> "网络不通：没连上 core"
+        // 第二跳：请求已经发出去了，唯一站得住的说法是「没收到回复」。
+        BindError.Network.Stage.AfterBindSent ->
+            adminBindUnknownHeadline(AdminBindUnknownReason.LostAfterSent)
+    }
     is BindError.Protocol -> "core 的响应不符合预期"
+}
+
+/**
+ * 失败卡片顶上那一行小标题。
+ *
+ * 默认是「绑定没有成功」；但 `AfterBindSent` 的传输失败**不是**「没有成功」——core 可能已经把
+ * 设备绑上了，只是我们没看到回复。把它摆在这句话底下，就是 B9 P1-1 那条「结果未知被说成确定
+ * 失败」换了个位置重犯，所以这一种单独用「结果未知」。
+ */
+fun adminBindErrorSectionLabel(error: BindError): String = when {
+    error is BindError.Network && error.stage == BindError.Network.Stage.AfterBindSent -> "结果未知"
+    else -> "绑定没有成功"
 }
 
 /**
@@ -215,8 +237,13 @@ fun adminBindErrorNextStep(error: BindError): String = when (error) {
         "下一步：链接可能被改过、或者连到了另一台机器 —— 从 core 重新取一个邀请链接。"
     BindError.InvalidArgument ->
         "下一步：重试没用，把客户端升到最新版本；仍失败请带上错误码反馈。"
-    is BindError.Network ->
-        "下一步：检查地址 / 端口、core 是否在运行、防火墙是否放行，然后重试。"
+    is BindError.Network -> when (error.stage) {
+        // 第一跳：请求根本没到会消费 ticket 的那一跳，重试是安全的 —— 所以这里真的写「重试」。
+        BindError.Network.Stage.BeforeBind ->
+            "下一步：检查地址 / 端口、core 是否在运行、防火墙是否放行，然后重试。"
+        // 第二跳：**不能**写「重试」。见 [adminBindUnknownNextStep]。
+        BindError.Network.Stage.AfterBindSent -> adminBindUnknownNextStep()
+    }
     is BindError.Protocol ->
         "下一步：确认这个地址上跑的是 Vade core（不是别的服务），必要时升级 core。"
 }
@@ -240,9 +267,38 @@ fun adminBindErrorDetail(error: BindError): String? = when (error) {
     else -> null
 }
 
-// ---------------------------------------------------------------- 中断回执
+// ------------------------------------------------------ 中断 / 结果未知回执
 /**
- * 一次绑定尝试**被中断**（协程被取消）时给用户看的那三句话。
+ * 「这次尝试拿不到结局」的两种来源。
+ *
+ * 共同点（也正是这一节存在的理由）：请求可能已经到过 core，客户端**无从得知** core 有没有
+ * 消费掉那个 ticket、有没有把这台设备登记上。区别只在**为什么**没拿到回复 —— 而页面上那句话
+ * 必须说准，否则「结果未知」会被读成「确定失败」，诱导用户用一个可能已用掉的码重试。
+ */
+enum class AdminBindUnknownReason {
+
+    /**
+     * 协程被取消（用户离开 / 系统返回）：请求还在路上时连接被我们自己掐断。
+     *
+     * `destinations/AdminBindPage.kt` 用 `rememberCoroutineScope()` 发请求，那个作用域绑在组合
+     * 生命周期上：用户点「开始绑定」之后切走、系统返回、宿主换页，作用域就被取消，在途的两跳
+     * 握手被 `AdminBindFlow.close()` 掐断（那一页「每次尝试一个新 flow」的写法决定了一取消就
+     * 真的断）。取消本身是对的（结构化并发），缺的是**回执**。
+     */
+    Interrupted,
+
+    /**
+     * `/admin/bind` **已经发出**，响应在回程丢了（连接重置 / socket reset / `bodyAsText()`
+     * 失败）—— [BindError.Network] 的 `stage = AfterBindSent`。
+     *
+     * 与 [Interrupted] 分开是因为**用户的动作**不同：中断是「你走了」，这个是「core 没回话」。
+     * 后者更该去管理面看一眼 —— core 那边成事的概率更高。
+     */
+    LostAfterSent,
+}
+
+/**
+ * 一次绑定尝试**拿不到结局**时给用户看的那三句话（两种来源见 [AdminBindUnknownReason]）。
  *
  * ## 为什么它不是一次「失败」
  *
@@ -251,51 +307,97 @@ fun adminBindErrorDetail(error: BindError): String? = when (error) {
  * [BindError.Unauthorized]，页面就会说「密码不对，或者这个码已经用过 / 过期了」—— 用户拿着
  * 完全正确的密码和码，被告知二者之一有问题，这是最糟的一种误导。
  *
- * 所以这三段话只做一件事：**结果未知 → 先确认 → 再决定要不要重试**。
+ * 所以这几段话只做一件事：**结果未知 → 先确认 → 再决定要不要重试**。
  *
- * ## 什么时候会发生
- *
- * `destinations/AdminBindPage.kt` 用 `rememberCoroutineScope()` 发请求，那个作用域绑在组合生命周期上：用户点
- * 「开始绑定」之后切走、系统返回、宿主换页，作用域就被取消，在途的两跳握手被
- * `AdminBindFlow.close()` 掐断（那一页「每次尝试一个新 flow」的写法决定了一取消就
- * 真的断）。取消本身是对的（结构化并发），缺的是**回执** —— 页面上必须留下这条话，而不是让
- * `finally` 把按钮改回可点就完事。
+ * 两种来源共用同一套骨架，只有「为什么不知道」那半句不同（[adminBindUnknownDetail]）。
  */
-fun adminBindInterruptHeadline(): String = "绑定被中断，结果未知"
+fun adminBindUnknownHeadline(reason: AdminBindUnknownReason): String = when (reason) {
+    AdminBindUnknownReason.Interrupted -> "绑定被中断，结果未知"
+    // 只说「没收到回复」。说成「绑定失败」就是替 core 编一个它没说过的结论。
+    AdminBindUnknownReason.LostAfterSent -> "绑定请求已发出，但没收到回复"
+}
 
 /** 「未知」到底指什么：core 那边可能已经成事，而本机什么都没有。 */
-fun adminBindInterruptDetail(): String =
-    "你离开这一页时请求还在路上：core 可能已经用掉了这次邀请码、并把这台设备登记上，" +
-        "但本机没有拿到 token —— 所以这次到底成没成，现在无法判断。"
-
-/** 唯一安全的下一步：**不要直接重试**，先去管理面看设备列表。 */
-fun adminBindInterruptNextStep(): String =
-    "下一步：不要直接重试（这个码可能已经用掉，再点只会得到「码已用过」这种误导人的报错）。" +
-        "先到 core 管理面确认设备列表：已登记就删掉那台设备、回 core 取一个新的邀请链接；" +
-        "确认没有登记，才可以用同一个码重试。" +
-        "这条提示在三种时机消失：点下面的「我已确认」、重新点「开始绑定」、或任意一次绑定成功。"
+fun adminBindUnknownDetail(reason: AdminBindUnknownReason): String = when (reason) {
+    AdminBindUnknownReason.Interrupted ->
+        "你离开这一页时请求还在路上：core 可能已经用掉了这次邀请码、并把这台设备登记上，" +
+            "但本机没有拿到 token —— 所以这次到底成没成，现在无法判断。"
+    AdminBindUnknownReason.LostAfterSent ->
+        "请求已经发到 core，但回复在回程丢了（连接被重置 / 超时）：core 可能已经用掉了这次" +
+            "邀请码、并把这台设备登记上，而本机没有拿到 token —— 所以这次到底成没成，现在无法判断。"
+}
 
 /**
- * 「上一次绑定尝试被中断，结果未知」的**进程级**回执。
+ * 唯一安全的下一步：**不要直接重试**，先去管理面看设备列表。
+ *
+ * 两种来源共用一句：对用户来说「走了」和「core 没回话」的处置是同一个 —— 都得先确认。写成
+ * 「（可能已经用掉的）码可以重试」的变体会被读成许可，所以条件句里刻意用「再试一次」而不是
+ * 「重试」：这个词只允许出现在「不要直接重试」里（`AdminBindFormTest` 钉着这一点）。
+ */
+fun adminBindUnknownNextStep(): String =
+    "下一步：不要直接重试（这个码可能已经用掉，再点只会得到「码已用过」这种误导人的报错）。" +
+        "先到 core 管理面确认设备列表：已登记就删掉那台设备、回 core 取一个新的邀请链接；" +
+        "确认没有登记，才可以用同一个码再试一次。"
+
+/**
+ * 回执卡上那句「这条提示怎么消失」。
+ *
+ * 只有**画着「我已确认」按钮**的卡片才该带它：写在别的卡片里，等于指向一个屏幕上不存在的
+ * 按钮。所以它从 [adminBindUnknownNextStep] 里单独拆出来。
+ */
+fun adminBindUnknownDismissNote(): String =
+    "这条提示在三种时机消失：点下面的「我已确认」、重新点「开始绑定」、或任意一次绑定成功。"
+
+// -------------------------------------------------- 中断回执（B9 原三个入口）
+/**
+ * 一次绑定尝试**被取消**时给用户看的那三句话。
+ *
+ * 名字从 B9 沿用（[AdminBindInterruptReceipt] / 三句 `adminBindInterrupt*`）：这一段先落地的是
+ * 「取消」这一种来源，文案与清除点都被测试钉住了；b12 把「第二跳响应丢了」接进同一套骨架时，
+ * 只加了 [AdminBindUnknownReason.LostAfterSent] 与 [adminBindUnknownHeadline] 这条更通用的
+ * 入口 —— 不另起一套几乎同名的函数，免得两份文案各自漂移。
+ */
+fun adminBindInterruptHeadline(): String = adminBindUnknownHeadline(AdminBindUnknownReason.Interrupted)
+
+/** 「未知」到底指什么：core 那边可能已经成事，而本机什么都没有。 */
+fun adminBindInterruptDetail(): String = adminBindUnknownDetail(AdminBindUnknownReason.Interrupted)
+
+/**
+ * 唯一安全的下一步：**不要直接重试**，先去管理面看设备列表；并告诉用户这条提示怎么消失
+ * （卡片上有「我已确认」按钮 —— 重新进页面时表单是空的，用户点不到「开始绑定」）。
+ */
+fun adminBindInterruptNextStep(): String =
+    adminBindUnknownNextStep() + adminBindUnknownDismissNote()
+
+/**
+ * 「结果未知」的**进程级**回执。
  *
  * ## 为什么不是组合状态
  *
- * 中断恰恰**发生在页面离开组合的那一刻** —— 写进 `remember { mutableStateOf(...) }` 的回执会
- * 跟着组合一起被丢掉，用户回到这一页看到的仍是「什么都没发生」，缺陷原样复现。所以标记必须
- * 活在页面之外：本对象与那一页同进程，页面重新进组合时读 [isPending] 就能把那三句
- * 话重新画出来。
+ * 拿不到结局的时机往往**就是页面离开组合的那一刻** —— 写进 `remember { mutableStateOf(...) }`
+ * 的回执会跟着组合一起被丢掉，用户回到这一页看到的仍是「什么都没发生」，缺陷原样复现。所以标记
+ * 必须活在页面之外：本对象与那一页同进程，页面重新进组合时读 [isPending] / [pendingReason] 就
+ * 能把那几句话与正确的标题重新画出来。
+ *
+ * ## 为什么 `AfterBindSent` 也要 mark（b12 的判断）
+ *
+ * 第二跳的传输失败是**一次已经结束的调用**（协程正常返回），页面当次会立刻画出「结果未知」卡片
+ * —— 看起来不需要回执。但那张卡片住在组合内存里：用户看完就去关页 / 切走，下次进来 `failure`
+ * 是 `null`，页面又变成「什么都没发生」，而 core 那边设备可能已经登记上了。所以必须记一条进程级
+ * 回执（[markAfterSendLost]），下次进组合时把「不要直接重试」重新摆出来。它与 [mark] 的区别只是
+ * 标题 / 细节用哪一句（[AdminBindUnknownReason]）。
  *
  * ## 边界（不要高估它）
  *
  * - 只在主线程读写（组合与页面协程都在主线程）；不做跨线程同步。
  * - **不落盘**：进程被杀 / app 重启之后这条回执就丢了。要在重启后还记得，得在偏好里记一条
- *   「上次绑定中断」并在启动时回收 —— 那是独立的一件事，本棒没做，也不假装做了。
- * - 它只记「有过一次中断」，不记 ticket / 地址 / 时间：那三者都可能含凭据，而且用户真正需要的
- *   是「去管理面确认」这一个动作，不是事后取证。
+ *   「上次绑定没拿到结局」并在启动时回收 —— 那是独立的一件事，本棒没做，也不假装做了。
+ * - 它只记「有过一次结果未知」，不记 ticket / 地址 / 时间 / 传输层原话：前几者都可能含凭据
+ *   （传输层原话里常常带 host），而且用户真正需要的是「去管理面确认」这一个动作，不是事后取证。
  *
  * ## 三个清除点（缺一个就清不掉）
  *
- * 回执是进程级布尔值，**没有自动过期**。所以它必须有用户可触发的出口，否则会一直挂到重启：
+ * 回执没有自动过期。所以它必须有用户可触发的出口，否则会一直挂到重启：
  *
  * 1. 用户点回执卡上的「我已确认」（[clear]）—— 重新进页面时表单是空的、提交按钮置灰，
  *    用户点不了「开始绑定」，这条是唯一不依赖重新提交的出口；
@@ -303,21 +405,36 @@ fun adminBindInterruptNextStep(): String =
  * 3. 一次绑定成功 —— 不需要额外再清：它已经在第 2 条那一刻清掉了，而成功路径不会再 [mark]。
  */
 object AdminBindInterruptReceipt {
-    private var pending: Boolean = false
+    private var pending: AdminBindUnknownReason? = null
 
-    /** 记下「有一次绑定尝试被中断，结果未知」。重复调用无副作用。 */
-    fun mark() { pending = true }
+    /** 记下「有一次绑定尝试被取消，结果未知」。重复调用无副作用。 */
+    fun mark() { pending = AdminBindUnknownReason.Interrupted }
 
-    /** 有没有一条还没被处理掉的中断回执（页面重新进组合时读它）。 */
-    fun isPending(): Boolean = pending
+    /**
+     * 记下「`/admin/bind` 已发出、回复丢了，结果未知」（[AdminBindUnknownReason.LostAfterSent]）。
+     *
+     * 与 [mark] 同一个位：同一时刻只可能有一次未处理的尝试，两者的出口（[clear] / 用户点
+     * 「我已确认」）完全一样，只是标题与细节要用不同的一句。
+     */
+    fun markAfterSendLost() { pending = AdminBindUnknownReason.LostAfterSent }
+
+    /** 有没有一条还没被处理掉的结果未知回执（页面重新进组合时读它）。 */
+    fun isPending(): Boolean = pending != null
+
+    /**
+     * 那条回执属于哪一种来源；没有回执时为 `null`。
+     *
+     * 页面用它选文案：取消 → 「绑定被中断」；第二跳丢响应 → 「绑定请求已发出，但没收到回复」。
+     */
+    fun pendingReason(): AdminBindUnknownReason? = pending
 
     /**
      * 清除回执。三个调用点：[mark] 的反面 —— 用户点「我已确认」、用户重新提交、一次绑定成功。
      *
      * 三处共用一个入口而不是各写一个 `dismiss()` / `reset()`：状态只有一位，多一个名字就多
-     * 一条会漂移的语义。幂等（本来就是 false 时再清一次无副作用）。
+     * 一条会漂移的语义。幂等（本来就是 null 时再清一次无副作用）。
      */
-    fun clear() { pending = false }
+    fun clear() { pending = null }
 }
 
 // ------------------------------------------------------------------ 成功文案
