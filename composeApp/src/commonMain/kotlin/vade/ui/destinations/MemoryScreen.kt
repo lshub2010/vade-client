@@ -31,10 +31,13 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import vade.ui.UiText
+import vade.ui.admin.ADMIN_BIND_ENTRY_LABEL
+import vade.ui.admin.ADMIN_UNAUTHORIZED_TEXT_NO_ENTRY
 import vade.ui.admin.AdminApi
 import vade.ui.admin.AdminResult
 import vade.ui.admin.MemoryItem
 import vade.ui.admin.MemoryQuery
+import vade.ui.admin.adminUnauthorizedText
 import vade.ui.icon.VadeIcons
 import vade.ui.skin.BtnStyle
 import vade.ui.skin.LocalSkin
@@ -62,8 +65,13 @@ const val MEMORY_STATUS_SUPERSEDED: String = "superseded"
 /** core `memory.py` 的 `_MAX_TEXT`：archive 的 reason ≤ 300 字符。 */
 const val MEMORY_ARCHIVE_REASON_MAX: Int = 300
 
-const val MEMORY_UNAUTHORIZED_TEXT: String =
-    "未授权：客户端还没有管理面凭据。请在 core 的管理面完成设备绑定后重试。"
+/**
+ * 未授权卡正文的「卡里没有按钮」口径（= 独立目的地形态）。
+ * B10 · 与 `SKILLS_UNAUTHORIZED_TEXT` 同源（`admin/AdminUnauthorized.kt`）：技能页与记忆页
+ * 回答的是同一个问题，各写一份必然漂移。旧文案把用户指去 core 的管理面，B9 之后绑定就在
+ * App 内（「我的」→「绑定管理面」），照着旧文案做会白跑一趟。
+ */
+const val MEMORY_UNAUTHORIZED_TEXT: String = ADMIN_UNAUTHORIZED_TEXT_NO_ENTRY
 const val MEMORY_FORBIDDEN_TEXT: String =
     "只读：管理面把当前会话判为只读，写操作已隐藏。请用已绑定的设备（Bearer）会话打开。"
 const val MEMORY_NOT_IMPLEMENTED_TEXT: String =
@@ -374,6 +382,15 @@ fun MemoryScreen(
      * null（默认）= 独立目的地形态，原有行为不变；非 null = 标题行前多一个「返回」。
      */
     onBack: (() -> Unit)? = null,
+    /**
+     * B10 · 未授权卡里的「去绑定管理面」出口。
+     *
+     * null（默认）= 不画这个按钮，正文退回 [MEMORY_UNAUTHORIZED_TEXT]（独立目的地形态，
+     * 行为与 B9 逐字节相同）；非 null = 卡片底部多一个纯导航按钮，点了由宿主把绑定子页
+     * 打开。**不发任何请求**：「未授权时零网络请求」由 `AdminClient`（空 token 直接返回
+     * `Unauthorized`）撑着，与按钮无关。
+     */
+    onBindAdmin: (() -> Unit)? = null,
 ) {
     val skin = LocalSkin.current
     val ctrl = controller ?: remember(api) { MemoryController(api) }
@@ -411,9 +428,10 @@ fun MemoryScreen(
         }
 
         if (state.readOnly && state.phase is MemoryPhase.Content) {
+            // B10 · 这一行没有按钮（列表已经画出来了），固定用「无入口」口径。
             UiText(
                 text = when (state.readOnlyReason) {
-                    MemoryFailure.Unauthorized -> MEMORY_UNAUTHORIZED_TEXT
+                    MemoryFailure.Unauthorized -> adminUnauthorizedText(hasBindEntry = false)
                     else -> MEMORY_FORBIDDEN_TEXT
                 },
                 size = 12,
@@ -471,12 +489,26 @@ fun MemoryScreen(
             is MemoryPhase.Failure -> EmptyStateCard(
                 icon = VadeIcons.Failed,
                 title = phase.reason.title(),
-                body = phase.message,
+                // B10 · 未授权这一支的正文由「卡里有没有出口」决定；其余分支用状态机原文。
+                body = if (phase.reason == MemoryFailure.Unauthorized) {
+                    adminUnauthorizedText(hasBindEntry = onBindAdmin != null)
+                } else {
+                    phase.message
+                },
                 modifier = Modifier.testTag(MEMORY_ERROR_TAG),
                 action = {
+                    // 先抓成局部 val：下面要在分支里把非空的回调直接交给 Button。
+                    val bindEntry = onBindAdmin
                     // 只有传输类失败值得重试；401/403/501 的下一步不是「再点一次」。
                     if (phase.reason == MemoryFailure.Transport) {
                         skin.Button(text = "重试", onClick = { scope.launch { ctrl.load() } })
+                    } else if (phase.reason == MemoryFailure.Unauthorized && bindEntry != null) {
+                        // B10 · 401 的下一步是「去绑定」：没有这个回调时这一步只能写在正文里。
+                        skin.Button(
+                            text = ADMIN_BIND_ENTRY_LABEL,
+                            onClick = bindEntry,
+                            style = BtnStyle.Text,
+                        )
                     }
                 },
             )

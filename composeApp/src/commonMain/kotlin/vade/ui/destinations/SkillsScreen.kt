@@ -30,10 +30,13 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import vade.ui.UiText
+import vade.ui.admin.ADMIN_BIND_ENTRY_LABEL
+import vade.ui.admin.ADMIN_UNAUTHORIZED_TEXT_NO_ENTRY
 import vade.ui.admin.AdminApi
 import vade.ui.admin.AdminResult
 import vade.ui.admin.SkillDetail
 import vade.ui.admin.SkillSummary
+import vade.ui.admin.adminUnauthorizedText
 import vade.ui.icon.VadeIcons
 import vade.ui.skin.BtnStyle
 import vade.ui.skin.LocalSkin
@@ -54,8 +57,15 @@ const val SKILL_STATUS_UNAVAILABLE: String = "unavailable"
  */
 const val SKILLS_DEFAULT_REJECT_REASON: String = "用户在技能页拒绝"
 
-const val SKILLS_UNAUTHORIZED_TEXT: String =
-    "未授权：客户端还没有管理面凭据。请在 core 的管理面完成设备绑定后重试。"
+/**
+ * 未授权卡正文的「卡里没有按钮」口径（= 独立目的地形态）。
+ *
+ * B10 · 值搬到了 `admin/AdminUnauthorized.kt`：那里是不依赖 Compose 的纯常量 + 纯函数，
+ * 本机能真跑；这里保留这个名字是因为它是既有测试与文档的钉子。**两者必须是同一个字符串**
+ * —— 别在这里又写一份字面量。B9 之后的正确出口在 App 内（「我的」→「绑定管理面」），
+ * 旧文案「请在 core 的管理面完成设备绑定」会让用户去开浏览器找一个已经不存在的步骤。
+ */
+const val SKILLS_UNAUTHORIZED_TEXT: String = ADMIN_UNAUTHORIZED_TEXT_NO_ENTRY
 const val SKILLS_FORBIDDEN_TEXT: String =
     "只读：管理面把当前会话判为只读，写操作已隐藏。请用已绑定的设备（Bearer）会话打开。"
 const val SKILLS_NOT_IMPLEMENTED_TEXT: String =
@@ -310,6 +320,18 @@ fun SkillsScreen(
      * 一个（本页自己的那一个），不另起一个 `SubpageHeader` —— 那会画出两个「技能」。
      */
     onBack: (() -> Unit)? = null,
+    /**
+     * B10 · 未授权卡里的「去绑定管理面」出口。
+     *
+     * null（默认）= 不画这个按钮，正文退回 [SKILLS_UNAUTHORIZED_TEXT]（独立目的地形态，
+     * 行为与 B9 逐字节相同）。宿主（`ProfileScreen`）传一个「打开绑定子页」的回调时，卡上
+     * 多一个按钮 —— 用户进了技能页看到「未授权」，当场就能去绑定，不用自己退回「我的」再
+     * 找那一行。
+     *
+     * **纯导航**：点什么都不会发请求。未授权时「零网络请求」的契约由 `AdminClient`
+     * （空 token 直接返回 `Unauthorized`）撑着，与这里有没有按钮无关。
+     */
+    onBindAdmin: (() -> Unit)? = null,
 ) {
     val skin = LocalSkin.current
     val ctrl = controller ?: remember(api) { SkillsController(api) }
@@ -348,9 +370,11 @@ fun SkillsScreen(
 
         if (state.readOnly && state.phase is SkillsPhase.Content) {
             // 列表还能看时的常驻只读说明；失败态由下面的错误卡说同一件事，不重复。
+            // B10 · 这一行**没有**按钮（列表已经画出来了，出口在「我的」页），所以固定用
+            // 「无入口」口径，不跟 `onBindAdmin` 走 —— 否则会说「点下面的按钮」而下面没有。
             UiText(
                 text = when (state.readOnlyReason) {
-                    SkillsFailure.Unauthorized -> SKILLS_UNAUTHORIZED_TEXT
+                    SkillsFailure.Unauthorized -> adminUnauthorizedText(hasBindEntry = false)
                     else -> SKILLS_FORBIDDEN_TEXT
                 },
                 size = 12,
@@ -376,12 +400,27 @@ fun SkillsScreen(
             is SkillsPhase.Failure -> EmptyStateCard(
                 icon = VadeIcons.Failed,
                 title = phase.reason.title(),
-                body = phase.message,
+                // B10 · 未授权这一支的正文由「卡里有没有出口」决定（状态机不知道宿主接没接线）；
+                // 其余分支照旧用状态机给的原文。
+                body = if (phase.reason == SkillsFailure.Unauthorized) {
+                    adminUnauthorizedText(hasBindEntry = onBindAdmin != null)
+                } else {
+                    phase.message
+                },
                 modifier = Modifier.testTag(SKILLS_ERROR_TAG),
                 action = {
+                    // 先抓成局部 val：下面要在分支里把非空的回调直接交给 Button。
+                    val bindEntry = onBindAdmin
                     // 只有传输类失败值得重试；401/403/501 的下一步不是「再点一次」。
                     if (phase.reason == SkillsFailure.Transport) {
                         skin.Button(text = "重试", onClick = { scope.launch { ctrl.load() } })
+                    } else if (phase.reason == SkillsFailure.Unauthorized && bindEntry != null) {
+                        // B10 · 401 的下一步是「去绑定」：没有这个回调时这一步只能写在正文里。
+                        skin.Button(
+                            text = ADMIN_BIND_ENTRY_LABEL,
+                            onClick = bindEntry,
+                            style = BtnStyle.Text,
+                        )
                     }
                 },
             )
