@@ -309,6 +309,42 @@ class AdminBindFormTest : IsolatedPreferencesTest() {
         assertFalse(AdminBindInterruptReceipt.isPending(), "用户重新提交 / 绑定成功之后要能清掉")
     }
 
+    /**
+     * 回执必须能被用户**在不重新提交的情况下**清掉。
+     *
+     * 这是审查报的那条 P2 的根：重新进页面时表单是空的（新组合），`adminBindReadyToSubmit`
+     * 为 false → 「开始绑定」置灰。于是「重新提交时清掉」这条路径用户走不到，回执只能挂到进程
+     * 重启。修复是回执卡上的「我已确认」按钮 —— 它做的事就是 `clear()`；这里钉住这个状态迁移，
+     * 同时钉住文案真的写下了这个出口（否则按钮和文案会各自漂移）。
+     */
+    @Test
+    fun theReceiptCanBeClearedWithoutResubmitting() {
+        AdminBindInterruptReceipt.mark()
+        assertTrue(AdminBindInterruptReceipt.isPending(), "前置：记下一条中断回执")
+
+        // 「我已确认」按下的那一步：没有任何表单输入、没有 submit()，也能清掉。
+        AdminBindInterruptReceipt.clear()
+        assertFalse(AdminBindInterruptReceipt.isPending(), "用户已确认之后回执必须消失")
+
+        // 幂等：按钮重复点、或 clear() 与「重新提交」的清除撞在一起都不该出错。
+        AdminBindInterruptReceipt.clear()
+        assertFalse(AdminBindInterruptReceipt.isPending(), "重复清除无副作用")
+
+        // 不是一次性锁：清掉之后下一次中断仍然记得住。
+        AdminBindInterruptReceipt.mark()
+        assertTrue(AdminBindInterruptReceipt.isPending(), "清除只针对当前这一条，不关闭后续记录")
+        AdminBindInterruptReceipt.clear()
+
+        // 文案必须点名这个出口 —— 只写「下次点开始绑定会消失」就是那句话在用户点不到按钮时骗人。
+        val nextStep = adminBindInterruptNextStep()
+        assertTrue(nextStep.contains("我已确认"), "要告诉用户这里能清掉：$nextStep")
+        // 提交按钮置灰的判断依据本身没有变化（回执不该顺手改动可提交性）。
+        assertFalse(
+            adminBindReadyToSubmit(AdminBindForm()),
+            "空表单本来就不可提交 —— 正因如此才需要「我已确认」这个出口",
+        )
+    }
+
     // ============================================================ ③ 成功文案
 
     @Test

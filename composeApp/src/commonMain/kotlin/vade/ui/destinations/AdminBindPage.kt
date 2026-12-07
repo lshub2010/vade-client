@@ -93,6 +93,10 @@ import vade.ui.skin.LocalSkin
  * 显示三段话（[adminBindInterruptHeadline] 起），页面已经离开组合的话写进
  * [AdminBindInterruptReceipt]，回来再读出来。文案明确要求「不要直接重试，先去管理面确认」。
  *
+ * 回执卡自带一个「我已确认」出口（[ADMIN_BIND_INTERRUPT_DISMISS]）：回执不会自动过期，而重新进
+ * 页面时表单是空的（新组合）、[adminBindReadyToSubmit] 为 false、「开始绑定」是灰的 —— 只靠
+ * 「重新提交」清除的话，用户根本点不到那个按钮，提示会一直挂到进程重启。
+ *
  * ## 不做的
  *
  * - **相机扫码**：本仓零相机依赖（B8 已定），输入是文本；
@@ -419,6 +423,23 @@ internal fun AdminBindPage(
                         size = 11,
                         color = skin.colors.onSurfaceVariant,
                     )
+                    // 出口。回执是进程级布尔值、不会自己过期，而重新进页面时表单是空的、
+                    // `adminBindReadyToSubmit` 为 false → 「开始绑定」是灰的。没有这个按钮，用户
+                    // 既清不掉回执、也点不了重新提交，卡片就只能挂到进程重启（用户可见的真实缺陷）。
+                    // 动作 = 回执 clear + 本地 interrupted 置 false（两处必须一起动：一个是下一
+                    // 次进组合的初值，一个是这一次组合的显示条件）。
+                    // Text 样式：这不是一次行动（不绑定、不请求），只是「我看过了」的确认，不该
+                    // 拿到与「开始绑定」同等的主按钮分量；Touch target 仍由 skin 保证 44dp。
+                    Box(Modifier.testTag(ADMIN_BIND_INTERRUPT_DISMISS_TAG)) {
+                        skin.Button(
+                            text = ADMIN_BIND_INTERRUPT_DISMISS,
+                            onClick = {
+                                AdminBindInterruptReceipt.clear()
+                                interrupted = false
+                            },
+                            style = vade.ui.skin.BtnStyle.Text,
+                        )
+                    }
                 }
             }
         }
@@ -544,6 +565,17 @@ internal const val ADMIN_BIND_SUBMIT_TAG = "admin-bind-submit"
 
 /** 结果块（成功与失败共用；正文不同由 `adminBindErrorHeadline` / `adminBindSuccessTitle` 决定）。 */
 internal const val ADMIN_BIND_RESULT_TAG = "admin-bind-result"
+
+/** 中断回执卡上的「我已确认」按钮（用户唯一的、不依赖重新提交的清除出口）。 */
+internal const val ADMIN_BIND_INTERRUPT_DISMISS_TAG = "admin-bind-interrupt-dismiss"
+
+/**
+ * 「我已确认」的文案。
+ *
+ * 不是裸的「我已确认」：那读起来像一个待勾选的复选框（勾了之后还得点别的），而这里一按就
+ * 真的把卡片清掉。写成完整一句话，按钮自身就说清了自己的效果。
+ */
+internal const val ADMIN_BIND_INTERRUPT_DISMISS = "我已确认，清除这条提示"
 
 /** 子页标题（设置页那一行的标题与它同一句话）。 */
 internal const val ADMIN_BIND_TITLE = "绑定管理面"
