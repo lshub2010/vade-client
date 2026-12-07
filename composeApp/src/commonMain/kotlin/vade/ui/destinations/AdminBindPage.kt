@@ -40,7 +40,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import vade.ui.UiText
 import vade.ui.admin.AdminBindFlow
-import vade.ui.admin.AdminBindCrypto
 import vade.ui.admin.AdminBindForm
 import vade.ui.admin.AdminBindInterruptReceipt
 import vade.ui.admin.AdminBindPersist
@@ -64,6 +63,7 @@ import vade.ui.admin.adminBindUnknownDetail
 import vade.ui.admin.adminBindUnknownDismissNote
 import vade.ui.admin.adminBindUnknownHeadline
 import vade.ui.admin.adminBindUnknownNextStep
+import vade.ui.admin.bindWithFreshFlow
 import vade.ui.admin.persistAdminBinding
 import vade.ui.admin.planAdminBind
 import vade.ui.icon.VadeIcon
@@ -193,8 +193,8 @@ internal fun AdminBindPage(
                     // 发请求之前，也可能是解析 `POST /admin/bind` 的 200 响应时）。知道得少就
                     // 不能往「重试安全」那边猜 —— 猜错的代价是让用户拿一个可能已被 core 消费
                     // 的码去撞「码已用过」。所以按 `AfterBindSent`（结果未知）处理。能确定在
-                    // 发请求之前就失败的（例如 HTTP 客户端建不起来）由 `bindWithFreshFlow`
-                    // 自己标 `BeforeBind`，不走这里。
+                    // 发请求之前就失败的（HTTP 客户端建不起来、设备密钥生不出来）由
+                    // `bindWithFreshFlow` 自己标 `BeforeBind`，不走这里。
                     BindResult.Failure(
                         BindError.Network(
                             t.message ?: "绑定过程中出现异常",
@@ -600,44 +600,6 @@ private fun SecretField(
                 },
             )
         }
-    }
-}
-
-/**
- * 生产用的绑定执行体：**每次尝试**新建一个 [AdminBindFlow]，用完关掉。
- *
- * 不在组合里 `remember` 一个长生命周期的 flow：那会顺手 remember 一个 HTTP client，页面离开
- * 组合时如果还在请求中，`close()` 与在途连接的先后顺序就取决于协程调度 —— 绑定是低频动作，
- * 一次尝试一个 client 更省心（[AdminBindFlow.close] 会把底层 client 关掉）。
- *
- * 客户端建不起来时**自己**标 `BeforeBind`：那一刻一个请求都没发出去，重试是安全的；把这种
- * 「确定没发」的失败留给页面那个泛用的 `catch (Throwable)`，它会按「结果未知」报 —— 对一个
- * 根本没联网的失败说「别重试、先去管理面确认」，同样是不诚实的。
- */
-private suspend fun bindWithFreshFlow(plan: AdminBindPlan.Ready): BindResult {
-    val flow = try {
-        AdminBindFlow()
-    } catch (cancelled: CancellationException) {
-        throw cancelled
-    } catch (t: Throwable) {
-        return BindResult.Failure(
-            BindError.Network(
-                t.message ?: "无法创建 HTTP 客户端",
-                BindError.Network.Stage.BeforeBind,
-            ),
-        )
-    }
-    return try {
-        flow.bind(
-            host = plan.host,
-            ticket = plan.ticket,
-            password = plan.password,
-            deviceKeyPair = AdminBindCrypto.generateDeviceKeyPair(),
-            expectedFp8 = plan.expectedFp8,
-            scheme = plan.scheme,
-        )
-    } finally {
-        flow.close()
     }
 }
 

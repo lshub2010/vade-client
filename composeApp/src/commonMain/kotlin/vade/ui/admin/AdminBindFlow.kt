@@ -274,7 +274,9 @@ fun normalizeTicket(input: String): String? {
  *    这是**客户端侧**判定（schema/device-bind.json 的 `BIND_FINGERPRINT_MISMATCH`），
  *    发现时不会发出第二个请求。
  *  - [Network] — 传输层失败（连不上 / 超时 / 连接被重置）。**能不能重试看它的 `stage`**：
- *    `BeforeBind`（`/admin/bind/info` 之前就失败了，core 什么都没看到）可以重试；
+ *    `BeforeBind`（`/admin/bind` 从未发出：连不上、`bind/info` 超时或首跳应答读到一半断掉、
+ *    设备密钥生不出来）可以重试 —— ticket 一定没被消费。但这一跳**不等于**「core 没看到」，
+ *    所以文案不许说「没连上」，见 [Network.Stage]；
  *    `AfterBindSent`（`/admin/bind` 已发出、响应丢了）是**结果未知**，不能直接重试 —— 那个码
  *    可能已经被 core 消费掉，再点一次只会得到「码已用过」这种误导报错。见 [Network]。
  *  - [BoundButUnreadable] — core 用 **2xx** 回答了 `/admin/bind`（ticket 已消费、设备已登记、
@@ -324,8 +326,11 @@ sealed interface BindError {
      * 两跳的含义完全不同，而传输层失败本身长得一模一样（`connection reset` / 超时 / 读 body
      * 失败）：
      *
-     * - [Stage.BeforeBind] —— `POST /admin/bind/info` 就没成。core **没看到这次绑定的 ticket**，
-     *   什么都没发生，重试是安全的；用户该做的是查地址 / 端口 / 网络，然后重试。
+     * - [Stage.BeforeBind] —— `POST /admin/bind` **从未发出**，所以 ticket 一定没被消费，重试是
+     *   安全的。但这一跳**不等于**「core 什么都没看到」：它同时装得下四种情况 —— 连不上、
+     *   `bind/info` 超时（连上了但没回）、首跳的状态行收到了而 body 读到一半断了、设备密钥压根
+     *   没生成出来。后三种里 core 都明确应答过，或者与网络无关，所以文案只说「这次请求没能
+     *   完成」，不替 core 下「没连上」的结论（见 `adminBindErrorHeadline`）。
      * - [Stage.AfterBindSent] —— `POST /admin/bind` **已经发出**，响应在回程丢了。core 可能已经
      *   消费掉 ticket、把这台设备登记进 5 台上限里。此时「重试」会拿一个已用掉的码去撞
      *   `BIND_UNAUTHORIZED`，页面就会说「密码不对，或者这个码已经用过 / 过期了」—— 用户拿着
@@ -339,7 +344,12 @@ sealed interface BindError {
 
         /** 失败发生在哪一跳。见 [Network] 的 KDoc。 */
         enum class Stage {
-            /** `/admin/bind/info` 之前 / 之中：core 什么都没看到，重试安全。 */
+            /**
+             * `/admin/bind` 从未发出：这一跳**不消费 ticket**，所以重试是安全的。
+             *
+             * **不表示**「没连上」：超时、首跳应答读到一半断掉、设备密钥生成失败都在这一类里，
+             * 其中前两种 core 明明在（甚至还应答过）。见 [Network] 的 KDoc。
+             */
             BeforeBind,
 
             /** `/admin/bind` 已发出：core 可能已经建了设备，重试会撞「码已用过」。 */
@@ -1002,3 +1012,95 @@ private fun canonicalHost(text: String): String? {
  */
 @OptIn(ExperimentalTime::class)
 internal fun epochNowSeconds(): Long = Clock.System.now().toEpochMilliseconds() / 1000
+
+// ---------------------------------------------------------------------------
+// 一次绑定的执行体（「每次尝试一个新 flow」）
+// ---------------------------------------------------------------------------
+
+/**
+ * 生产用的绑定执行体：**每次尝试**新建一个 [AdminBindFlow]，用完关掉。
+ *
+ * 不在组合里 `remember` 一个长生命周期的 flow：那会顺手 remember 一个 HTTP client，页面离开
+ * 组合时如果还在请求中，`close()` 与在途连接的先后顺序就取决于协程调度 —— 绑定是低频动作，
+ * 一次尝试一个 client 更省心（[AdminBindFlow.close] 会把底层 client 关掉）。
+ *
+ * 放在这个文件（而不是 `destinations/AdminBindPage.kt`）是因为它**不依赖 Compose**：只有这样
+ * 才能在 JVM 上真跑，证明「密钥生成失败时一个请求都没发」这种断言。页面那边只留一句
+ * `bind = { plan -> bindWithFreshFlow(plan) }`。
+ *
+ * ## 两个必须标 `BeforeBind` 的失败
+ *
+ * 1. **客户端建不起来** —— 那一刻一个请求都没发出去，重试是安全的；把这种「确定没发」的失败
+ *    留给页面的泛用 `catch (Throwable)`，它会按「结果未知」报 —— 对一个根本没联网的失败说
+ *    「别重试、先去管理面确认」，同样是不诚实的。
+ * 2. **设备密钥生成失败**（[AdminBindCrypto.generateDeviceKeyPair]）—— 它在 `flow.bind` 的
+ *    参数求值阶段执行，**早于任何请求**。以前它写在 `flow.bind(...)` 的实参里，抛出的异常从
+ *    本函数穿出去，落到页面那个泛用 `catch`，被标成 [BindError.Network.Stage.AfterBindSent]
+ *    —— 用户被告知「请求已经发到 core，但回复在回程丢了」并拿到「结果未知」的回执，而实际上
+ *    一个字节都没发。所以它必须**自己**捕获、自己标 `BeforeBind`。
+ */
+internal suspend fun bindWithFreshFlow(
+    plan: AdminBindPlan.Ready,
+    /**
+     * 设备密钥生成。注入缝只给测试：要能证明「它失败时一个请求都不发」。默认值就是生产路径。
+     */
+    generateDeviceKeyPair: suspend () -> AdminBindCrypto.DeviceKeyPair = {
+        AdminBindCrypto.generateDeviceKeyPair()
+    },
+    /** flow 构造。同上，注入缝只给测试。 */
+    openFlow: suspend () -> AdminBindFlow = { AdminBindFlow() },
+): BindResult {
+    // 密钥在**第一个请求之前**就要就位（它曾经是 `flow.bind` 的第一个实参求值点）。
+    val keyPair = try {
+        generateDeviceKeyPair()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (t: Throwable) {
+        return BindResult.Failure(
+            BindError.Network(
+                deviceKeyFailureMessage(t),
+                BindError.Network.Stage.BeforeBind,
+            ),
+        )
+    }
+
+    val flow = try {
+        openFlow()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (t: Throwable) {
+        return BindResult.Failure(
+            BindError.Network(
+                t.message ?: "无法创建 HTTP 客户端",
+                BindError.Network.Stage.BeforeBind,
+            ),
+        )
+    }
+    return try {
+        flow.bind(
+            host = plan.host,
+            ticket = plan.ticket,
+            password = plan.password,
+            deviceKeyPair = keyPair,
+            expectedFp8 = plan.expectedFp8,
+            scheme = plan.scheme,
+        )
+    } finally {
+        flow.close()
+    }
+}
+
+/**
+ * 「生不成本机密钥」那一条错误文案。
+ *
+ * 前缀用中文说清**是本机**的事（与网络、与 core 都无关）；后面接底层原因 ——
+ * [AdminBindCrypto.generateDeviceKeyPair] 里的 `require(...)` 抛的是
+ * `IllegalArgumentException`，消息是英文（`P-256 public key must be a 65-byte uncompressed
+ * point, got 42B`），直接甩给用户看不懂，但丢掉它排障就只能靠猜。两个都留着，用全角冒号隔开。
+ *
+ * 截到 300 字符，与 [BindError.Network.message] 的约定一致（不含任何凭据）。
+ */
+internal fun deviceKeyFailureMessage(t: Throwable): String {
+    val reason = t.message?.trim()?.takeIf { it.isNotEmpty() }?.take(300)
+    return if (reason == null) "无法生成本机密钥" else "无法生成本机密钥：$reason"
+}

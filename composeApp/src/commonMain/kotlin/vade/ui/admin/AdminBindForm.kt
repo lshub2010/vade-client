@@ -176,8 +176,9 @@ fun adminBindReadyToSubmit(form: AdminBindForm): Boolean =
  * [BindError.Network]（传输层失败）。
  *
  * [BindError.Network] 又按 `stage` 分成两句，因为两跳的含义不同（见 [BindError.Network]）：
- * 第一跳「确实没连上」；第二跳只能说「没收到回复」—— 说成「失败」等于替 core 编一个它没说过的
- * 结论，用户就会拿着一个可能已被消费的码去重试。
+ * 第一跳只说「这次请求没能完成」（连不上、超时、首跳应答读到一半断掉、设备密钥生不出来都在
+ * 这一跳，core 到底收没收到不能一概而论）；第二跳只能说「没收到回复」—— 说成「失败」等于替
+ * core 编一个它没说过的结论，用户就会拿着一个可能已被消费的码去重试。
  *
  * [BindError.BoundButUnreadable] 也不能读成失败：core 已经用 2xx 确认绑定成功，缺的只是本机的
  * 凭据。所以它走 [AdminBindUnknownReason.UnreadableReply] 的那一句。
@@ -194,8 +195,9 @@ fun adminBindErrorHeadline(error: BindError): String = when (error) {
     BindError.FingerprintMismatch -> "这台 core 的指纹与邀请链接里的不一致"
     BindError.InvalidArgument -> "core 说请求格式不对（客户端侧问题）"
     is BindError.Network -> when (error.stage) {
-        // 第一跳：core 连 ticket 都没看到，这句话是真的。
-        BindError.Network.Stage.BeforeBind -> "网络不通：没连上 core"
+        // 第一跳：这一跳不消费 ticket，所以能说「可以重试」；但**不能**说「没连上 core」——
+        // 超时、首跳应答读到一半断掉、设备密钥生不出来都在这一跳，其中前两种 core 明明在。
+        BindError.Network.Stage.BeforeBind -> "没能和 core 完成这次请求"
         // 第二跳：请求已经发出去了，唯一站得住的说法是「没收到回复」。
         BindError.Network.Stage.AfterBindSent ->
             adminBindUnknownHeadline(AdminBindUnknownReason.LostAfterSent)
@@ -252,8 +254,14 @@ fun adminBindErrorNextStep(error: BindError): String = when (error) {
         "下一步：重试没用，把客户端升到最新版本；仍失败请带上错误码反馈。"
     is BindError.Network -> when (error.stage) {
         // 第一跳：请求根本没到会消费 ticket 的那一跳，重试是安全的 —— 所以这里真的写「重试」。
+        //
+        // 但**不写**「core 是否在运行」：这一跳的失败可能是超时（连上了、只是没回）或首跳
+        // 应答读到一半断掉 —— 两种情况下 core 都在跑，把用户送去查它只是白折腾。「地址是否
+        // 对」才是四种原因共同的、真的该先查的一项。
         BindError.Network.Stage.BeforeBind ->
-            "下一步：检查地址 / 端口、core 是否在运行、防火墙是否放行，然后重试。"
+            "下一步：先核对地址 / 端口与防火墙是否放行；地址没错的话，稍等一会儿再点一次" +
+                "「开始绑定」（超时、或者应答读到一半断掉，也属于这一类）。" +
+                "这一步不消费邀请码，重试是安全的。"
         // 第二跳：**不能**写「重试」。见 [adminBindUnknownNextStep]。
         BindError.Network.Stage.AfterBindSent -> adminBindUnknownNextStep()
     }
