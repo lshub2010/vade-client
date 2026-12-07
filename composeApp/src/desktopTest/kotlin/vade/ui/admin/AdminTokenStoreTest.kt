@@ -5,6 +5,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import vade.ui.skin.InMemoryPreferenceStore
@@ -521,5 +522,167 @@ class AdminTokenStoreTest : IsolatedPreferencesTest() {
         assertNull(backing.read(AdminTokenStore.KEY_REFRESH_TOKEN))
         assertNull(AdminTokenStore.load(), "中间态必须已经是 null，不能等回读才发现")
         assertNull(AdminTokenStore.accessTokenFor(endpointB))
+    }
+
+    // ============================================================ ⑥ 的工具：记录调用顺序的存储
+
+    /**
+     * 记录每次 `write`（含删除，值记作 `delete:<key>`）的存储；可选地吞掉指定键的删除 / 写入。
+     *
+     * 「删某一格被吞」是三端真实形状：`Preferences.write(key, null)` 里的失败同样被
+     * `runCatching` 吃掉，调用方什么也看不到 —— 只有下一次 `read` 才能发现那一格还在。
+     */
+    private class RecordingStore(
+        private val backing: InMemoryPreferenceStore,
+        private val dropDeletes: Set<String> = emptySet(),
+        private val dropWrites: Set<String> = emptySet(),
+    ) : PreferenceStore {
+
+        val ops: MutableList<String> = mutableListOf()
+
+        override fun read(key: String): String? = backing.read(key)
+
+        override fun write(key: String, value: String?) {
+            if (value == null) {
+                ops += "delete:$key"
+                if (key in dropDeletes) return
+                backing.write(key, null)
+                return
+            }
+            ops += "write:$key"
+            if (key in dropWrites) return
+            backing.write(key, value)
+        }
+    }
+
+    // ============================================================ ⑥ 同址续绑
+
+    /**
+     * B17 · **同址续绑**（token 过期后重绑同一台 core）：存储吞掉删除时，旧凭据必须仍然可读。
+     *
+     * 修复前 `store` 无条件先 `clear()`：删掉 `KEY_ENDPOINT` 成功、删 `KEY_ACCESS_TOKEN` 被吞，
+     * `load()` 立刻返回 `null`（缺 endpoint/token），`clearAndVerify` 报残留 → `store` 在写之前
+     * 抛错 → 用户从「有 token（只是过期）」掉到「零请求」。同址时旧记录本来就和 endpoint 自洽，
+     * 先清空没有任何安全收益，只有这个代价。
+     *
+     * 断言的是**盘面**：`accessTokenFor(endpointA)` 不是 `null`（写成功就是 `acc_A2`），
+     * 并且这次续绑一次删除都没做过。
+     */
+    @Test
+    fun aSameEndpointRebindKeepsTheOldCredentialReadableWhenAWriteIsDropped() {
+        val backing = InMemoryPreferenceStore()
+        Preferences.store = backing
+
+        AdminTokenStore.store(session("acc_A"), endpointA, now)
+        assertEquals("acc_A", AdminTokenStore.accessTokenFor(endpointA), "前置：A 已完整落盘")
+
+        // token 过期后重绑同一台 core；这个存储删不掉 KEY_ACCESS_TOKEN 那一格。
+        val recording = RecordingStore(backing, dropDeletes = setOf(AdminTokenStore.KEY_ACCESS_TOKEN))
+        Preferences.store = recording
+
+        val tokens = AdminTokenStore.store(session("acc_A2"), endpointA, now)
+
+        // 同址不清空：一次删除都不该发生（换址路径有三条测试钉着）。
+        assertEquals(
+            emptyList(),
+            recording.ops.filter { it.startsWith("delete:") },
+            "同址续绑不该先清空：${recording.ops}",
+        )
+        // 关键：可用凭据没有被弄成不可读。
+        assertNotNull(
+            AdminTokenStore.accessTokenFor(endpointA),
+            "同址续绑把可用凭据弄成不可读了：${backing.snapshot()}",
+        )
+        assertEquals(endpointA, AdminTokenStore.load()?.endpoint)
+        assertEquals("acc_A2", tokens.accessToken, "写入没被丢时，新凭据应当生效")
+        assertEquals("acc_A2", AdminTokenStore.accessTokenFor(endpointA))
+        assertEquals("dev_acc_A2", backing.read(AdminTokenStore.KEY_DEVICE_ID))
+
+        // 前提校验：这个存储确实删不掉那一格（否则上面「没发生删除」就只是空转）。
+        Preferences.write(AdminTokenStore.KEY_ACCESS_TOKEN, null)
+        assertEquals(
+            "acc_A2",
+            backing.read(AdminTokenStore.KEY_ACCESS_TOKEN),
+            "前提：这个存储对该键的删除会被吞掉",
+        )
+    }
+
+    /**
+     * 同址续绑里**新 token 没被写进去**（比删除失败更常见的形态）：回读一定不一致。
+     *
+     * 这里钉住 T1 的判断：同址混搭（旧 token + 新 deviceId）**不算**问题 —— 五个值都出自同一台
+     * core，拼不出「A 的 token 配 B 地址」。所以 `store` 只抛异常、**不清空**：清空就正好把
+     * 「还能用（只是过期）」的旧凭据弄成不可读，也就是这个 bug 本身。
+     */
+    @Test
+    fun aSameEndpointRebindThatDropsTheNewTokenLeavesTheOldOneReadable() {
+        val backing = InMemoryPreferenceStore()
+        Preferences.store = backing
+        AdminTokenStore.store(session("acc_A"), endpointA, now)
+
+        val recording = RecordingStore(backing, dropWrites = setOf(AdminTokenStore.KEY_ACCESS_TOKEN))
+        Preferences.store = recording
+
+        val failure = assertFailsWith<IllegalStateException> {
+            AdminTokenStore.store(session("acc_A2"), endpointA, now)
+        }
+        val message = failure.message.orEmpty()
+        assertTrue(message.contains("accessToken"), "消息要点名没落住的那一格：$message")
+        assertTrue(message.contains("left in place"), "要说清旧记录留在原地：$message")
+        assertFalse(message.contains("could not be cleared"), "同址不清空，不该出现清空结论：$message")
+        assertFalse(message.contains("acc_"), "异常消息不能带 token：$message")
+
+        // 盘面：旧 token 还在，endpoint 仍是 A，且一次删除都没发生。
+        assertEquals(
+            "acc_A",
+            AdminTokenStore.accessTokenFor(endpointA),
+            "同址写失败把可用凭据弄成不可读了：${backing.snapshot()}",
+        )
+        assertEquals(endpointA, backing.read(AdminTokenStore.KEY_ENDPOINT))
+        assertEquals(emptyList(), recording.ops.filter { it.startsWith("delete:") }, "${recording.ops}")
+        // 混搭确实存在（deviceId 已是新的），但 endpoint 没变 → 仍属于同一台 core。
+        assertEquals("dev_acc_A2", backing.read(AdminTokenStore.KEY_DEVICE_ID))
+    }
+
+    /**
+     * 防回归：**换址**仍然先清空（remove 全部发生在 put 之前）。
+     *
+     * 「同址不清空」不能顺手把换址也放过 —— 跨端混搭（endpoint=B + token=A）只靠写前清空挡。
+     */
+    @Test
+    fun aCrossEndpointRebindStillClearsFirst() {
+        val backing = InMemoryPreferenceStore()
+        Preferences.store = backing
+        AdminTokenStore.store(session("acc_A"), endpointA, now)
+
+        val recording = RecordingStore(backing)
+        Preferences.store = recording
+        AdminTokenStore.store(session("acc_B"), endpointB, now)
+
+        val firstDelete = recording.ops.indexOfFirst { it.startsWith("delete:") }
+        val firstWrite = recording.ops.indexOfFirst { it.startsWith("write:") }
+        assertTrue(firstDelete >= 0, "换址必须先清空：${recording.ops}")
+        assertTrue(firstWrite > firstDelete, "remove 必须全部发生在 put 之前：${recording.ops}")
+        assertEquals(
+            5,
+            recording.ops.count { it.startsWith("delete:") },
+            "五个键逐一点名清空：${recording.ops}",
+        )
+        assertEquals(
+            listOf(
+                "delete:${AdminTokenStore.KEY_ENDPOINT}",
+                "delete:${AdminTokenStore.KEY_DEVICE_ID}",
+                "delete:${AdminTokenStore.KEY_ACCESS_TOKEN}",
+                "delete:${AdminTokenStore.KEY_REFRESH_TOKEN}",
+                "delete:${AdminTokenStore.KEY_EXPIRES_AT}",
+            ),
+            recording.ops.take(5),
+            "清空顺序按 BINDING_KEYS：${recording.ops}",
+        )
+
+        // 换址后：B 可用、A 不可用（P1-6 不变）。
+        assertEquals("acc_B", AdminTokenStore.accessTokenFor(endpointB))
+        assertNull(AdminTokenStore.accessTokenFor(endpointA))
+        assertEquals(endpointB, AdminTokenStore.load()?.endpoint)
     }
 }

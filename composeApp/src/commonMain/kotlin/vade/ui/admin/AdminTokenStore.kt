@@ -28,17 +28,21 @@
  * 桌面 actual 是**每键一次 `flush()`**，所以「五次写」不是一个原子动作：第一格 endpoint
  * 落盘之后，磁盘上就已经是「新 endpoint + 旧 token」。回读校验再准也发生在**五次写之后**
  * —— 进程在那之前被杀 / 断电，回读根本不会跑。所以 [store] 的顺序是
- * **先校验参数（五个 `require`），再 [clear]，再逐键写，最后回读比对**。别把下面这段读成
- * 「已经原子了」：
+ * **先校验参数（五个 `require`），再按「换址 / 同址」分支处理盘面，再逐键写，最后回读比对**。
+ * 两个分支的盘面纪律不同（[store] 的 KDoc 有对照表）：换址写前 `clear()`，同址续绑不清空
+ * —— 同址时旧记录自洽，先清空只会在「删除被吞」时把还能用的旧凭据弄成不可读。别把下面
+ * 这段读成「已经原子了」：
  *
  * - **已闭合**：同一次 `store` 里某一格写入被吞掉（`runCatching`）。写完回读 [load] 逐字段
- *   比对，不符就整条清空再抛 [IllegalStateException]（清空本身也失败时，异常消息如实报告
- *   残留，不谎报已清空）。
- * - **已缩小**：进程在五次写中间被杀。`clear()` 先删掉整条记录，于是任何中间时刻磁盘上
- *   都是「部分键」= `load()` 返回 `null` = **零请求态**（`adminTokenProvider` → `null`，
+ *   比对，不符就抛 [IllegalStateException]：换址时顺带整条清空（清空本身也失败时，异常消息
+ *   如实报告残留，不谎报已清空），同址时**保留**旧记录（清掉就是把可用凭据弄成不可读）。
+ * - **已缩小**：进程在五次写中间被杀。**换址**时 `clear()` 先删掉整条记录，于是任何中间时刻
+ *   磁盘上都是「部分键」= `load()` 返回 `null` = **零请求态**（`adminTokenProvider` → `null`，
  *   `AdminClient` 一个请求都不发）。宁可丢一次绑定让用户重绑，也不能把旧凭据发给新地址。
+ *   **同址**时不清空，中间时刻盘上仍是同一条记录（五格可能 old/new 混着，但都出自同一台
+ *   core）—— 最坏是拿旧 token 得到 401，不是跨端泄漏。
  * - **仍未闭合**：`clear()` 自己被打断。那时记录是「部分键」，`load()` 仍返回 `null`，仍然
- *   安全；但 `clear()` 里某一格删除若被吞掉而其余成功，[store] 会在**写之前**逐键校验
+ *   安全；但 `clear()` 里某一格删除若被吞掉而其余成功，[store] 会在**换址**的写之前逐键校验
  *   发现残留并抛错，不带着旧 token 去写新 endpoint。
  * - **不在「清空」叙事里**：五个 `require` 在 [clear] **之前**。参数契约不符时 `store` 抛
  *   [IllegalArgumentException]，**盘面一个键都没动** —— 旧记录原封不动（`load()` 仍读得
@@ -152,31 +156,45 @@ object AdminTokenStore {
     /**
      * 保存一次成功的绑定。
      *
-     * 顺序：**先校验参数（五个 `require`），再 [clear]，再逐键写，最后回读**（[load]）
-     * **逐字段比对**。
+     * 顺序：**先校验参数（五个 `require`），再按「换址 / 同址」分支处理盘面，逐键写，最后回读**
+     * （[load]）**逐字段比对**。
      *
-     * `require` 拒绝发生在任何 `clear()` 之前：此时存储**一个键都没动**，旧记录原封不动
+     * ## 两条路径
+     *
+     * | 情形 | 写前动作 | 任何中断点的盘面 |
+     * |---|---|---|
+     * | 换址（A→B，或原来没有记录） | `clearAndVerify()` 整条清空 | 「部分键」→ `load()` = `null` → 零请求；A 的 bearer 永远配不上 B 的地址 |
+     * | **同址续绑**（token 过期后重绑同一台 core） | **不清空** | 仍是同一条记录（old/new 五格混着，但都出自同一台 core）→ `accessTokenFor(endpoint)` 不会突然变 `null` |
+     *
+     * 同址不清空的理由是**旧记录本来自洽**：跨端混搭只在「endpoint 变了、token 没跟上」时
+     * 才可能（P1-6）；endpoint 没变时拼不出「A 的 token 配 B 地址」。而先删再写恰恰会在
+     * 「删掉 endpoint、下一格删除被吞」时把一份可用（哪怕只是过期）的凭据弄成零请求态 ——
+     * token 过期后重绑同一台 core 是本批的**常态**路径（还没有 refresh），所以这条不能省。
+     *
+     * 换址路径必须先清空，是唯一能挡住「写到一半进程被杀」的办法：桌面
+     * `Preferences.write` 每键一次 `flush()`，写 endpoint 那一刻磁盘上就已经是「新地址 +
+     * 旧 token」，而回读在五次写之后 —— 进程等不到那一步。清空之后每个中间态都是「部分键」
+     * = `load()` 返回 `null` = 零请求，代价只是丢一次绑定。
+     *
+     * 回读比对负责另一头：存储吞掉某一格写入（[Preferences.write] 不回报成功）时，
+     * **换址**路径会整条清空再抛 [IllegalStateException]（清空本身也失败时，异常消息明说
+     * 「could not be cleared」并点名残留字段）；**同址**路径**不清空**（清掉就是把还能用的
+     * 旧凭据弄成不可读，即本函数要修的那个 bug），只抛异常、把旧记录留在原地。两条路径都
+     * 不会把「读不回来 / 读回来的是旧凭据」当成写成功返回给调用方。
+     *
+     * `require` 拒绝发生在任何盘面动作之前：此时存储**一个键都没动**，旧记录原封不动
      * （`load()` 仍读得出来、仍属于旧 endpoint）。别把它和下面「半写后清空」的分支混为
      * 一谈 —— 那条会清盘面，这条不会；对另一台 core 的零请求来自 endpoint 不匹配（P1-6），
      * 不是来自「记录被清掉」。
-     *
-     * 先清空是唯一能挡住「写到一半进程被杀」的办法：桌面 `Preferences.write` 每键一次
-     * `flush()`，写 endpoint 那一刻磁盘上就已经是「新地址 + 旧 token」，而回读在五次写之后
-     * —— 进程等不到那一步。清空之后每个中间态都是「部分键」= `load()` 返回 `null` =
-     * 零请求，代价只是丢一次绑定。
-     *
-     * 回读比对负责另一头：存储吞掉某一格写入（[Preferences.write] 不回报成功）时，
-     * 整条记录会被清空并抛 [IllegalStateException]；若清空本身也失败，异常消息会明说
-     * 「could not be cleared」并点名残留字段 —— 绝不把「读不回来 / 读回来的是旧凭据」
-     * 当成写成功返回给调用方。
      *
      * @param nowSeconds 绑定的时刻（Unix 秒）；测试注入，生产用 [epochNowSeconds]。
      *   绝对过期时间 = `nowSeconds + session.expiresIn`。
      * @return **回读确认过**的那一份记录（调用方可以立刻用它判断过期）。
      * @throws IllegalArgumentException 参数契约不符（任一 token / deviceId 空白，或
      *   `expiresIn <= 0`）。校验在写之前，所以**盘面未动**：已有记录（若有）原封不动。
-     * @throws IllegalStateException 存储没把这次写入落住，或旧记录清不掉（此时不写新记录）。
-     *   异常消息只点名字段，不带 token。
+     * @throws IllegalStateException 存储没把这次写入落住，或（仅换址时）旧记录清不掉。
+     *   换址：不写新记录且清空半写记录；同址：不写成功、但**保留**旧记录。异常消息只点名字段，
+     *   不带 token。
      */
     fun store(
         session: BindSession,
@@ -196,19 +214,30 @@ object AdminTokenStore {
             refreshToken = session.refreshToken,
             expiresAtEpochSeconds = nowSeconds + session.expiresIn,
         )
-        // 写前先整条清空。桌面 actual 每键一次 `flush()`，所以下面五次写不是一个原子动作：
-        // 先写 endpoint 会让磁盘短暂处于「新地址 + 旧 token」，而回读校验要到五次写之后才
-        // 跑 —— 进程在此之前被杀就永远跑不到。清空后每个中间态都是「部分键」= load() 返回
-        // null = 零请求态：宁可丢一次绑定让用户重绑，也不能把旧凭据发给新地址。
-        // 清空后逐键确认：某一格删除被 runCatching 吞掉时，不能带着那格旧 token 继续写新
-        // endpoint（那正是本函数要消灭的组合）—— 此时没有安全的恢复手段，只能报告。
-        val unclean = clearAndVerify()
-        if (unclean.isNotEmpty()) {
-            throw IllegalStateException(
-                "admin binding was not persisted: the previous record could not be cleared " +
-                    "(${unclean.joinToString(", ") { fieldName(it) }} still present); " +
-                    "refusing to write a new record over it (endpoint=$endpoint)",
-            )
+        // ── 两条路径，盘面纪律不同 ──────────────────────────────────────────────
+        // 换址（原来是别的 endpoint / 根本没有记录）：写前整条清空。桌面 actual 每键一次
+        // `flush()`，所以下面五次写不是一个原子动作：先写 endpoint 会让磁盘短暂处于「新地址 +
+        // 旧 token」，而回读校验要到五次写之后才跑 —— 进程在此之前被杀就永远跑不到。清空后
+        // 每个中间态都是「部分键」= load() 返回 null = 零请求态。
+        // 同址续绑（token 过期后重绑同一台 core —— 本批没有 refresh，这是**常态**路径）：不能
+        // 清空。旧记录本来就是自洽的（endpoint 与五个字段都由同一台 core 发出），先删再写只会
+        // 在「删掉 endpoint、下一格删除被吞」时把一份可用（哪怕过期）的凭据变成零请求态 ——
+        // 那正是「续绑把还能用的凭据弄成不可读」这个 bug。不清空时，任何中断点盘上都还是一条
+        // **属于同一台 core** 的记录；跨端混搭只在「endpoint 变了、token 没跟上」时才可能，
+        // 同址时 endpoint 没变，拼不出「A 的 token 配 B 地址」。
+        val existing = load()
+        val sameEndpoint = existing?.endpoint == endpoint
+        if (!sameEndpoint) {
+            // 清空后逐键确认：某一格删除被 runCatching 吞掉时，不能带着那格旧 token 继续写新
+            // endpoint（那正是本函数要消灭的组合）—— 此时没有安全的恢复手段，只能报告。
+            val unclean = clearAndVerify()
+            if (unclean.isNotEmpty()) {
+                throw IllegalStateException(
+                    "admin binding was not persisted: the previous record could not be cleared " +
+                        "(${unclean.joinToString(", ") { fieldName(it) }} still present); " +
+                        "refusing to write a new record over it (endpoint=$endpoint)",
+                )
+            }
         }
 
         // 先写 endpoint：它是「这份 token 属于谁」的判断依据，必须和其它键同时可见。
@@ -223,9 +252,29 @@ object AdminTokenStore {
         // 会与旧值混成一条**读得出来**的记录，比对才发现得了。
         val mismatched = mismatchedFields(tokens, load())
         if (mismatched.isNotEmpty()) {
-            // 先清空再抛。半写记录留着，下一次 `load()` 就会读出「endpoint=B + accessToken=A」，
-            // A 的 bearer 发给 B —— 这正是 P1-6 要挡的那件事；抛异常只是让调用方知道，
-            // 不让存储本身恢复干净就还不够。
+            if (sameEndpoint) {
+                // 同址：盘上那条记录（哪怕混了旧 token / 旧 deviceId / 旧 expiresAt）仍然
+                // **属于同一台 core** —— 清掉它就是把「还能用（最多只是过期）」的凭据变成
+                // 不可读，也就是本批要修的那个 bug 原样复发。所以这里只报告、不清空。
+                //
+                // 为什么同址混搭无害：跨端混搭的风险是「A 的 bearer 配 B 地址」，前提是
+                // endpoint 变了。同址时 endpoint 五格里的值前后完全一致，混出来的记录仍由
+                // 同一台 core 的五格构成；最坏情况是拿一个旧（多半已过期）的 token 得到一个
+                // 401，用户再绑一次 —— 比零请求态更接近可用。混搭也读不出「半条记录」：
+                // 旧记录的五格都还在，写入只会逐格覆盖。
+                //
+                // 残余风险（refresh 批次要处理）：新 accessToken 配上旧 refreshToken /
+                // 旧 deviceId 时，将来「用 deviceId+refreshToken 签名刷新」会失败 —— 那是
+                // 401，不是泄漏；等那一批落地时，这条路径应改成「写失败就整条回滚到旧值」。
+                throw IllegalStateException(
+                    "admin binding was not persisted: the previous credential for the same endpoint " +
+                        "was left in place; storage did not keep " +
+                        mismatched.joinToString(", ") + " (endpoint=$endpoint)",
+                )
+            }
+            // 换址：先清空再抛。半写记录留着，下一次 `load()` 就会读出「endpoint=B +
+            // accessToken=A」，A 的 bearer 发给 B —— 这正是 P1-6 要挡的那件事；抛异常
+            // 只是让调用方知道，不让存储本身恢复干净就还不够。
             val residue = clearAndVerify()
             // 结论（旧记录到底清干净没有）放在消息**开头**：它虽然只进日志/排障，但正是
             // 排查时要看的那半句；字段明细排在后面，截断也只截到明细。反过来写，200/300 字符

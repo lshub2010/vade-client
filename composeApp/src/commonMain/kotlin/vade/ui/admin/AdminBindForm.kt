@@ -600,9 +600,12 @@ sealed interface AdminBindPersist {
 enum class NotSavedReason {
 
     /**
-     * [AdminTokenStore.store] 拒了这次写入，两种情形盘面不同：
+     * [AdminTokenStore.store] 拒了这次写入，三种情形盘面不同：
      * - `require` 契约不符（参数非法）：校验在清空之前，**盘面未动**，旧记录原封不动；
-     * - 回读发现存储吞掉了某一格：半写/旧记录会被 `clear()` 清掉（清不干净时由 detail 报告）。
+     * - 回读发现存储吞掉了某一格、且是**换址**：半写/旧记录会被 `clear()` 清掉（清不干净时由
+     *   detail 报告）；
+     * - 回读发现存储吞掉了某一格、且是**同址续绑**：旧记录**留在原地**（清掉它就是把还能用的
+     *   凭据弄成不可读），detail 说明「previous credential … was left in place」。
      *
      * 这是最常见的一种，也是本机存储「说过要写、其实没写」。
      */
@@ -629,20 +632,24 @@ enum class NotSavedReason {
  * 只有**首次**绑定才「写失败 = 这次启动不记得」。已有一份 A 的记录、用户换绑 B 时，
  * `Preferences.write` 会吞掉单格失败：endpoint 写成 B、accessToken 没覆盖，`load()` 就能
  * 读出「endpoint=B + accessToken=A」，把 A 的 bearer 发给 B。所以 [AdminTokenStore.store]
- * 会回读比对，不符就 `clear()` 整条凭据再抛：
+ * 会回读比对：**换址**时 `clear()` 整条凭据再抛，**同址续绑**（重绑同一台 core，token 过期
+ * 后的常态路径）则把旧记录留在原地再抛 —— 同址时旧记录自洽，清掉它只会把「还能用（只是
+ * 过期）」的凭据变成零请求。
  *
  * | 中断点 | 结果 |
  * |---|---|
  * | `storeEndpoint` 就失败 | 地址偏好保持旧值（或没有）→ 凭据至多是旧的、与旧地址配对 → 零请求 |
  * | 地址写成新的、`store` 的 `require` 拒绝 | 凭据记录**原封不动**（若有，属于旧地址）→ `accessTokenFor(B)` = `null` → 对 B 零请求；旧绑定只对旧地址有效 |
- * | 地址写成新的、`store` 发现半写 | 凭据五个键被 `clear()` → `load()` = `null` → 零请求；本函数返回 [AdminBindPersist.NotSaved] |
- * | 凭据写到一半进程被杀 | `store` 写前已 `clear()` 整条旧记录 → 盘上是「部分键」→ `load()` = `null` → 零请求（代价：这次绑定不记得，重启重绑） |
+ * | 地址写成新的、**换址**的 `store` 发现半写 | 凭据五个键被 `clear()` → `load()` = `null` → 零请求；本函数返回 [AdminBindPersist.NotSaved] |
+ * | 地址没变（同址续绑）、`store` 发现半写 | 旧记录**留在原地**（五格 old/new 混着，但都属于同一台 core）→ `accessTokenFor(A)` 非 `null`，最坏拿旧 token 得 401；本函数仍返回 [AdminBindPersist.NotSaved] |
+ * | 凭据写到一半进程被杀（换址） | `store` 写前已 `clear()` 整条旧记录 → 盘上是「部分键」→ `load()` = `null` → 零请求（代价：这次绑定不记得，重启重绑） |
+ * | 凭据写到一半进程被杀（同址） | 不清空 → 盘上仍是同一条记录（可能混着旧 token）→ 最多 401，不是跨端泄漏 |
  * | 地址、凭据都写了且回读一致 | `accessTokenFor(endpoint.baseUrl)` 拿到 token |
  *
- * 第二种是唯一「地址是新的、凭据被清空」的组合；`require` 拒绝那一行则是「地址是新的、
- * 旧凭据原封不动」。两者都不会出现「拿 A 的 token 发给 B」：前者的记录读不出来，后者的
- * 记录读得出来但 endpoint 是 A，[AdminTokenStore.accessTokenFor] 对 B 返回 `null`
- * （[AdminTokens.endpoint] 的 P1-6 契约）。
+ * 「地址是新的、凭据被清空」只出现在换址发现半写那一行；同址那一行是「地址没变、旧凭据
+ * 还在」。两者都不会出现「拿 A 的 token 发给 B」：前者记录读不出来，后者的 endpoint 本来就
+ * 是 A（[AdminTokenStore.accessTokenFor] 对 B 返回 `null`，[AdminTokens.endpoint] 的 P1-6
+ * 契约）。
  *
  * ## 不吞掉失败
  *
