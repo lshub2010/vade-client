@@ -1,0 +1,383 @@
+package vade.ui.admin
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import vade.ui.skin.InMemoryPreferenceStore
+import vade.ui.skin.PreferenceStore
+import vade.ui.skin.Preferences
+import vade.ui.testutil.IsolatedPreferencesTest
+
+/**
+ * B11 · [AdminTokenStore.store] 的**回读校验**，以及它替 P1-6 挡下的那个漏洞。
+ *
+ * ## 被复测的漏洞（父代理已用真探针实测）
+ *
+ * `Preferences.write` 吞掉所有写失败（`Preferences.kt:55-57`），所以「写完那行代码」不等于
+ * 「存进去了」。从 A 换绑到 B 时，若 `endpoint` 写成功、`accessToken` 写失败：
+ *
+ * ```
+ * 存的 endpoint     = https://b.example:8444      （B：写成功了）
+ * 存的 accessToken  = acc_A                      （A：没被覆盖，失败被吞）
+ * accessTokenFor("https://b.example:8444") → acc_A   ← A 的 bearer 发给了 B
+ * ```
+ *
+ * 修复后 `store` 回读 `load()` 逐字段比对，不符就 `clear()` 整条凭据再抛
+ * [IllegalStateException]。本文件断言的是**修复后的行为**，不是「曾经抛出过异常」。
+ *
+ * ## 为什么用自定义 [PreferenceStore] 而不是 MockK
+ *
+ * 要复现的正是「写失败**不抛**、只是没落住」这一形状。自定义 store 的 `write` 直接 `return`
+ * 就是三端实现的真实表现（异常已经被 `Preferences.write` 的 `runCatching` 吃掉），
+ * 而任何「写时抛异常」的替身都会让测试在错误的层变绿。
+ *
+ * ## P1 复发的第二个窗口：五次写之间进程被杀
+ *
+ * `store` 曾经是「五次写 → 回读」。桌面 actual 每键一次 `flush()`，所以写 endpoint 那一刻
+ * 磁盘上就已经是「endpoint=B + token=A」，而进程若死在那里，回读根本不会跑 —— 半写记录
+ * 永久留在盘上，和修复前一样。修复是**写前先 `clear()`**（[AdminTokenStore.store]），
+ * 让每个中间态都变成「部分键」= `load()` 返回 null。[DiesOnWrite] 就是那个「死在一半」的
+ * 存储，下面两条测试钉住的是**磁盘状态**，不是「抛没抛异常」。
+ */
+class AdminTokenStoreTest : IsolatedPreferencesTest() {
+
+    private val now = 1_765_000_000L
+
+    private val endpointA = "https://a.example:8444"
+    private val endpointB = "https://b.example:8444"
+
+    private fun session(
+        accessToken: String,
+        refreshToken: String = "ref_$accessToken",
+        deviceId: String = "dev_$accessToken",
+        expiresIn: Long = 900,
+    ) = BindSession(
+        deviceId = deviceId,
+        label = "device",
+        accessToken = accessToken,
+        refreshToken = refreshToken,
+        expiresIn = expiresIn,
+        csrfToken = "csrf_$accessToken",
+        setupRequired = true,
+    )
+
+    /**
+     * 按 key 丢弃写入的存储；读取直通同一份 backing。
+     *
+     * 丢弃时**不抛、不回报**：这正是 [Preferences.write] 的 `runCatching` 之后调用方能看到
+     * 的全部信息（什么也看不到）。传 `null`（= 删除）永远放行，否则 `clear()` 也会被拦下、
+     * 修复本身失效。
+     */
+    private class DropWritesOn(
+        private val backing: InMemoryPreferenceStore,
+        private val keys: Set<String>,
+    ) : PreferenceStore {
+
+        override fun read(key: String): String? = backing.read(key)
+
+        override fun write(key: String, value: String?) {
+            if (value != null && key in keys) return
+            backing.write(key, value)
+        }
+    }
+
+    /** 存储里是否还留着任何一条绑定凭据的键。 */
+    private fun storedBindingKeys(backing: InMemoryPreferenceStore): List<String> =
+        backing.snapshot().keys.filter { it.startsWith("vade.admin.bind.") }
+
+    /**
+     * 写到第 [dieOn] 次（非删除的）`write` 时「进程死掉」的存储 —— 复现 P1 的那个窗口。
+     *
+     * 桌面 actual 每键一次 `flush()`：写 endpoint 那一刻磁盘上就已经是「新地址 + 旧 token」，
+     * 而回读校验在五次写之后才跑。进程死在那儿，回读永远不会执行，只有写前的 `clear()` 能救。
+     *
+     * 死法：先置 `dead` 再抛 [OutOfMemoryError]。`Preferences.write` 的 `runCatching` 捕的是
+     * `Throwable`，这次异常会被吞掉 —— 这正是真实存储的形状（调用方看不到写失败）；`dead`
+     * 保证此后的写入一律不落盘（死进程不再写），而 `read` 仍返回**磁盘上**已经写下去的东西
+     * （磁盘活得比进程久）。删除（`null`）不计入次数：写前的 `clear()` 会把配额吃光。
+     *
+     * [silentlyDropped] 里的键写/删都不生效且不计次 —— 模拟 `clear()` 里某次删除被
+     * `runCatching` 吞掉、那一格永远清不掉。
+     */
+    private class DiesOnWrite(
+        private val backing: InMemoryPreferenceStore,
+        private val dieOn: Int,
+        private val silentlyDropped: Set<String> = emptySet(),
+    ) : PreferenceStore {
+
+        private var persisted = 0
+        private var dead = false
+
+        override fun read(key: String): String? = backing.read(key)
+
+        override fun write(key: String, value: String?) {
+            if (dead || key in silentlyDropped) return
+            if (value == null) {
+                backing.write(key, value)
+                return
+            }
+            if (persisted + 1 >= dieOn) {
+                dead = true
+                throw OutOfMemoryError("simulated process death on write #${persisted + 1}")
+            }
+            backing.write(key, value)
+            persisted++
+        }
+    }
+
+    // ============================================================ ① 漏洞本体
+
+    @Test
+    fun aHalfWrittenRecordIsClearedInsteadOfLeakingTheOldToken() {
+        val backing = InMemoryPreferenceStore()
+        Preferences.store = backing
+
+        // 1) 先完整绑定到 A。
+        AdminTokenStore.store(session("acc_A"), endpointA, now)
+        assertEquals("acc_A", AdminTokenStore.accessTokenFor(endpointA), "前置：A 已完整落盘")
+
+        // 2) 换绑 B，但 KEY_ACCESS_TOKEN 那一格被存储丢掉（endpoint / deviceId / refresh /
+        //    expiresAt 都写得进）。修复前这里会返回 tokens 并留下「endpoint=B + token=A」。
+        Preferences.store = DropWritesOn(backing, setOf(AdminTokenStore.KEY_ACCESS_TOKEN))
+        val failure = assertFailsWith<IllegalStateException> {
+            AdminTokenStore.store(session("acc_B"), endpointB, now)
+        }
+
+        // 消息点名了出问题的字段，且不带任何 token 值（它一路显示到 UI）。
+        val message = failure.message.orEmpty()
+        assertTrue(message.contains("accessToken"), "异常消息要点名字段：$message")
+        assertFalse(message.contains("acc_A"), "异常消息不能带 token：$message")
+        assertFalse(message.contains("acc_B"), "异常消息不能带 token：$message")
+
+        // 漏洞本体：B 的新地址绝不能配上 A 的 bearer。
+        assertNull(
+            AdminTokenStore.accessTokenFor(endpointB),
+            "A 的 bearer 绝不能因为一次半写就被归到 B 地址",
+        )
+        // 半写记录被整条清掉 —— 不是「A 的还能继续用」。
+        assertNull(AdminTokenStore.accessTokenFor(endpointA), "清空是全量的，不挑字段")
+        assertNull(AdminTokenStore.load(), "存储里不能留下任何读得出来的记录")
+        assertEquals(
+            emptyList(),
+            storedBindingKeys(backing),
+            "半写记录残留：${backing.snapshot()}",
+        )
+    }
+
+    // ============================================================ ② 好路径没被搞坏
+
+    @Test
+    fun aSuccessfulStoreRoundTripsEveryField() {
+        val backing = InMemoryPreferenceStore()
+        Preferences.store = backing
+
+        val tokens = AdminTokenStore.store(
+            session("acc_ok", refreshToken = "ref_ok", deviceId = "dev_ok", expiresIn = 600),
+            endpointA,
+            now,
+        )
+
+        // 五个字段全部按原样读回（data class 相等 = endpoint/deviceId/accessToken/
+        // refreshToken/expiresAtEpochSeconds 全对上）。
+        assertEquals(tokens, AdminTokenStore.load())
+        assertEquals(endpointA, tokens.endpoint)
+        assertEquals("dev_ok", tokens.deviceId)
+        assertEquals("acc_ok", tokens.accessToken)
+        assertEquals("ref_ok", tokens.refreshToken)
+        assertEquals(now + 600, tokens.expiresAtEpochSeconds, "存绝对过期时间，不是剩余秒数")
+
+        // 真的落到存储（不是只活在返回值里），键名用的是既有常量。
+        val snapshot = backing.snapshot()
+        assertEquals(endpointA, snapshot[AdminTokenStore.KEY_ENDPOINT])
+        assertEquals("dev_ok", snapshot[AdminTokenStore.KEY_DEVICE_ID])
+        assertEquals("acc_ok", snapshot[AdminTokenStore.KEY_ACCESS_TOKEN])
+        assertEquals("ref_ok", snapshot[AdminTokenStore.KEY_REFRESH_TOKEN])
+        assertEquals("${now + 600}", snapshot[AdminTokenStore.KEY_EXPIRES_AT])
+
+        // 地址绑定仍然生效：同址拿得到、异址拿不到。
+        assertEquals("acc_ok", AdminTokenStore.accessTokenFor(endpointA))
+        assertNull(AdminTokenStore.accessTokenFor(endpointB))
+    }
+
+    // ============================================================ ③ 第一格就失败
+
+    @Test
+    fun aWriteFailureOnTheEndpointKeyAlsoLeavesNothingBehind() {
+        val backing = InMemoryPreferenceStore()
+        Preferences.store = DropWritesOn(backing, setOf(AdminTokenStore.KEY_ENDPOINT))
+
+        val failure = assertFailsWith<IllegalStateException> {
+            AdminTokenStore.store(session("acc_B"), endpointB, now)
+        }
+        val message = failure.message.orEmpty()
+        assertTrue(message.contains("endpoint"), "异常消息要点名字段：$message")
+        assertFalse(message.contains("acc_B"), "异常消息不能带 token：$message")
+
+        // 其余四格写进去了，但整条记录被清掉：`load()` 不能凭「endpoint 缺了但 token 在」
+        // 就把 token 当有效凭据，也不能留下一份半份记录给下次。
+        assertNull(AdminTokenStore.load())
+        assertNull(AdminTokenStore.accessTokenFor(endpointB))
+        assertEquals(emptyList(), storedBindingKeys(backing), "半写记录残留：${backing.snapshot()}")
+    }
+
+    /**
+     * 反向混搭：已有 A 的记录，换绑 B 时**第一格**（endpoint）失败，`accessToken` 等写成功。
+     * 不校验的话会读出「endpoint=A + accessToken=B」—— 同样是把一份凭据交给了另一台机器。
+     */
+    @Test
+    fun aFailedEndpointWriteDoesNotBindTheNewTokenToTheOldAddress() {
+        val backing = InMemoryPreferenceStore()
+        Preferences.store = backing
+        AdminTokenStore.store(session("acc_A"), endpointA, now)
+
+        Preferences.store = DropWritesOn(backing, setOf(AdminTokenStore.KEY_ENDPOINT))
+        assertFailsWith<IllegalStateException> {
+            AdminTokenStore.store(session("acc_B"), endpointB, now)
+        }
+
+        assertNull(AdminTokenStore.accessTokenFor(endpointA), "端点是 A、token 是 B 也是泄漏")
+        assertNull(AdminTokenStore.accessTokenFor(endpointB))
+        assertNull(AdminTokenStore.load())
+    }
+
+    // ============================================================ ④ 真的落到 NotSaved
+
+    @Test
+    fun aWriteFailureThroughPersistAdminBindingIsReportedAsNotSavedAndKeepsNoToken() {
+        val backing = InMemoryPreferenceStore()
+        Preferences.store = DropWritesOn(backing, setOf(AdminTokenStore.KEY_ACCESS_TOKEN))
+
+        val outcome = persistAdminBinding(
+            session("acc_B"),
+            AdminBindPlan.Ready(
+                host = "b.example:8444",
+                ticket = "ABCD2345EFGH6789JKLM2345PQ",
+                password = "correct-horse-battery-staple",
+                expectedFp8 = "9f2c4b7e1a3d5c60",
+                scheme = AdminEndpoint.SCHEME_HTTPS,
+            ),
+            nowSeconds = now,
+        )
+
+        // T1 的 IllegalStateException 必须落在这层：不能变成崩、也不能变成 Saved。
+        val notSaved = assertIs<AdminBindPersist.NotSaved>(outcome)
+        assertTrue(notSaved.message.contains("accessToken"), "NotSaved 要带 store 的细节：${notSaved.message}")
+        assertFalse(notSaved.message.contains("acc_B"), notSaved.message)
+
+        // 地址偏好写成了 B（用户填的那台），但凭据一个都没留下 → 零请求的未授权态。
+        assertEquals(endpointB, AdminEndpointPrefs.endpoint()?.baseUrl)
+        assertEquals(emptyList(), storedBindingKeys(backing), "凭据不能残留：${backing.snapshot()}")
+        assertNull(AdminTokenStore.load())
+        assertNull(AdminTokenStore.accessTokenFor(endpointB))
+    }
+
+    // ============================================================ ⑤ P1：写到一半进程被杀
+
+    /**
+     * T2 · `clear()` 里某一格删除被吞掉 → `store` 必须在写新记录**之前**停下。
+     *
+     * 存储在这里同时具备两种毛病：`KEY_ACCESS_TOKEN` 那格永远删不掉、写不进（旧值 `acc_A`
+     * 留在盘上），并且第 2 次写入时进程就死。缺了写前的逐键校验，`store` 会先写 endpoint=B
+     * —— 那一刻盘上就是「endpoint=B + token=A」，正是 P1；有了校验，它在写之前就抛。
+     *
+     * 停下时盘上只剩那一格孤立的值（`load()` 返回 null，不是一条记录），已经没有安全恢复
+     * 手段 —— 只能报告，不能静默继续。
+     */
+    @Test
+    fun aStoreThatCannotClearTheOldRecordRefusesToWriteTheNewEndpoint() {
+        val backing = InMemoryPreferenceStore()
+        Preferences.store = backing
+        AdminTokenStore.store(session("acc_A"), endpointA, now)
+
+        Preferences.store = DiesOnWrite(
+            backing,
+            dieOn = 2,
+            silentlyDropped = setOf(AdminTokenStore.KEY_ACCESS_TOKEN),
+        )
+        val failure = assertFailsWith<IllegalStateException> {
+            AdminTokenStore.store(session("acc_B"), endpointB, now)
+        }
+        val message = failure.message.orEmpty()
+        assertTrue(message.contains("accessToken"), "消息要点名删不掉的那一格：$message")
+        assertFalse(message.contains("acc_A"), "异常消息不能带 token：$message")
+
+        // 关键：新 endpoint 一个字节都没写下去 —— 盘上不是「B + A」。
+        assertNull(
+            backing.read(AdminTokenStore.KEY_ENDPOINT),
+            "旧记录没清干净就不许写新地址：写下去就是 endpoint=B + token=A",
+        )
+        assertEquals("acc_A", backing.read(AdminTokenStore.KEY_ACCESS_TOKEN), "那一格确实清不掉")
+        assertNull(AdminTokenStore.load(), "孤立的那一格读不成记录")
+        assertNull(AdminTokenStore.accessTokenFor(endpointB))
+    }
+
+    /**
+     * P1 · 第 3 格（`accessToken`）写下去时进程死掉。
+     *
+     * 死之前磁盘上已经有「endpoint=B + deviceId=B」，而且 A 的三格在修复前仍然在盘上 ——
+     * 也就是一条**读得出来**的「endpoint=B + token=A」。写前 `clear()` 把 A 整条先删了，
+     * 于是死时盘上只剩「部分键」，`load()` 返回 null。
+     *
+     * 这里断言的是**死那一刻之后磁盘上留下什么**：死进程不再写（[DiesOnWrite] 的 `dead`），
+     * 而 `store` 后续的回读/清空都跑在死掉的存储上（写不落盘、只能读），所以最终状态就是
+     * 死时的状态 —— 不是「回读校验救了它」。
+     */
+    @Test
+    fun aFailedStoreLeavesNoTraceEvenIfTheProcessDiesMidWrite() {
+        val backing = InMemoryPreferenceStore()
+        Preferences.store = backing
+        AdminTokenStore.store(session("acc_A"), endpointA, now)
+        assertEquals("acc_A", AdminTokenStore.accessTokenFor(endpointA), "前置：A 已完整落盘")
+
+        // endpoint（第 1 格）、deviceId（第 2 格）落盘；第 3 格当场死。
+        Preferences.store = DiesOnWrite(backing, dieOn = 3)
+        assertFailsWith<IllegalStateException> {
+            AdminTokenStore.store(session("acc_B"), endpointB, now)
+        }
+
+        // 真的写到了第 3 格：新 endpoint 已在盘上 —— 否则这条测试什么也没验。
+        assertEquals(endpointB, backing.read(AdminTokenStore.KEY_ENDPOINT))
+        assertEquals("dev_acc_B", backing.read(AdminTokenStore.KEY_DEVICE_ID))
+
+        // 而旧 token 必须已经被写前的 clear() 删掉：否则这就是「endpoint=B + token=A」。
+        assertNull(
+            backing.read(AdminTokenStore.KEY_ACCESS_TOKEN),
+            "写前没 clear：磁盘上留下 endpoint=B + token=A，正是 P1",
+        )
+
+        // 中间态不可读：零请求，而不是把 A 的 bearer 发给 B。
+        assertNull(AdminTokenStore.load(), "半写记录必须读不出来")
+        assertNull(AdminTokenStore.accessTokenFor(endpointB), "B 地址不能配上 A 的 bearer")
+        assertNull(AdminTokenStore.accessTokenFor(endpointA), "A 的记录也不该还在")
+    }
+
+    /**
+     * P1 · 同一件事从「中间态」那一侧钉：换绑 A→B，写到第 2 格（`deviceId`）就停。
+     *
+     * 修复前此刻 `load()` 会给出「endpoint=B + accessToken=A」—— A 的 bearer 配上了 B 的
+     * 地址，只差下一次启动去读它。写前 `clear()` 之后，这一刻 `load()` 已经是 null。
+     */
+    @Test
+    fun clearBeforeWriteMakesTheIntermediateStateUnreadable() {
+        val backing = InMemoryPreferenceStore()
+        Preferences.store = backing
+        AdminTokenStore.store(session("acc_A"), endpointA, now)
+        assertEquals("acc_A", AdminTokenStore.accessTokenFor(endpointA), "前置：A 已完整落盘")
+
+        Preferences.store = DiesOnWrite(backing, dieOn = 2)
+        assertFailsWith<IllegalStateException> {
+            AdminTokenStore.store(session("acc_B"), endpointB, now)
+        }
+
+        // 「写到第二格停下」的真实盘面：新地址可见，凭据一个都不在。这正是 P1 要消灭的形状。
+        assertEquals(endpointB, backing.read(AdminTokenStore.KEY_ENDPOINT), "断言的前提：新地址已落盘")
+        assertNull(backing.read(AdminTokenStore.KEY_ACCESS_TOKEN), "旧 token 不能活到这一格之后")
+        assertNull(backing.read(AdminTokenStore.KEY_REFRESH_TOKEN))
+        assertNull(AdminTokenStore.load(), "中间态必须已经是 null，不能等回读才发现")
+        assertNull(AdminTokenStore.accessTokenFor(endpointB))
+    }
+}

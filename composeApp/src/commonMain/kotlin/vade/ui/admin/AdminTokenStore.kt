@@ -18,12 +18,29 @@
  * （Keystore / DPAPI / WebCrypto 包装）属于后续批次；这里能做的是**保证 token 不出现在
  * 日志、异常与 `toString()` 里**，并且绝不把一条写了一半的记录当成有效会话。
  *
- * ## 全有或全无
+ * ## 半写防护：闭合了什么，还剩什么
  *
- * 四个键分四次写，中间失败会留下部分记录。读的时候只要有一个键缺失/为空/过期时间不是
- * 数字，就返回 `null`（= 没绑定过），而不是拿一个缺 device_id 的 token 去发请求 ——
- * 那种请求的失败信息（401）会把排障引向错误的方向。写失败由 [Preferences] 吞掉，
- * 表现就是“这次启动不记得”，不会让绑定流程本身崩掉。
+ * 五个键分五次写，而 [Preferences.write] **吞掉所有写失败、不回报成功** —— 写完的变量
+ * 不等于存进去的东西。只靠读时的「缺键就返回 `null`」是不够的：从 A 换绑到 B 时，若
+ * `endpoint` 写成功、`accessToken` 写失败，`load()` 会读出「endpoint=B + accessToken=A」，
+ * A 的 bearer 就被发给了 B（正好绕过 P1-6 的地址绑定）。
+ *
+ * 桌面 actual 是**每键一次 `flush()`**，所以「五次写」不是一个原子动作：第一格 endpoint
+ * 落盘之后，磁盘上就已经是「新 endpoint + 旧 token」。回读校验再准也发生在**五次写之后**
+ * —— 进程在那之前被杀 / 断电，回读根本不会跑。所以 [store] 的顺序是
+ * **先 [clear]，再逐键写，最后回读比对**。别把下面这段读成「已经原子了」：
+ *
+ * - **已闭合**：同一次 `store` 里某一格写入被吞掉（`runCatching`）。写完回读 [load] 逐字段
+ *   比对，不符就整条清空再抛 [IllegalStateException]。
+ * - **已缩小**：进程在五次写中间被杀。`clear()` 先删掉整条记录，于是任何中间时刻磁盘上
+ *   都是「部分键」= `load()` 返回 `null` = **零请求态**（`adminTokenProvider` → `null`，
+ *   `AdminClient` 一个请求都不发）。宁可丢一次绑定让用户重绑，也不能把旧凭据发给新地址。
+ * - **仍未闭合**：`clear()` 自己被打断。那时记录是「部分键」，`load()` 仍返回 `null`，仍然
+ *   安全；但 `clear()` 里某一格删除若被吞掉而其余成功，[store] 会在**写之前**逐键校验
+ *   发现残留并抛错，不带着旧 token 去写新 endpoint。
+ *
+ * 不改 [Preferences.write] 的吞异常行为：那是全局契约，改它会影响外观偏好等所有调用方；
+ * 这里只需要「store 自己不信 write 的返回值」。
  */
 package vade.ui.admin
 
@@ -93,6 +110,18 @@ object AdminTokenStore {
     const val KEY_ENDPOINT: String = "vade.admin.bind.endpoint"
 
     /**
+     * 五个键的**写入顺序**：endpoint 在前 —— 它是「这份 token 属于谁」的判断依据。
+     * [clearAndVerify] 用同一份名单逐键点名。
+     */
+    private val BINDING_KEYS: List<String> = listOf(
+        KEY_ENDPOINT,
+        KEY_DEVICE_ID,
+        KEY_ACCESS_TOKEN,
+        KEY_REFRESH_TOKEN,
+        KEY_EXPIRES_AT,
+    )
+
+    /**
      * 读出完整记录；任何一个键缺失/空白/不是数字都返回 `null`。
      *
      * 刻意**不**在读取时判断「是否过期」：过期与否是一个时间问题，调用方（UI / 重连逻辑）
@@ -116,9 +145,22 @@ object AdminTokenStore {
     /**
      * 保存一次成功的绑定。
      *
+     * 顺序：**先 [clear]，再逐键写，最后回读**（[load]）**逐字段比对**。
+     *
+     * 先清空是唯一能挡住「写到一半进程被杀」的办法：桌面 `Preferences.write` 每键一次
+     * `flush()`，写 endpoint 那一刻磁盘上就已经是「新地址 + 旧 token」，而回读在五次写之后
+     * —— 进程等不到那一步。清空之后每个中间态都是「部分键」= `load()` 返回 `null` =
+     * 零请求，代价只是丢一次绑定。
+     *
+     * 回读比对负责另一头：存储吞掉某一格写入（[Preferences.write] 不回报成功）时，
+     * 整条记录会被清空并抛 [IllegalStateException] —— 绝不把「读不回来 / 读回来的是旧
+     * 凭据」当成写成功返回给调用方。
+     *
      * @param nowSeconds 绑定的时刻（Unix 秒）；测试注入，生产用 [epochNowSeconds]。
      *   绝对过期时间 = `nowSeconds + session.expiresIn`。
-     * @return 实际写下去的那份记录（调用方可以立刻用它判断过期）。
+     * @return **回读确认过**的那一份记录（调用方可以立刻用它判断过期）。
+     * @throws IllegalStateException 存储没把这次写入落住，或旧记录清不掉（此时不写新记录）。
+     *   异常消息只点名字段，不带 token。
      */
     fun store(
         session: BindSession,
@@ -138,12 +180,49 @@ object AdminTokenStore {
             refreshToken = session.refreshToken,
             expiresAtEpochSeconds = nowSeconds + session.expiresIn,
         )
+        // 写前先整条清空。桌面 actual 每键一次 `flush()`，所以下面五次写不是一个原子动作：
+        // 先写 endpoint 会让磁盘短暂处于「新地址 + 旧 token」，而回读校验要到五次写之后才
+        // 跑 —— 进程在此之前被杀就永远跑不到。清空后每个中间态都是「部分键」= load() 返回
+        // null = 零请求态：宁可丢一次绑定让用户重绑，也不能把旧凭据发给新地址。
+        // 清空后逐键确认：某一格删除被 runCatching 吞掉时，不能带着那格旧 token 继续写新
+        // endpoint（那正是本函数要消灭的组合）—— 此时没有安全的恢复手段，只能报告。
+        val unclean = clearAndVerify()
+        if (unclean.isNotEmpty()) {
+            throw IllegalStateException(
+                "admin binding was not persisted: the previous record could not be cleared " +
+                    "(${unclean.joinToString(", ") { fieldName(it) }} still present); " +
+                    "refusing to write a new record over it (endpoint=$endpoint)",
+            )
+        }
+
         // 先写 endpoint：它是「这份 token 属于谁」的判断依据，必须和其它键同时可见。
         Preferences.write(KEY_ENDPOINT, tokens.endpoint)
         Preferences.write(KEY_DEVICE_ID, tokens.deviceId)
         Preferences.write(KEY_ACCESS_TOKEN, tokens.accessToken)
         Preferences.write(KEY_REFRESH_TOKEN, tokens.refreshToken)
         Preferences.write(KEY_EXPIRES_AT, tokens.expiresAtEpochSeconds.toString())
+
+        // 回读走 [load]（而不是各写各的读）：它是读取端唯一实现，这里的「什么算写成功」
+        // 必须与「什么算已绑定」逐字一致。整条记录存在旧值时（换绑 A→B），一次失败的写入
+        // 会与旧值混成一条**读得出来**的记录，比对才发现得了。
+        val mismatched = mismatchedFields(tokens, load())
+        if (mismatched.isNotEmpty()) {
+            // 先清空再抛。半写记录留着，下一次 `load()` 就会读出「endpoint=B + accessToken=A」，
+            // A 的 bearer 发给 B —— 这正是 P1-6 要挡的那件事；抛异常只是让调用方知道，
+            // 不让存储本身恢复干净就还不够。
+            val residue = clearAndVerify()
+            throw IllegalStateException(
+                "admin binding was not persisted: storage did not keep " +
+                    mismatched.joinToString(", ") +
+                    " (endpoint=$endpoint); " +
+                    if (residue.isEmpty()) {
+                        "the half-written record was cleared"
+                    } else {
+                        "the stale record could not be cleared either (" +
+                            residue.joinToString(", ") { fieldName(it) } + " still present)"
+                    },
+            )
+        }
         return tokens
     }
 
@@ -173,7 +252,72 @@ object AdminTokenStore {
         return if (tokens.endpoint == endpoint) tokens.accessToken else null
     }
 
-    /** 删掉四个键。设备已在 core 侧撤销时也要调它，否则下一次启动会拿旧 token 发 401。 */
+    /**
+     * 回读比对：返回与预期不符的**字段名**（按 [AdminTokens] 的字段叫，异常里能读懂），
+     * 空列表 = 完全一致。
+     *
+     * [persisted] 为 `null` 时 [load] 只告诉我们「整条读不回来」（任一键缺失/空白即 `null`），
+     * 点不出是哪一格 —— 所以逐键只读一遍补上精度。这一步**只读、无副作用**，不参与
+     * 「算不算写成功」的判定；判定仍然是 `load() == null` 这一条（与读取端语义一致）。
+     *
+     * token 的值只在函数内比对，绝不出现在返回的字段名里 —— 异常消息会一路显示到 UI。
+     */
+    private fun mismatchedFields(expected: AdminTokens, persisted: AdminTokens?): List<String> {
+        if (persisted == null) {
+            return expectedValues(expected)
+                .filter { (key, value) -> Preferences.read(key) != value }
+                .map { (key, _) -> fieldName(key) }
+                .ifEmpty { listOf("the record") }
+        }
+        return buildList {
+            if (persisted.endpoint != expected.endpoint) add("endpoint")
+            if (persisted.deviceId != expected.deviceId) add("deviceId")
+            if (persisted.accessToken != expected.accessToken) add("accessToken")
+            if (persisted.refreshToken != expected.refreshToken) add("refreshToken")
+            if (persisted.expiresAtEpochSeconds != expected.expiresAtEpochSeconds) add("expiresAtEpochSeconds")
+        }
+    }
+
+    /** 五个键与「这次写下去的值」的一一对应；只给 [mismatchedFields] 在 `load()` 失守时点名。 */
+    private fun expectedValues(tokens: AdminTokens): List<Pair<String, String>> = listOf(
+        KEY_ENDPOINT to tokens.endpoint,
+        KEY_DEVICE_ID to tokens.deviceId,
+        KEY_ACCESS_TOKEN to tokens.accessToken,
+        KEY_REFRESH_TOKEN to tokens.refreshToken,
+        KEY_EXPIRES_AT to tokens.expiresAtEpochSeconds.toString(),
+    )
+
+    /** 键名 → 字段名。键名是存储契约，字段名是给人看的那一份。 */
+    private fun fieldName(key: String): String = when (key) {
+        KEY_ENDPOINT -> "endpoint"
+        KEY_DEVICE_ID -> "deviceId"
+        KEY_ACCESS_TOKEN -> "accessToken"
+        KEY_REFRESH_TOKEN -> "refreshToken"
+        else -> "expiresAtEpochSeconds"
+    }
+
+    /**
+     * [clear] 之后逐键确认真的删干净了，返回**还留在存储里的键名**（空列表 = 干净）。
+     *
+     * 只用 `load() == null` 判定不够：`clear()` 里某一格删除被 `runCatching` 吞掉时，其它
+     * 键都缺了，`load()` 照样返回 `null` —— 残留的那一格（可能是旧 `accessToken`）就留在
+     * 盘上，下次写新 endpoint 时未必覆盖得到（写入本身也可能被吞）。
+     *
+     * 这一步只负责**报告**，不重试、也不静默：调用方拿到的非空列表就是「只能抛」的状态。
+     * 键名是存储契约；异常里由 [fieldName] 转成给人看的那一份。
+     */
+    private fun clearAndVerify(): List<String> {
+        clear()
+        return BINDING_KEYS.filter { Preferences.read(it) != null }
+    }
+
+    /**
+     * 删掉五个键。设备已在 core 侧撤销时也要调它，否则下一次启动会拿旧 token 发 401。
+     *
+     * 五次 `Preferences.write(key, null)` 各自 flush；中途被打断只会留下「部分键」，
+     * `load()` 因此返回 `null`，仍是安全的零请求态。需要确认真的删干净（而不是相信
+     * `write` 没报错）时用 [clearAndVerify]。
+     */
     fun clear() {
         Preferences.write(KEY_ENDPOINT, null)
         Preferences.write(KEY_DEVICE_ID, null)
