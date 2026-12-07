@@ -20,10 +20,17 @@
  *
  * ## 全有或全无
  *
- * 四个键分四次写，中间失败会留下部分记录。读的时候只要有一个键缺失/为空/过期时间不是
- * 数字，就返回 `null`（= 没绑定过），而不是拿一个缺 device_id 的 token 去发请求 ——
- * 那种请求的失败信息（401）会把排障引向错误的方向。写失败由 [Preferences] 吞掉，
- * 表现就是“这次启动不记得”，不会让绑定流程本身崩掉。
+ * 五个键分五次写，而 [Preferences.write] **吞掉所有写失败、不回报成功** —— 写完的变量
+ * 不等于存进去的东西。只靠读时的「缺键就返回 `null`」是不够的：从 A 换绑到 B 时，若
+ * `endpoint` 写成功、`accessToken` 写失败，`load()` 会读出「endpoint=B + accessToken=A」，
+ * A 的 bearer 就被发给了 B（正好绕过 P1-6 的地址绑定）。
+ *
+ * 所以 [store] 写完**回读比对**：任何一格不符（或整条读不回来），先 [clear] 掉半写记录
+ * 再抛 [IllegalStateException]。「写失败 = 这次启动不记得」只对**首次**绑定成立；有旧记录
+ * 时，半写记录必须被清掉，不能留在存储里被下一次 `load()` 当成有效会话。
+ *
+ * 不改 [Preferences.write] 的吞异常行为：那是全局契约，改它会影响外观偏好等所有调用方；
+ * 这里只需要「store 自己不信 write 的返回值」。
  */
 package vade.ui.admin
 
@@ -116,9 +123,15 @@ object AdminTokenStore {
     /**
      * 保存一次成功的绑定。
      *
+     * 写完会**回读**（[load]）并逐字段比对：存储吞掉了写入（[Preferences.write] 不回报
+     * 成功）或写了一半，这里就 [clear] 掉整条记录并抛 [IllegalStateException] —— 绝不把
+     * 「读不回来 / 读回来的是旧凭据」当成写成功返回给调用方。
+     *
      * @param nowSeconds 绑定的时刻（Unix 秒）；测试注入，生产用 [epochNowSeconds]。
      *   绝对过期时间 = `nowSeconds + session.expiresIn`。
-     * @return 实际写下去的那份记录（调用方可以立刻用它判断过期）。
+     * @return **回读确认过**的那一份记录（调用方可以立刻用它判断过期）。
+     * @throws IllegalStateException 存储没把这次写入落住。异常消息只点名字段，不带 token；
+     *   抛出前半写记录已被清空（除非清空本身也失败，消息里会注明）。
      */
     fun store(
         session: BindSession,
@@ -144,6 +157,28 @@ object AdminTokenStore {
         Preferences.write(KEY_ACCESS_TOKEN, tokens.accessToken)
         Preferences.write(KEY_REFRESH_TOKEN, tokens.refreshToken)
         Preferences.write(KEY_EXPIRES_AT, tokens.expiresAtEpochSeconds.toString())
+
+        // 回读走 [load]（而不是各写各的读）：它是读取端唯一实现，这里的「什么算写成功」
+        // 必须与「什么算已绑定」逐字一致。整条记录存在旧值时（换绑 A→B），一次失败的写入
+        // 会与旧值混成一条**读得出来**的记录，比对才发现得了。
+        val mismatched = mismatchedFields(tokens, load())
+        if (mismatched.isNotEmpty()) {
+            // 先清空再抛。半写记录留着，下一次 `load()` 就会读出「endpoint=B + accessToken=A」，
+            // A 的 bearer 发给 B —— 这正是 P1-6 要挡的那件事；抛异常只是让调用方知道，
+            // 不让存储本身恢复干净就还不够。
+            clear()
+            val leaked = load() != null
+            throw IllegalStateException(
+                "admin binding was not persisted: storage did not keep " +
+                    mismatched.joinToString(", ") +
+                    " (endpoint=$endpoint); " +
+                    if (leaked) {
+                        "the stale record could not be cleared either"
+                    } else {
+                        "the half-written record was cleared"
+                    },
+            )
+        }
         return tokens
     }
 
@@ -173,7 +208,51 @@ object AdminTokenStore {
         return if (tokens.endpoint == endpoint) tokens.accessToken else null
     }
 
-    /** 删掉四个键。设备已在 core 侧撤销时也要调它，否则下一次启动会拿旧 token 发 401。 */
+    /**
+     * 回读比对：返回与预期不符的**字段名**（按 [AdminTokens] 的字段叫，异常里能读懂），
+     * 空列表 = 完全一致。
+     *
+     * [persisted] 为 `null` 时 [load] 只告诉我们「整条读不回来」（任一键缺失/空白即 `null`），
+     * 点不出是哪一格 —— 所以逐键只读一遍补上精度。这一步**只读、无副作用**，不参与
+     * 「算不算写成功」的判定；判定仍然是 `load() == null` 这一条（与读取端语义一致）。
+     *
+     * token 的值只在函数内比对，绝不出现在返回的字段名里 —— 异常消息会一路显示到 UI。
+     */
+    private fun mismatchedFields(expected: AdminTokens, persisted: AdminTokens?): List<String> {
+        if (persisted == null) {
+            return expectedValues(expected)
+                .filter { (key, value) -> Preferences.read(key) != value }
+                .map { (key, _) -> fieldName(key) }
+                .ifEmpty { listOf("the record") }
+        }
+        return buildList {
+            if (persisted.endpoint != expected.endpoint) add("endpoint")
+            if (persisted.deviceId != expected.deviceId) add("deviceId")
+            if (persisted.accessToken != expected.accessToken) add("accessToken")
+            if (persisted.refreshToken != expected.refreshToken) add("refreshToken")
+            if (persisted.expiresAtEpochSeconds != expected.expiresAtEpochSeconds) add("expiresAtEpochSeconds")
+        }
+    }
+
+    /** 五个键与「这次写下去的值」的一一对应；只给 [mismatchedFields] 在 `load()` 失守时点名。 */
+    private fun expectedValues(tokens: AdminTokens): List<Pair<String, String>> = listOf(
+        KEY_ENDPOINT to tokens.endpoint,
+        KEY_DEVICE_ID to tokens.deviceId,
+        KEY_ACCESS_TOKEN to tokens.accessToken,
+        KEY_REFRESH_TOKEN to tokens.refreshToken,
+        KEY_EXPIRES_AT to tokens.expiresAtEpochSeconds.toString(),
+    )
+
+    /** 键名 → 字段名。键名是存储契约，字段名是给人看的那一份。 */
+    private fun fieldName(key: String): String = when (key) {
+        KEY_ENDPOINT -> "endpoint"
+        KEY_DEVICE_ID -> "deviceId"
+        KEY_ACCESS_TOKEN -> "accessToken"
+        KEY_REFRESH_TOKEN -> "refreshToken"
+        else -> "expiresAtEpochSeconds"
+    }
+
+    /** 删掉五个键。设备已在 core 侧撤销时也要调它，否则下一次启动会拿旧 token 发 401。 */
     fun clear() {
         Preferences.write(KEY_ENDPOINT, null)
         Preferences.write(KEY_DEVICE_ID, null)

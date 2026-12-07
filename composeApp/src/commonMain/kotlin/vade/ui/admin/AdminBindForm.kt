@@ -356,10 +356,16 @@ fun adminBindExpiryText(expiresIn: Long): String = when {
 /** [persistAdminBinding] 的结局。写盘失败不该掀掉一次**已经成功**的绑定。 */
 sealed interface AdminBindPersist {
 
-    /** 凭据与端点都写下去了；[tokens] 就是实际写入的那一份记录。 */
+    /**
+     * 凭据与端点都写下去了，且 [AdminTokenStore.store] 已**回读确认**过——[tokens] 是能从
+     * 存储里读回来的那一份，不是「写完就假定成功」的返回值。验证失败不会走到这里。
+     */
     data class Saved(val tokens: AdminTokens) : AdminBindPersist
 
-    /** 写盘失败。绑定本身已经成功（core 侧已建记录），只是本机这次启动不记得。 */
+    /**
+     * 写盘失败（含 `store` 回读发现存储丢弃了写入）。绑定本身已经成功（core 侧已建记录），
+     * 但本机**没有留下任何可用凭据**：半写记录已被清空，下次启动要重新绑定。
+     */
     data class NotSaved(val message: String) : AdminBindPersist
 }
 
@@ -368,24 +374,34 @@ sealed interface AdminBindPersist {
  *
  * ## 顺序的理由
  *
- * [AdminTokenStore.store] 自己也是先写 endpoint（它那条注释写得很清楚：endpoint 是「这份
- * token 属于谁」的判断依据）。这里在其前面再加 [AdminEndpointPrefs.storeEndpoint]，是为了让
- * 「有凭据」与「有地址」在任意中断点都保持一致的可解释态：
+ * [AdminTokenStore.store] 自己也是先写 endpoint（endpoint 是「这份 token 属于谁」的判断
+ * 依据）。这里在其前面再加 [AdminEndpointPrefs.storeEndpoint]，让「地址」先于「凭据」可见：
+ * 凭据只认存下来的那个地址，地址绝不从凭据反推。
+ *
+ * ## 中断点的真实状态（别再写成「每一格都是零请求」）
+ *
+ * 只有**首次**绑定才「写失败 = 这次启动不记得」。已有一份 A 的记录、用户换绑 B 时，
+ * `Preferences.write` 会吞掉单格失败：endpoint 写成 B、accessToken 没覆盖，`load()` 就能
+ * 读出「endpoint=B + accessToken=A」，把 A 的 bearer 发给 B。所以 [AdminTokenStore.store]
+ * 会回读比对，不符就 `clear()` 整条凭据再抛：
  *
  * | 中断点 | 结果 |
  * |---|---|
- * | 端点都没写 | 两个偏好都是空的 → 未绑定态（零请求） |
- * | 端点写了、token 写了一半 | [AdminTokenStore.load] 缺键即返回 `null` → 未授权态（零请求） |
- * | 都写了 | `accessTokenFor(endpoint.baseUrl)` 拿到 token |
+ * | `storeEndpoint` 就失败 | 地址偏好保持旧值（或没有）→ 凭据至多是旧的、与旧地址配对 → 零请求 |
+ * | 地址写成新的、`store` 发现半写 | 凭据五个键被 `clear()` → `load()` = `null` → 零请求；本函数返回 [AdminBindPersist.NotSaved] |
+ * | 地址、凭据都写了且回读一致 | `accessTokenFor(endpoint.baseUrl)` 拿到 token |
  *
- * 任何一格都不会出现「拿 A 的 token 发给 B」（[AdminTokens.endpoint] 的 P1-6 契约）。
+ * 第二种是唯一「地址是新的、凭据是空的」的组合：用户看到的是「地址已记下，凭据没存住，
+ * 重新绑定一次」——不是一份旧凭据配新地址。任何一格都不会出现「拿 A 的 token 发给 B」
+ * （[AdminTokens.endpoint] 的 P1-6 契约）。
  *
  * ## 不吞掉失败
  *
- * 写盘失败（[AdminTokenStore.store] 的 `require` / 存储实现抛异常）返回
- * [AdminBindPersist.NotSaved]，UI 显示一句「core 侧已绑定，但本机没能保存凭据」。**不要**把它
- * 变回「绑定失败」：core 那边设备已经建好了，用户需要知道的是「这次启动不记得，重启要重来」，
- * 而不是「再点一次」。
+ * 写盘失败（[AdminTokenStore.store] 的 `require`、三端 `Preferences` 的实现、或 **回读校验**
+ * 抛出的 [IllegalStateException]）统一返回 [AdminBindPersist.NotSaved]，
+ * [AdminBindPersist.NotSaved.message] 带上 `store` 点名的字段。UI 显示「core 侧已绑定，但
+ * 本机没能保存凭据」。**不要**把它变回「绑定失败」：core 那边设备已经建好了，用户需要知道
+ * 的是「这次启动不记得，重启要重来」，而不是「再点一次」。
  */
 fun persistAdminBinding(
     session: BindSession,
@@ -398,7 +414,8 @@ fun persistAdminBinding(
         AdminEndpointPrefs.storeEndpoint(endpoint)
         AdminBindPersist.Saved(AdminTokenStore.store(session, endpoint.baseUrl, nowSeconds))
     } catch (t: Throwable) {
-        // 存储实现（三端 Preferences）可能抛；绑定已经成功，这里只降级成「没保存」。
+        // 存储实现（三端 Preferences）可能抛；`store` 的回读校验也会抛 IllegalStateException。
+        // 两者都只降级成「没保存」，但凭据不会留在存储里（store 已 clear）。
         AdminBindPersist.NotSaved(t.message?.take(200) ?: "本机存储不可用")
     }
 }
