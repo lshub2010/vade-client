@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -30,6 +31,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -372,6 +375,12 @@ internal fun AdminBindPage(
  *
  * `singleLine = true`：密码里不该有换行；否则回车会变成「输入了一个看不见的字符」，绑定
  * 失败又查不出原因。
+ *
+ * `keyboardOptions`：`PasswordVisualTransformation` 只改**显示**，管不到**键盘**。缺了它，
+ * Android 会弹普通文本键盘（联想栏照常猜、输入法照常自动纠正），桌面 / Web 也会按自由文本
+ * 处理 —— 密码被「顺手纠正」一个字符，表现就是 core 说密码不对。所以这里同时钉住输入类型
+ * （[KeyboardType.Password]）、关掉自动纠正（`autoCorrectEnabled = false`）、回车 = 完成
+ * （[ImeAction.Done]）。
  */
 @Composable
 private fun SecretField(
@@ -405,6 +414,23 @@ private fun SecretField(
                 ),
                 cursorBrush = SolidColor(skin.colors.primary),
                 visualTransformation = PasswordVisualTransformation(),
+                // 光有 PasswordVisualTransformation 只管「显示成圆点」，管不住**键盘**：
+                // 不给 keyboardOptions 时弹的是普通文本键盘 —— Android 上不隐藏联想栏、
+                // 输入法会把这一串当普通词记住 / 自动纠正（改掉一个字符 = 绑定失败，还查不出
+                // 原因）。KeyboardType.Password 让系统按密码输入处理（Android 关掉联想与建议，
+                // 桌面 / Web 端也只是输入类型提示）；autoCorrectEnabled = false 把「别动我
+                // 输入的内容」写死，不依赖各端默认值。
+                //
+                // imeAction = Done：单行密码框里回车只有一个合理含义 —— 输完了。default（Next）
+                // 会让焦点跳到下一个控件，而这一页密码框就是最后一个输入框。
+                //
+                // 用 `autoCorrectEnabled`（Compose 1.7+ 的形参；旧的 `autoCorrect` 已废弃）——
+                // 本仓是 Compose Multiplatform 1.12，跟新形参走。
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Password,
+                    autoCorrectEnabled = false,
+                    imeAction = ImeAction.Done,
+                ),
                 modifier = Modifier.fillMaxWidth(),
                 decorationBox = { inner ->
                     if (value.isEmpty()) {
