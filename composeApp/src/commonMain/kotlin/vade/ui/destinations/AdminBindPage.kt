@@ -149,6 +149,9 @@ internal fun AdminBindPage(
                 when (result) {
                     is BindResult.Success -> {
                         boundSession = result.session
+                        // ticket 是一次性的（已被 core 消费），密码也不该继续留在组合内存里：
+                        // 绑定成功之后这两个字段没有任何用途，清掉它们，屏幕上也就不再摆着密码。
+                        form = form.copy(invite = "", password = "")
                         when (val written = persist(result.session, plan as AdminBindPlan.Ready)) {
                             is AdminBindPersist.Saved -> onBound()
                             is AdminBindPersist.NotSaved -> notSaved = written.message
