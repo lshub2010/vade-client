@@ -56,6 +56,7 @@ import vade.ui.admin.adminBindErrorSectionLabel
 import vade.ui.admin.adminBindInterruptDetail
 import vade.ui.admin.adminBindInterruptHeadline
 import vade.ui.admin.adminBindInterruptNextStep
+import vade.ui.admin.adminBindNotSavedText
 import vade.ui.admin.adminBindReadyToSubmit
 import vade.ui.admin.adminBindSuccessDetail
 import vade.ui.admin.adminBindSuccessTitle
@@ -144,7 +145,7 @@ internal fun AdminBindPage(
     var boundSession by remember { mutableStateOf<BindSession?>(null) }
     var failure by remember { mutableStateOf<BindError?>(null) }
     /** 「core 侧已绑定，但本机没保存」。与 [failure] 互斥：这不是一次绑定失败。 */
-    var notSaved by remember { mutableStateOf<String?>(null) }
+    var notSaved by remember { mutableStateOf<AdminBindPersist.NotSaved?>(null) }
     /**
      * 「上一次尝试没拿到结局，结果未知」——**哪一种**未知（取消 / 第二跳丢了回复 / 2xx 但读不懂
      * 回复）。
@@ -211,7 +212,7 @@ internal fun AdminBindPage(
                         form = form.copy(invite = "", password = "")
                         when (val written = persist(result.session, plan as AdminBindPlan.Ready)) {
                             is AdminBindPersist.Saved -> onBound()
-                            is AdminBindPersist.NotSaved -> notSaved = written.message
+                            is AdminBindPersist.NotSaved -> notSaved = written
                         }
                     }
                     is BindResult.Failure -> {
@@ -393,17 +394,28 @@ internal fun AdminBindPage(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     UiText(adminBindSuccessDetail(session), size = 12, weight = FontWeight.Medium)
-                    notSaved?.let { message ->
+                    notSaved?.let { outcome ->
+                        // 正文只有中文一句话（`adminBindNotSavedText` 按原因选）。存储的英文原话
+                        // （字段名、endpoint）留在 `outcome.detail` 里，折叠在「详情」下面 ——
+                        // 那是排障信息，拼进正文就成了一条中英混杂、看不出下一步的长句。
                         UiText(
-                            text = "core 侧已绑定，但本机没能保存凭据：$message",
+                            text = adminBindNotSavedText(outcome.reason),
                             size = 11,
                             color = skin.colors.error,
                         )
-                        UiText(
-                            text = "重启后需要重新绑定。现在可以先在「技能」「记忆」里试一下，关掉应用就要重来。",
-                            size = 11,
-                            color = skin.colors.onSurfaceVariant,
-                        )
+                        if (outcome.detail.isNotBlank()) {
+                            var showDetail by remember(outcome) { mutableStateOf(false) }
+                            UiText(
+                                text = if (showDetail) {
+                                    "详情（排障用）：${outcome.detail}"
+                                } else {
+                                    "查看详情"
+                                },
+                                modifier = Modifier.clickable { showDetail = !showDetail },
+                                size = 10,
+                                color = skin.colors.onSurfaceVariant,
+                            )
+                        }
                     }
                     if (notSaved == null) {
                         UiText(

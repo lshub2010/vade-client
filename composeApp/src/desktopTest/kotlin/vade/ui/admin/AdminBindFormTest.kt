@@ -561,6 +561,35 @@ class AdminBindFormTest : IsolatedPreferencesTest() {
         assertFalse(detail.contains("csrf_live_secret"), detail)
     }
 
+    /**
+     * P2-6 · 「core 绑上了、本机没存住」的正文只能是中文一句话。
+     *
+     * 以前它把 `store` 的英文异常原话拼在后面（`storage did not keep accessToken …`），用户在
+     * 中文页面里看到的是一条中英混杂、还带着内部字段名的长句。现在英文原话只走
+     * `detail`（日志/「详情」），正文按 [NotSavedReason] 选一句中文。
+     */
+    @Test
+    fun notSavedCopyIsChineseOnlyAndKeepsTheStoresEnglishOutOfTheBody() {
+        for (reason in NotSavedReason.entries) {
+            val text = adminBindNotSavedText(reason)
+            assertTrue(text.isNotBlank(), "$reason 的正文不能是空串")
+            for (leak in listOf("accessToken", "refreshToken", "deviceId", "endpoint", "storage", "cleared")) {
+                assertFalse(
+                    text.contains(leak, ignoreCase = true),
+                    "$reason 的正文混进了内部词汇「$leak」：$text",
+                )
+            }
+            // 用户要做的两个决定：重启要重绑、重试要新码（旧码已被 core 消费）。
+            assertTrue(text.contains("重启后需要重新绑定"), "$reason：$text")
+            assertTrue(text.contains("新邀请码"), "$reason：$text")
+        }
+        // AddressInvalid 连「写」都没发生，不能和「存储写不进去」共用一句假话。
+        assertNotEquals(
+            adminBindNotSavedText(NotSavedReason.AddressInvalid),
+            adminBindNotSavedText(NotSavedReason.StorageRejected),
+        )
+    }
+
     // ============================================================ ④ 落盘 + 接线
 
     private fun session(
@@ -616,7 +645,16 @@ class AdminBindFormTest : IsolatedPreferencesTest() {
         // 只能降级成「本机没保存」—— 而且落盘表里那一格必须真的是「拿到 null」。
         val outcome = persistAdminBinding(session(expiresIn = 0), httpsPlan())
         val notSaved = assertIs<AdminBindPersist.NotSaved>(outcome)
-        assertTrue(notSaved.message.isNotBlank())
+        // `require(expiresIn > 0)` 抛 IllegalArgumentException —— 契约没守住，算「写不进去」。
+        assertEquals(NotSavedReason.StorageRejected, notSaved.reason)
+        assertTrue(
+            notSaved.detail.contains("expiresIn"),
+            "detail 要点名被 require 拒掉的字段：${notSaved.detail}",
+        )
+        // 正文只画中文那一句：内部字段名只在 detail 里，不上屏（P2-6）。
+        val userText = adminBindNotSavedText(notSaved.reason)
+        assertTrue(userText.isNotBlank())
+        assertFalse(userText.contains("expiresIn"), "正文混进了内部字段名：$userText")
 
         // 中途态：端点写下去了，token 没写 → load() 返回 null（不是半份可用凭据）。
         assertEquals("https://$uriHost", AdminEndpointPrefs.endpoint()?.baseUrl)
