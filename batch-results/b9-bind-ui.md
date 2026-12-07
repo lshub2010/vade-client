@@ -251,3 +251,91 @@ OK (22 tests)
 2. `BasicTextField` 加了 `keyboardOptions` 之后的重载选择与形参顺序；
 3. 真机行为：Android 上弹密码键盘 / 联想栏不再出现 / 自动纠正关闭；`ImeAction.Done` 时回车收起
    键盘；以及「中断回执」卡片（`SectionLabel` + `GroupCard` + `skin.colors.warning`）的实际观感。
+
+## P2 修订
+
+依据：第二轮审查（P0 无，两处 P1 已确认关闭，其余 P2）。这一节只修其中**用户可见**的那一条，
+外加它带出的一处文案 / 注释不准确。
+
+### P2-1 · 中断回执没有关闭方式（提交按钮置灰时用户清不掉）
+
+**缺陷。** 上一轮（P1-1）给「绑定被中断，结果未知」加了进程级回执
+`AdminBindInterruptReceipt`，但清除点只有两个：`AdminBindPage.kt` 里**重新提交**时 `clear()`，
+以及（隐式）任意一次绑定成功。而回执存在的场景恰恰是「页面被重新打开」：这时是一个新组合，
+表单是空的（`AdminBindForm(host = initialHost)`，invite / password 均为空）→
+`adminBindReadyToSubmit` 为 false → 「开始绑定」**置灰**。于是用户：
+
+- 点不了重新提交 → 那条 `clear()` 走不到；
+- 而回执卡上的文案还写着「这条提示会在下次点『开始绑定』…消失」—— 一句做不到的承诺；
+- 结果：卡片一直挂在页面上，直到进程重启。
+
+**修法。** 回执卡里加一个轻量动作「我已确认，清除这条提示」（`skin.Button` +
+`BtnStyle.Text`，与 `MemoryScreen` / `SkillsScreen` 的「返回」同一个文字按钮形态；Touch target
+仍由 skin 保证 44dp）。点击做两件事，缺一不可：
+
+| 动作 | 为什么 |
+|---|---|
+| `AdminBindInterruptReceipt.clear()` | 下一次进组合的初值（`remember { mutableStateOf(isPending()) }`）读的就是它 |
+| `interrupted = false` | 这一次组合的显示条件（`if (interrupted)`），不置 false 卡片不会立刻消失 |
+
+**为什么没有新加 `dismiss()`。** 建议里提到可以加 `AdminBindInterruptReceipt.dismiss()`。没加：
+状态只有一位布尔值，`dismiss()` 的体会与 `clear()` 逐字相同，两个名字会各自漂移出一套语义。
+所以三处（我已确认 / 重新提交 / 成功后不再 mark）共用 `clear()`，KDoc 列清三个调用点与理由。
+`clear()` 幂等，按钮连点、与重新提交撞在一起都不会出错。
+
+**为什么不改成「回执自动过期」。** 过期时间是在猜用户什么时候看完管理面；而这条回执的正确
+归宿是用户**处理完**（确认过设备列表），不是「过一会儿」。显式出口才是诚实的。
+
+### P2-2 · 「下次点开始绑定会消失」是不完整的说法（文案与注释）
+
+清除点其实是三个，原文只写了一个，且在被置灰按钮的场景下还写错了。改为：
+
+- `adminBindInterruptNextStep()` 结尾：「这条提示在三种时机消失：点下面的『我已确认』、重新点
+  『开始绑定』、或任意一次绑定成功。」
+- `AdminBindInterruptReceipt` 的 KDoc 新增「三个清除点（缺一个就清不掉）」一节，写明第 1 条
+  （我已确认）是**唯一不依赖重新提交**的出口，并说明「成功」不需要额外再 `clear()`（提交那一刻
+  已清，成功路径不会再 `mark()`）—— 不改这句的话，注释会声称一处不存在的调用。
+- `AdminBindPage` 类 KDoc 的「中途离开 ≠ 什么都没发生」补上这个出口及其必要性。
+
+### 真跑测试（原文）
+
+纯逻辑侧动了 `AdminBindForm.kt`（文案 + 注释），新增一条测试钉「不重新提交也能清掉」以及
+「文案真的点名了这个出口」。
+
+```
+$ java -cp "/tmp/v:/tmp/t:$CP:junit:hamcrest:kotlin-test:kotlin-test-junit" \
+    org.junit.runner.JUnitCore vade.ui.admin.AdminBindFormTest
+JUnit version 4.13.2
+.......................
+Time: 2.735
+
+OK (23 tests)
+```
+
+22 → 23 条，新增一条：
+
+| # | 测试 | 钉的是什么 |
+|---|---|---|
+| 23 | `theReceiptCanBeClearedWithoutResubmitting` | `mark` → `clear`（= 按「我已确认」，全程无表单输入、无 `submit()`）→ `isPending()` 为 false；重复 `clear` 无副作用；再 `mark` 仍能记（不是一次性锁）；`adminBindInterruptNextStep()` 含「我已确认」；空表单 `adminBindReadyToSubmit` 仍为 false（回执没有顺手改动可提交性） |
+
+### 只能靠 CI 验的
+
+`AdminBindPage.kt` 的 Compose 部分本机仍编不了（classpath 里没有 Compose 构件）。沿用上一轮的
+**错误分量化对比**，确认这次改动只多了「本来就有的那类错误」：
+
+| | 错误条数 | 错误类别 |
+|---|---|---|
+| 改前 `fbe7537` | 222 | 7 类（unresolved / cannot infer(type) / cannot infer(value) / opt-in / no parameter with name / receiver mismatch / …） |
+| 改后（工作区） | 225 | **同样 7 类，无新增类别** |
+
+新增的 3 条全在新增的那段代码行上，且都是 `Box` / `Modifier` / `BtnStyle` 的 `unresolved
+reference` —— 这三个符号在本文件里本来就已经 unresolved（`Modifier` 21 处、`Box` 5 处、第 368
+行的 `vade.ui.skin.BtnStyle.Secondary` 同款）。`vade.ui.admin.*`（含 `AdminBindInterruptReceipt`）
+一条新增错误都没有。
+
+仍然**没有验证**、交给 CI 与真机：
+
+1. `skin.Button(style = BtnStyle.Text)` 在三端编译通过、并按文字按钮（透明底 + accent 文字）
+   渲染；
+2. `Box(Modifier.testTag(...))` 包住按钮后，`ADMIN_BIND_INTERRUPT_DISMISS_TAG` 在 UI 测试里可定位；
+3. 真机观感：回执卡里多出一个 44dp 高的文字按钮，与 `GroupCard` 内的三段话间距是否仍然协调。
