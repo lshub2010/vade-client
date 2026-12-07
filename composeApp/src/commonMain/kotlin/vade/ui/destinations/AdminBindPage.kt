@@ -45,18 +45,24 @@ import vade.ui.admin.AdminBindForm
 import vade.ui.admin.AdminBindInterruptReceipt
 import vade.ui.admin.AdminBindPersist
 import vade.ui.admin.AdminBindPlan
+import vade.ui.admin.AdminBindUnknownReason
 import vade.ui.admin.BindError
 import vade.ui.admin.BindResult
 import vade.ui.admin.BindSession
 import vade.ui.admin.adminBindErrorDetail
 import vade.ui.admin.adminBindErrorHeadline
 import vade.ui.admin.adminBindErrorNextStep
+import vade.ui.admin.adminBindErrorSectionLabel
 import vade.ui.admin.adminBindInterruptDetail
 import vade.ui.admin.adminBindInterruptHeadline
 import vade.ui.admin.adminBindInterruptNextStep
 import vade.ui.admin.adminBindReadyToSubmit
 import vade.ui.admin.adminBindSuccessDetail
 import vade.ui.admin.adminBindSuccessTitle
+import vade.ui.admin.adminBindUnknownDetail
+import vade.ui.admin.adminBindUnknownDismissNote
+import vade.ui.admin.adminBindUnknownHeadline
+import vade.ui.admin.adminBindUnknownNextStep
 import vade.ui.admin.persistAdminBinding
 import vade.ui.admin.planAdminBind
 import vade.ui.icon.VadeIcon
@@ -140,13 +146,14 @@ internal fun AdminBindPage(
     /** 「core 侧已绑定，但本机没保存」。与 [failure] 互斥：这不是一次绑定失败。 */
     var notSaved by remember { mutableStateOf<String?>(null) }
     /**
-     * 「上一次尝试被中断，结果未知」。
+     * 「上一次尝试没拿到结局，结果未知」——**哪一种**未知（取消 / 第二跳丢了回复）。
      *
-     * 初值从进程级回执读，而不是 `false`：中断通常**发生在页面离开组合的那一刻**，写在本页
+     * 初值从进程级回执读，而不是 `null`：中断通常**发生在页面离开组合的那一刻**，写在本页
      * `remember` 里的东西跟着组合一起消失，用户回来看到的会是「什么都没发生」（就是审查报的
-     * 那个空洞）。[AdminBindInterruptReceipt] 活在页面之外，所以重新进组合时能把这条回执接上。
+     * 那个空洞）。[AdminBindInterruptReceipt] 活在页面之外，所以重新进组合时能把这条回执接上，
+     * 并且用 `pendingReason()` 选对标题（取消说「被中断」，第二跳丢响应说「没收到回复」）。
      */
-    var interrupted by remember { mutableStateOf(AdminBindInterruptReceipt.isPending()) }
+    var unknown by remember { mutableStateOf(AdminBindInterruptReceipt.pendingReason()) }
 
     fun submit() {
         if (submitting) return
@@ -165,10 +172,10 @@ internal fun AdminBindPage(
         // 重新提交 = 用户已经处理过上一次中断（去过管理面、换了新码）。清掉那条回执：这次
         // 无论成败都会给出新的回执，旧的那条留着只会误导。
         AdminBindInterruptReceipt.clear()
-        interrupted = false
+        unknown = null
         submitting = true
         scope.launch {
-            // 「这次尝试有没有拿到结局」。拿不到就只有一种可能：协程被取消（作用域随组合一起
+            // 「这次尝试有没有拿到结局」。拿不到只有一种可能：协程被取消（作用域随组合一起
             // 没了），此时 core 那边可能已经登记了设备，而本机什么都没有 —— 见 finally。
             var settled = false
             try {
@@ -178,7 +185,19 @@ internal fun AdminBindPage(
                     throw cancelled
                 } catch (t: Throwable) {
                     // 注入缝 / 客户端构造失败也不该把页面掀掉：当成传输层失败报出去。
-                    BindResult.Failure(BindError.Network(t.message ?: "绑定过程中出现异常"))
+                    //
+                    // 这个 catch 只知道「抛了一个异常」，**不知道**它抛在两跳的哪一步（可能是
+                    // 发请求之前，也可能是解析 `POST /admin/bind` 的 200 响应时）。知道得少就
+                    // 不能往「重试安全」那边猜 —— 猜错的代价是让用户拿一个可能已被 core 消费
+                    // 的码去撞「码已用过」。所以按 `AfterBindSent`（结果未知）处理。能确定在
+                    // 发请求之前就失败的（例如 HTTP 客户端建不起来）由 `bindWithFreshFlow`
+                    // 自己标 `BeforeBind`，不走这里。
+                    BindResult.Failure(
+                        BindError.Network(
+                            t.message ?: "绑定过程中出现异常",
+                            BindError.Network.Stage.AfterBindSent,
+                        ),
+                    )
                 }
                 // 到这里为止结果都是已知的（成功 or 一次真失败）：没有歧义，也就没有中断回执。
                 settled = true
@@ -193,7 +212,23 @@ internal fun AdminBindPage(
                             is AdminBindPersist.NotSaved -> notSaved = written.message
                         }
                     }
-                    is BindResult.Failure -> failure = result.error
+                    is BindResult.Failure -> {
+                        failure = result.error
+                        // 第二跳的传输失败 = **结果未知**：请求已经发出去了，core 可能已经建了
+                        // 设备、占掉了 5 台上限之一，只是回复在回程丢了。这一条必须留进程级回执
+                        // —— 当次组合里的 `failure` 会随页面一起消失，用户关页再回来就只看到
+                        // 「什么都没发生」，然后用一个可能已用掉的码重试，得到「码已用过」这种
+                        // 误导报错（B9 P1-1 要消灭的正是它）。
+                        //
+                        // 当次**不**再画一张「结果未知」卡：下面那张失败卡已经用 stage 选对了小
+                        // 标题（「结果未知」）、标题与下一步（adminBindError*），同一屏摆两遍只会
+                        // 让人以为出了两次事。回执在下次进组合时自己冒出来（带「我已确认」出口）。
+                        if (result.error is BindError.Network &&
+                            result.error.stage == BindError.Network.Stage.AfterBindSent
+                        ) {
+                            AdminBindInterruptReceipt.markAfterSendLost()
+                        }
+                    }
                 }
             } finally {
                 submitting = false
@@ -204,11 +239,11 @@ internal fun AdminBindPage(
                     // 已用掉的码重试，得到「密码不对 / 码已用过」的误导报错。
                     //
                     // 所以两条路都要留回执：
-                    //  · 页面还在组合里 → interrupted 立刻把三段话画出来；
+                    //  · 页面还在组合里 → unknown 立刻把三段话画出来；
                     //  · 页面已经随取消一起没了（中断的常态）→ 写进程级回执，下次进来读到。
                     // 取消本身仍然照结构化并发重抛（上面 `throw cancelled`），不吞掉。
                     AdminBindInterruptReceipt.mark()
-                    interrupted = true
+                    unknown = AdminBindUnknownReason.Interrupted
                 }
             }
         }
@@ -378,7 +413,14 @@ internal fun AdminBindPage(
 
         failure?.let { error ->
             // 一条 BindError 一句人话 + 一步可执行动作；三种「看起来都像失败」的错误分开。
-            SectionLabel("绑定没有成功")
+            //
+            // 小标题也要分：`AfterBindSent` 的传输失败不是「没有成功」，而是「结果未知」（core
+            // 可能已经绑上了，只是没回话）。把它摆到「绑定没有成功」底下就是同一句误导换位置重犯，
+            // 所以 `adminBindErrorSectionLabel` 单独给这一种「结果未知」，颜色也从 error 换成
+            // warning（它不是一个已确定的坏结局）。
+            val unknownAfterSend = error is BindError.Network &&
+                error.stage == BindError.Network.Stage.AfterBindSent
+            SectionLabel(adminBindErrorSectionLabel(error))
             GroupCard {
                 Column(
                     Modifier.padding(14.dp).testTag(ADMIN_BIND_RESULT_TAG),
@@ -388,7 +430,7 @@ internal fun AdminBindPage(
                         text = adminBindErrorHeadline(error),
                         size = 12,
                         weight = FontWeight.SemiBold,
-                        color = skin.colors.error,
+                        color = if (unknownAfterSend) skin.colors.warning else skin.colors.error,
                     )
                     adminBindErrorDetail(error)?.let { detail ->
                         UiText(detail, size = 10, color = skin.colors.onSurfaceVariant)
@@ -402,31 +444,37 @@ internal fun AdminBindPage(
             }
         }
 
-        // 中断回执：不是失败、也不是成功 —— 「结果未知」。刻意不接进 BindError：它不是 core
-        // 给的错误码，而是我们自己把请求掐断了；套进 adminBindError* 的文案表只会把它说成一次
-        // 普通失败，反而诱导用户直接重试。
-        if (interrupted) {
-            SectionLabel(adminBindInterruptHeadline())
+        // 结果未知回执：不是失败、也不是成功。刻意不接进 BindError 的文案表 —— 取消不是 core
+        // 给的错误码，而是我们自己把请求掐断了；套进去只会把它说成一次普通失败。（第二跳丢响应
+        // 那种虽然有 BindError，但当次已经由上面那张卡说清；这里负责**跨组合**的那一份，也就是
+        // 用户关页再回来时看到的。）
+        unknown?.let { reason ->
+            SectionLabel(adminBindUnknownHeadline(reason))
             GroupCard {
                 Column(
                     Modifier.padding(14.dp).testTag(ADMIN_BIND_RESULT_TAG),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     UiText(
-                        text = adminBindInterruptDetail(),
+                        text = adminBindUnknownDetail(reason),
                         size = 12,
                         weight = FontWeight.SemiBold,
                         color = skin.colors.warning,
                     )
                     UiText(
-                        text = adminBindInterruptNextStep(),
+                        text = adminBindUnknownNextStep(),
                         size = 11,
                         color = skin.colors.onSurfaceVariant,
                     )
-                    // 出口。回执是进程级布尔值、不会自己过期，而重新进页面时表单是空的、
+                    UiText(
+                        text = adminBindUnknownDismissNote(),
+                        size = 11,
+                        color = skin.colors.onSurfaceVariant,
+                    )
+                    // 出口。回执是进程级的、不会自己过期，而重新进页面时表单是空的、
                     // `adminBindReadyToSubmit` 为 false → 「开始绑定」是灰的。没有这个按钮，用户
                     // 既清不掉回执、也点不了重新提交，卡片就只能挂到进程重启（用户可见的真实缺陷）。
-                    // 动作 = 回执 clear + 本地 interrupted 置 false（两处必须一起动：一个是下一
+                    // 动作 = 回执 clear + 本地 unknown 置 null（两处必须一起动：一个是下一
                     // 次进组合的初值，一个是这一次组合的显示条件）。
                     // Text 样式：这不是一次行动（不绑定、不请求），只是「我看过了」的确认，不该
                     // 拿到与「开始绑定」同等的主按钮分量；Touch target 仍由 skin 保证 44dp。
@@ -435,7 +483,7 @@ internal fun AdminBindPage(
                             text = ADMIN_BIND_INTERRUPT_DISMISS,
                             onClick = {
                                 AdminBindInterruptReceipt.clear()
-                                interrupted = false
+                                unknown = null
                             },
                             style = vade.ui.skin.BtnStyle.Text,
                         )
@@ -537,9 +585,24 @@ private fun SecretField(
  * 不在组合里 `remember` 一个长生命周期的 flow：那会顺手 remember 一个 HTTP client，页面离开
  * 组合时如果还在请求中，`close()` 与在途连接的先后顺序就取决于协程调度 —— 绑定是低频动作，
  * 一次尝试一个 client 更省心（[AdminBindFlow.close] 会把底层 client 关掉）。
+ *
+ * 客户端建不起来时**自己**标 `BeforeBind`：那一刻一个请求都没发出去，重试是安全的；把这种
+ * 「确定没发」的失败留给页面那个泛用的 `catch (Throwable)`，它会按「结果未知」报 —— 对一个
+ * 根本没联网的失败说「别重试、先去管理面确认」，同样是不诚实的。
  */
 private suspend fun bindWithFreshFlow(plan: AdminBindPlan.Ready): BindResult {
-    val flow = AdminBindFlow()
+    val flow = try {
+        AdminBindFlow()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (t: Throwable) {
+        return BindResult.Failure(
+            BindError.Network(
+                t.message ?: "无法创建 HTTP 客户端",
+                BindError.Network.Stage.BeforeBind,
+            ),
+        )
+    }
     return try {
         flow.bind(
             host = plan.host,

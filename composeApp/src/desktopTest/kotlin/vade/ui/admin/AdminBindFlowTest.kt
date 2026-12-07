@@ -20,9 +20,11 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import java.io.IOException
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.boolean
@@ -50,8 +52,9 @@ import vade.ui.testutil.IsolatedPreferencesTest
  *
  * ## 不启动 socket
  *
- * 全部用 `MockEngine`。`BindError.Network` 那条用一个直接抛异常的 engine 产生 —— 那正是
- * “传输层失败”在客户端的真实形态。
+ * 全部用 `MockEngine`。`BindError.Network` 用一个直接抛异常的 engine 产生 —— 那正是
+ * “传输层失败”在客户端的真实形态；两跳各有一条（第一跳 `<info>` 抛 → `BeforeBind`，第二跳
+ * `<bind>` 抛 → `AfterBindSent`），见 §⑦。
  */
 class AdminBindFlowTest : IsolatedPreferencesTest() {
 
@@ -1032,6 +1035,131 @@ class AdminBindFlowTest : IsolatedPreferencesTest() {
         val failure = assertIs<BindResult.Failure>(result)
         val network = assertIs<BindError.Network>(failure.error, "传输失败不是协议不符")
         assertTrue(network.message.contains("connection reset"), "保留底层原因，便于排障")
+        // 这个 engine 对**每一个**请求都抛，所以失败的是第一跳 —— 必须标 BeforeBind，
+        // 否则用户会被那句「别重试」劝退，而实际上 core 连 ticket 都没看见。
+        assertEquals(
+            BindError.Network.Stage.BeforeBind,
+            network.stage,
+            "第一跳失败 = core 没看到 ticket，重试安全",
+        )
+        Unit
+    }
+
+    // ============================================== ⑦ 两跳的传输失败不是一回事
+
+    /**
+     * 第一跳：`/admin/bind/info` 就失败了。
+     *
+     * core **没看到这次绑定的 ticket**（那一跳不消费 ticket），所以什么都没发生，重试是安全的。
+     * 文案必须真的说「重试」，并且小标题仍是「绑定没有成功」—— 这是一个已确定的结局。
+     */
+    @Test
+    fun aTransportFailureBeforeBindIsSafelyRetryable() = runBlocking {
+        val engine = MockEngine { request ->
+            when (request.url.encodedPath) {
+                "/admin/bind/info" ->
+                    throw IOException("Connection refused: 192.168.1.10:8444")
+                "/admin/bind" -> throw AssertionError("第一跳失败就不该发第二跳")
+                else -> throw AssertionError("unexpected path: ${request.url.encodedPath}")
+            }
+        }
+        val flow = AdminBindFlow(http = HttpClient(engine), nowSeconds = { fixedNow })
+
+        val result = flow.bind(
+            host = host,
+            ticket = ticket,
+            password = password,
+            deviceKeyPair = AdminBindCrypto.generateDeviceKeyPair(),
+            expectedFp8 = fp8,
+        )
+
+        val failure = assertIs<BindResult.Failure>(result)
+        val network = assertIs<BindError.Network>(failure.error)
+        assertEquals(
+            BindError.Network.Stage.BeforeBind,
+            network.stage,
+            "第一跳失败：core 什么都没看到，重试安全",
+        )
+        assertTrue(network.message.contains("Connection refused"), "保留传输层原话：${network.message}")
+
+        // 文案：这里**可以**直接让用户重试，因为那句话是真的。
+        val nextStep = adminBindErrorNextStep(network)
+        assertTrue(nextStep.contains("重试"), "第一跳失败要直接说可以重试：$nextStep")
+        assertTrue(nextStep.contains("地址"), "先查地址 / 端口：$nextStep")
+        assertEquals("绑定没有成功", adminBindErrorSectionLabel(network), "这一跳是确定的失败")
+        Unit
+    }
+
+    /**
+     * 第二跳：`/admin/bind` **已经发出**，响应在回程丢了。
+     *
+     * 这是本棒要修的那个缺陷：core 可能已经消费掉 ticket、把这台设备登记进 5 台上限里，只是回复
+     * 丢了。所以它**不是**「失败」，而是「结果未知」—— 文案不能说「重试」，否则用户会拿一个可能
+     * 已用掉的码去撞 `BIND_UNAUTHORIZED`，页面再说「密码不对 / 码已用过」，而两者其实都是对的。
+     */
+    @Test
+    fun aTransportFailureAfterBindWasSentIsUnknownNotFailed() = runBlocking {
+        val paths = mutableListOf<String>()
+        val engine = MockEngine { request ->
+            val path = request.url.encodedPath
+            paths += path
+            when (path) {
+                "/admin/bind/info" -> respond(
+                    content = infoJson(),
+                    status = HttpStatusCode.OK,
+                    headers = Headers.build { append(HttpHeaders.ContentType, "application/json") },
+                )
+                // 请求已经到 engine 了（core 会收到它），但回程断了。
+                "/admin/bind" -> throw IOException("Connection reset by peer")
+                else -> throw AssertionError("unexpected path: $path")
+            }
+        }
+        val flow = AdminBindFlow(http = HttpClient(engine), nowSeconds = { fixedNow })
+
+        val result = flow.bind(
+            host = host,
+            ticket = ticket,
+            password = password,
+            deviceKeyPair = AdminBindCrypto.generateDeviceKeyPair(),
+            expectedFp8 = fp8,
+        )
+
+        val failure = assertIs<BindResult.Failure>(result)
+        val network = assertIs<BindError.Network>(failure.error)
+        assertEquals(
+            BindError.Network.Stage.AfterBindSent,
+            network.stage,
+            "第二跳失败：ticket 可能已被 core 消费，结果未知",
+        )
+        assertEquals(
+            listOf("/admin/bind/info", "/admin/bind"),
+            paths,
+            "前提：第二跳真的发出去了（否则这条测的不是 AfterBindSent）",
+        )
+
+        // 小标题与标题都不能说「失败 / 没有成功」。
+        assertEquals("结果未知", adminBindErrorSectionLabel(network))
+        val headline = adminBindErrorHeadline(network)
+        assertTrue(headline.contains("没收到回复"), "只能说没收到回复：$headline")
+        assertFalse(headline.contains("绑定失败"), "结果未知不能说成绑定失败：$headline")
+        assertFalse(headline.contains("网络不通"), "这一跳网络是通的（请求发出去了）：$headline")
+
+        // 下一步：必须点名「不要直接重试」，并且除了那句否定之外**没有**任何「重试」字样 ——
+        // 「才可以用同一个码重试」这种条件句会被读成许可，所以文案里改成了「再试一次」。
+        val nextStep = adminBindErrorNextStep(network)
+        assertTrue(nextStep.contains("不要直接重试"), nextStep)
+        assertTrue(nextStep.contains("管理面"), "先把用户送去管理面确认设备列表：$nextStep")
+        assertFalse(
+            nextStep.replace("不要直接重试", "").contains("重试"),
+            "「重试」只允许出现在否定句里：$nextStep",
+        )
+        // 与第一跳的下一步必须不同：同一句话在两跳里说，等于把区别抹平。
+        assertNotEquals(
+            adminBindErrorNextStep(
+                BindError.Network("x", BindError.Network.Stage.BeforeBind),
+            ),
+            nextStep,
+        )
         Unit
     }
 
