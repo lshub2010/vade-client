@@ -139,3 +139,115 @@ OK (19 tests)
 - **`AdminTokenStore.clear()` 没有 UI 入口**（解除绑定）。PROFILE 页只有「重新绑定」，绑定成功会覆盖旧记录；如果想「彻底断开管理面」，目前只能清偏好文件。下一棒可以给「绑定管理面」那一行加一个两步确认的「解除绑定」。
 - **技能 / 记忆页内**没有 `去绑定` 按钮（见 T3 边界）。
 - **Scheme 不能从 URI 里选**：邀请链接固定 https。自签证书的 loopback core（`https://127.0.0.1:8444`）在客户端没有 trust-all 通道（B8 也没做），会以 `Network` 失败并给出「检查地址 / 端口」的提示 —— 提示里没有专门点名「自签证书」，这是本棒与 B8 共同的一个文案盲点。
+
+
+## 审查修订（两处 P1）
+
+依据：上一轮独立审查对 PR #18 的结论（P0 无、两处 P1）。这一节只记这两处怎么修的、为什么这么修、
+以及哪一半没有验证。
+
+### P1-1 · 提交中断的回执空洞 → 选 B（保留取消 + 明确回执），并补一条进程级回执
+
+**为什么不是 A（把请求挂到不随组合取消的作用域）。** 这条路上有两处说不通：
+
+1. 它和本文件既有的「一次尝试一个新 flow」相冲。`bindWithFreshFlow` 每次新建 `AdminBindFlow`、在
+   `finally` 里 `close()`；把作用域拉长到跨组合，要么让 client 活得比页面长（那是另一个生命周期
+   问题），要么取消照旧发生 —— 后者等于 A 的实现里必然又要有 B 的「组合之外存结果」那一半。
+2. 更根本的是**它要说一句不真的话**。搭一个页面级 scope 并不会让取消不发生：composable 被回收时
+   `DisposableEffect` 里还是要 `cancel()`，`flow.close()` 一样会掐断在途连接。此时客户端对 core
+   收没收到一无所知 —— 把这种状态呈现成「还在跑、可能会成功」是假装掌握了自己并不掌握的信息。
+
+所以选 B：取消照旧（结构化并发），缺的那一半（回执）补上。但审查原话的「写进 `notSaved` 类状态」
+如果只落在 `remember` 里，**缺陷会原样复现** —— 中断恰恰发生在页面离开组合的那一刻，组合状态跟着
+一起被回收。于是实现分两层：
+
+- **纯逻辑（`admin/AdminBindForm.kt`，本机真跑测试）**
+  - `adminBindInterruptHeadline()` = 「绑定被中断，结果未知」
+  - `adminBindInterruptDetail()` —— 说清「core 可能已经用掉邀请码、登记了设备，而本机没有 token」；
+  - `adminBindInterruptNextStep()` —— 「不要直接重试（码可能已用掉，再点只会得到『码已用过』这种
+    误导人的报错）。先到 core 管理面确认设备列表：已登记就删掉那台设备、回 core 取新链接；确认
+    没登记才可以用同一个码重试」；并说明这条提示何时消失；
+  - `AdminBindInterruptReceipt`（`mark` / `isPending` / `clear`）—— **进程级**标记，与页面同进程，
+    页面重新进组合时读它当 `interrupted` 的初值。用 `object` 的形式与仓内 `ThemeController` /
+    `AdminTokenStore` 一致，KDoc 写明只主线程读写、不落盘。
+- **薄壳（`destinations/AdminBindPage.kt`）**
+  - `scope.launch` 里一个 `settled` 标志：拿到 `BindResult`（成功或一次真失败）才置 true；
+  - `finally` 不再只把 `submitting = false`：`if (!settled)` → `AdminBindInterruptReceipt.mark()` +
+    `interrupted = true`。页面还在组合里就立刻画出三段话；页面已经随取消没了（中断的常态）就靠
+    进程级回执在下次进页时读回；
+  - `CancellationException` 仍然 `throw` 重抛，不吞掉；
+  - 重新提交 / 绑定成功时 `clear()`（文案里对用户明说了这一点）。
+
+**诚实边界（也写进 KDoc）**：回执**不落盘**，进程被杀 / app 重启后丢失。要跨重启记得，得在偏好里
+记一条「上次绑定中断」并在启动时回收 —— 独立的一件事，本棒没做，报告不替它圆场。
+
+### P1-2 · 密码框 IME 类型 → 已补 `keyboardOptions`
+
+- 先按任务书查仓内既有写法：`grep -rn "KeyboardOptions(" composeApp/src/commonMain` **零命中**
+  （全仓 `.kt` 也没有），没有可跟的本地约定；于是按版本选形参 —— `build.gradle.kts` 钉
+  `org.jetbrains.compose` **1.12.0**（Jetpack Compose 1.9 系），`autoCorrectEnabled` 是 1.7+ 的
+  形参、旧的 `autoCorrect` 已废弃，所以用新名。包路径与形参名已对官方 API 参考
+  （`androidx.compose.foundation.text.KeyboardOptions`、`ui.text.input.KeyboardType/ImeAction`）核对。
+- 取值：`KeyboardType.Password` + `autoCorrectEnabled = false` + `ImeAction.Done`。`Done` 的理由：
+  密码框是本页最后一个输入框，单行框里回车只该意味着「输完了」，默认的 `Next` 会把焦点丢到无处。
+- `SecretField` 的 KDoc 补了一段：`PasswordVisualTransformation` 只改**显示**、管不到**键盘**，
+  所以必须单独钉输入类型，否则 Android 弹普通文本键盘（联想栏照猜、输入法照改）。
+
+提交：
+- `3f10920 fix: 密码框补 keyboardOptions（Password 键盘 + 关自动纠正 + Done），不再只靠圆点遮挡`
+- `b96a153 fix: 绑定被中断时留下「结果未知」回执，不再只把提交态改回可点`（含 3 条新测试）
+
+### 真跑测试（原文）
+
+纯逻辑线（`admin/AdminBindForm.kt` + 既有 B8 四文件 + 三个 stub）：
+
+```
+$ java -cp ...K2JVMCompiler... -cp "$CP" -d /tmp/v \
+    AdminBindForm.kt AdminBindFlow.kt AdminBindCrypto.kt AdminEndpointPrefs.kt AdminTokenStore.kt \
+    stub/vade/ui/skin/Preferences.kt stub/vade/ui/admin/AdminJson.kt stub/vade/ui/protocol/Http.kt -nowarn
+（error 计数：0）
+
+$ java -cp ...K2JVMCompiler... -cp "$CP:/tmp/v:junit:kotlin-test:kotlin-test-junit" -d /tmp/t \
+    AdminBindFormTest.kt IsolatedPreferencesTest.kt stub/vade/ui/skin/Preferences.kt -nowarn
+（error 计数：0）
+
+$ java -cp "/tmp/v:/tmp/t:$CP:junit:hamcrest:kotlin-test:kotlin-test-junit" \
+    org.junit.runner.JUnitCore vade.ui.admin.AdminBindFormTest
+JUnit version 4.13.2
+......................
+Time: 3.488
+
+OK (22 tests)
+```
+
+19 → 22 条，新增的三条都只碰纯逻辑：
+
+| # | 测试 | 钉的是什么 |
+|---|---|---|
+| 20 | `anInterruptedAttemptNeverReadsLikeAPlainFailure` | 三段不空且互不相同；标题含「中断」+「未知」；全文不出现「绑定失败」；标题不与 13 条 `BindError` 标题撞句；正文点名「邀请码」可能已被用掉；下一步含「不要直接重试」+「管理面」+「确认」 |
+| 21 | `theInterruptCopyCarriesNoCredentials` | 三段回执不含 ticket / 密码 / 管理面地址 |
+| 22 | `theInterruptReceiptOutlivesThePageThatRecordedIt` | `clear`（默认 false）→ `mark`（true）→ 重复 `mark`（仍 true）→ `clear`（false）：回执能活过组合、也能被清掉 |
+
+### 只能靠 CI 验的
+
+`AdminBindPage.kt` 的 Compose 部分本机仍然编不了（无 Compose 构件）。做法与上一轮一致：把
+`AdminBindPage.kt` 放回 `admin/` 的已编译产物里一起编，只剩 Compose 符号的 `unresolved reference`
+和由它派生的类型推断连锁。这一轮做了**改前 / 改后的错误分量化对比**，避免「错误数变了是不是我
+改坏了」这种只能靠猜的判断：
+
+| | 错误条数 | 错误类别 |
+|---|---|---|
+| 改前 `aa43b3e` | 204 | 6 类：unresolved / cannot infer(type) / opt-in / no parameter with name / receiver mismatch / cannot infer(value) |
+| 改后 `b96a153` | 222 | **同样 6 类，无新增类别** |
+
+新增的 18 条 unresolved 逐个核对过，只有 `KeyboardOptions` / `KeyboardType` / `ImeAction` 三个
+新 Compose 符号及其连锁；`vade.ui.admin.*` 一个都没有（说明新 import 与 `AdminBindInterruptReceipt`
+这一侧真的能解析）。
+
+因此下面三件**仍然没有验证**，交给 CI 与真机：
+
+1. `KeyboardOptions(autoCorrectEnabled = …)` 在 desktop / Android / Wasm 三端都编得过（形参在
+   Compose 1.9 存在，已对官方 API 参考核对，但本机无法编译证明）；
+2. `BasicTextField` 加了 `keyboardOptions` 之后的重载选择与形参顺序；
+3. 真机行为：Android 上弹密码键盘 / 联想栏不再出现 / 自动纠正关闭；`ImeAction.Done` 时回车收起
+   键盘；以及「中断回执」卡片（`SectionLabel` + `GroupCard` + `skin.colors.warning`）的实际观感。
