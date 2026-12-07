@@ -15,7 +15,10 @@ package vade.ui.admin
  */
 const val ADMIN_BIND_ENTRY_LABEL: String = "去绑定管理面"
 
-/** 卡里**没有**按钮（独立目的地形态，`onBindAdmin == null`）：只能把路径说明白。 */
+/**
+ * 这一帧**没有** [ADMIN_BIND_ENTRY_LABEL] 按钮时的正文（子页里列表已渲染的只读行；独立
+ * 目的地形态若将来出现也走这一版）：只能把路径说明白。
+ */
 const val ADMIN_UNAUTHORIZED_TEXT_NO_ENTRY: String =
     "未授权：这台设备还没绑定管理面。回到「我的」→「绑定管理面」完成绑定后重试。"
 

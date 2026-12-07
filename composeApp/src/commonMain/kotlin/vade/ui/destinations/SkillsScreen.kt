@@ -323,10 +323,16 @@ fun SkillsScreen(
     /**
      * B10 · 未授权卡里的「去绑定管理面」出口。
      *
-     * null（默认）= 不画这个按钮，正文退回 [SKILLS_UNAUTHORIZED_TEXT]（独立目的地形态，
-     * 行为与 B9 逐字节相同）。宿主（`ProfileScreen`）传一个「打开绑定子页」的回调时，卡上
-     * 多一个按钮 —— 用户进了技能页看到「未授权」，当场就能去绑定，不用自己退回「我的」再
-     * 找那一行。
+     * 唯一的形态现在是**子页**：宿主（`ProfileScreen` 的 `SkillsSubpage`）总会传一个
+     * 「打开绑定子页」的回调，卡上因此有按钮 —— 用户进了技能页看到「未授权」，当场就能去
+     * 绑定，不用自己退回「我的」再找那一行。
+     *
+     * 默认 `null` 只是给「独立目的地形态」（不画按钮、正文直接说路径）留的口子：**全仓目前
+     * 没有任何调用点传 null**，生产（`ProfileScreen.kt` 的两个调用点）与测试都是子页形态。
+     * 之所以留着默认值而不是删掉：`null` 是「不画按钮」的无害退化 —— 正文与按钮共用同一个
+     * 判据（`hasBindEntry = onBindAdmin != null`），不会指向不存在的控件；而如果把参数改成
+     * 必填，调用方为了省事会写 `onBindAdmin = {}`，卡片照样说「点下面的按钮」却点不出任何
+     * 东西，那比 null 更糟。
      *
      * **纯导航**：点什么都不会发请求。未授权时「零网络请求」的契约由 `AdminClient`
      * （空 token 直接返回 `Unauthorized`）撑着，与这里有没有按钮无关。
@@ -370,8 +376,10 @@ fun SkillsScreen(
 
         if (state.readOnly && state.phase is SkillsPhase.Content) {
             // 列表还能看时的常驻只读说明；失败态由下面的错误卡说同一件事，不重复。
-            // B10 · 这一行**没有**按钮（列表已经画出来了，出口在「我的」页），所以固定用
-            // 「无入口」口径，不跟 `onBindAdmin` 走 —— 否则会说「点下面的按钮」而下面没有。
+            // B10 · 这一行**没有**按钮：它只在「只读 + 列表已渲染」时出现，此时屏幕上没有
+            // 错误卡，也就没有卡上那个「去绑定管理面」按钮，唯一的出口是「我的」→「绑定管理面」。
+            // 所以固定用「无入口」口径，不跟 `onBindAdmin` 走 —— 否则会说「点下面的按钮」而
+            // 下面没有。
             UiText(
                 text = when (state.readOnlyReason) {
                     SkillsFailure.Unauthorized -> adminUnauthorizedText(hasBindEntry = false)
