@@ -35,6 +35,11 @@ tasks.withType<Test>().configureEach {
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
         showStandardStreams = true
     }
+    // B10 · 有一条测试要读 `commonMain` 的源码文本（钉住「技能页/记忆页的未授权文案
+    // 是引用而不是各抄一份字面量」）。那两个文件 import 了 Compose，本机 kotlinc 编不了，
+    // 所以不能用 `import` 的方式断言。传绝对路径进去，让测试能定位源码树。
+    // 用 `projectDir` 而不是 `rootProject`：composeApp 是唯一有这层测试的模块。
+    systemProperty("vade.src.root", layout.projectDirectory.dir("src").asFile.absolutePath)
 }
 
 
