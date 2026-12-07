@@ -235,6 +235,38 @@ class AdminBindFormTest : IsolatedPreferencesTest() {
         assertEquals(4, setOf(invalid, protocol, network, lost).size)
     }
 
+    /**
+     * 第一跳的文案**不许替 core 下结论**：它不覆盖「连不上」这一种情况。
+     *
+     * `BeforeBind` 里装着四种失败 —— 连不上、`bind/info` 超时（连上了但没回）、首跳的状态行收到
+     * 了而 body 读到一半断了、设备密钥压根没生成出来。后三种里 core 明明在（甚至还应答过），
+     * 所以旧文案「网络不通：没连上 core / 检查 core 是否在运行」是把用户送去查一台正在跑的机器。
+     *
+     * 这一跳唯一站得住的断言是**不消费 ticket、重试安全**，文案必须说这一句，而不是那一句。
+     */
+    @Test
+    fun theBeforeBindCopyNeverClaimsTheCoreIsUnreachable() {
+        // 超时的真实形态：连上了，只是对面没在时限内回话。
+        val timedOut = BindError.Network(
+            "SocketTimeoutException: connect timed out",
+            BindError.Network.Stage.BeforeBind,
+        )
+
+        val headline = adminBindErrorHeadline(timedOut)
+        assertFalse(headline.contains("没连上"), "超时时 core 是连得上的：$headline")
+        assertFalse(headline.contains("网络不通"), "超时 / 应答异常不等于网络不通：$headline")
+
+        val nextStep = adminBindErrorNextStep(timedOut)
+        assertTrue(nextStep.contains("地址"), "四种原因里唯一共通的先查项是地址 / 端口：$nextStep")
+        assertFalse(
+            nextStep.contains("core 是否在运行"),
+            "超时的时候 core 明明在跑，别把用户送去查它：$nextStep",
+        )
+        // 但「重试安全」必须留着 —— 这是这一跳唯一有价值的断言。
+        assertTrue(nextStep.contains("重试"), "这一跳重试是安全的，必须直接说：$nextStep")
+        assertTrue(nextStep.contains("邀请码"), "要说清为什么安全（这一跳不消费邀请码）：$nextStep")
+    }
+
     @Test
     fun everyBindErrorGetsAnExecutableNextStep() {
         val steps = allErrors.map(::adminBindErrorNextStep)

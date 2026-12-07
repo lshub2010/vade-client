@@ -274,7 +274,9 @@ fun normalizeTicket(input: String): String? {
  *    这是**客户端侧**判定（schema/device-bind.json 的 `BIND_FINGERPRINT_MISMATCH`），
  *    发现时不会发出第二个请求。
  *  - [Network] — 传输层失败（连不上 / 超时 / 连接被重置）。**能不能重试看它的 `stage`**：
- *    `BeforeBind`（`/admin/bind/info` 之前就失败了，core 什么都没看到）可以重试；
+ *    `BeforeBind`（`/admin/bind` 从未发出：连不上、`bind/info` 超时或首跳应答读到一半断掉、
+ *    设备密钥生不出来）可以重试 —— ticket 一定没被消费。但这一跳**不等于**「core 没看到」，
+ *    所以文案不许说「没连上」，见 [Network.Stage]；
  *    `AfterBindSent`（`/admin/bind` 已发出、响应丢了）是**结果未知**，不能直接重试 —— 那个码
  *    可能已经被 core 消费掉，再点一次只会得到「码已用过」这种误导报错。见 [Network]。
  *  - [BoundButUnreadable] — core 用 **2xx** 回答了 `/admin/bind`（ticket 已消费、设备已登记、
@@ -324,8 +326,11 @@ sealed interface BindError {
      * 两跳的含义完全不同，而传输层失败本身长得一模一样（`connection reset` / 超时 / 读 body
      * 失败）：
      *
-     * - [Stage.BeforeBind] —— `POST /admin/bind/info` 就没成。core **没看到这次绑定的 ticket**，
-     *   什么都没发生，重试是安全的；用户该做的是查地址 / 端口 / 网络，然后重试。
+     * - [Stage.BeforeBind] —— `POST /admin/bind` **从未发出**，所以 ticket 一定没被消费，重试是
+     *   安全的。但这一跳**不等于**「core 什么都没看到」：它同时装得下四种情况 —— 连不上、
+     *   `bind/info` 超时（连上了但没回）、首跳的状态行收到了而 body 读到一半断了、设备密钥压根
+     *   没生成出来。后三种里 core 都明确应答过，或者与网络无关，所以文案只说「这次请求没能
+     *   完成」，不替 core 下「没连上」的结论（见 `adminBindErrorHeadline`）。
      * - [Stage.AfterBindSent] —— `POST /admin/bind` **已经发出**，响应在回程丢了。core 可能已经
      *   消费掉 ticket、把这台设备登记进 5 台上限里。此时「重试」会拿一个已用掉的码去撞
      *   `BIND_UNAUTHORIZED`，页面就会说「密码不对，或者这个码已经用过 / 过期了」—— 用户拿着
@@ -339,7 +344,12 @@ sealed interface BindError {
 
         /** 失败发生在哪一跳。见 [Network] 的 KDoc。 */
         enum class Stage {
-            /** `/admin/bind/info` 之前 / 之中：core 什么都没看到，重试安全。 */
+            /**
+             * `/admin/bind` 从未发出：这一跳**不消费 ticket**，所以重试是安全的。
+             *
+             * **不表示**「没连上」：超时、首跳应答读到一半断掉、设备密钥生成失败都在这一类里，
+             * 其中前两种 core 明明在（甚至还应答过）。见 [Network] 的 KDoc。
+             */
             BeforeBind,
 
             /** `/admin/bind` 已发出：core 可能已经建了设备，重试会撞「码已用过」。 */

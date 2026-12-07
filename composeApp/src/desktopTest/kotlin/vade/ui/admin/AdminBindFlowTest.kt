@@ -1050,8 +1050,12 @@ class AdminBindFlowTest : IsolatedPreferencesTest() {
     /**
      * 第一跳：`/admin/bind/info` 就失败了。
      *
-     * core **没看到这次绑定的 ticket**（那一跳不消费 ticket），所以什么都没发生，重试是安全的。
-     * 文案必须真的说「重试」，并且小标题仍是「绑定没有成功」—— 这是一个已确定的结局。
+     * 这一跳**不消费 ticket**（`/admin/bind` 从未发出），所以重试是安全的。文案必须真的说
+     * 「重试」，并且小标题仍是「绑定没有成功」—— 这是一个已确定的结局。
+     *
+     * 但「重试安全」不等于「没连上 core」：超时与首跳应答读到一半断掉都在这一跳，而那时 core
+     * 明明在。所以标题是中性句，下一步也不再让用户去查「core 是否在运行」—— 见
+     * `AdminBindFormTest.theBeforeBindCopyNeverClaimsTheCoreIsUnreachable`。
      */
     @Test
     fun aTransportFailureBeforeBindIsSafelyRetryable() = runBlocking {
@@ -1078,7 +1082,7 @@ class AdminBindFlowTest : IsolatedPreferencesTest() {
         assertEquals(
             BindError.Network.Stage.BeforeBind,
             network.stage,
-            "第一跳失败：core 什么都没看到，重试安全",
+            "第一跳失败：ticket 没被消费，重试安全",
         )
         assertTrue(network.message.contains("Connection refused"), "保留传输层原话：${network.message}")
 
