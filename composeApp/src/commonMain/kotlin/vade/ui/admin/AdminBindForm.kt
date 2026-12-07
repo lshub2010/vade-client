@@ -572,9 +572,15 @@ sealed interface AdminBindPersist {
     data class Saved(val tokens: AdminTokens) : AdminBindPersist
 
     /**
-     * 写盘失败（含 `store` 回读发现存储丢弃了写入）。绑定本身已经成功（core 侧已建记录），
-     * 但本机**没有留下任何可用凭据**：半写/旧记录已被整条清空（清不干净时 [detail] 会说），
-     * 下次启动要重新绑定。
+     * 写盘失败（含 [AdminTokenStore.store] 的 `require` 拒绝与回读发现存储丢弃了写入）。
+     * 绑定本身已经成功（core 侧已建记录），但本机这次没有留下可用的**新**凭据。
+     * 盘面结局分两种，不能混写：
+     *
+     * - **`require` 拒绝**（参数契约不符）：`store` 在 `clear()` 之前就抛，存储**一个键都
+     *   没动** —— 旧记录（若有）原封不动，`load()` 仍读得出，只是它属于旧 endpoint。对当前
+     *   地址的零请求靠 P1-6 的地址绑定（endpoint 不匹配），不靠清空。
+     * - **回读不一致 / 清空失败**：半写记录（或换绑前的旧记录）被 `clear()` 清掉；清不干净
+     *   时 [detail] 会明说「could not be cleared」并点名残留字段，不会谎报已清空。
      *
      * [reason] 决定 UI 那一句中文（[adminBindNotSavedText]）；[detail] 是存储/校验的英文原话
      * （字段名、endpoint），**只给日志与排障**。两者刻意分开：把 [detail] 拼进正文，中文页面
@@ -594,8 +600,11 @@ sealed interface AdminBindPersist {
 enum class NotSavedReason {
 
     /**
-     * [AdminTokenStore.store] 拒了这次写入：`require` 契约不符，或回读发现存储吞掉了某一格
-     * （此时半写/旧记录已被整条清空）。这是最常见的一种，也是本机存储「说过要写、其实没写」。
+     * [AdminTokenStore.store] 拒了这次写入，两种情形盘面不同：
+     * - `require` 契约不符（参数非法）：校验在清空之前，**盘面未动**，旧记录原封不动；
+     * - 回读发现存储吞掉了某一格：半写/旧记录会被 `clear()` 清掉（清不干净时由 detail 报告）。
+     *
+     * 这是最常见的一种，也是本机存储「说过要写、其实没写」。
      */
     StorageRejected,
 
@@ -625,12 +634,14 @@ enum class NotSavedReason {
  * | 中断点 | 结果 |
  * |---|---|
  * | `storeEndpoint` 就失败 | 地址偏好保持旧值（或没有）→ 凭据至多是旧的、与旧地址配对 → 零请求 |
+ * | 地址写成新的、`store` 的 `require` 拒绝 | 凭据记录**原封不动**（若有，属于旧地址）→ `accessTokenFor(B)` = `null` → 对 B 零请求；旧绑定只对旧地址有效 |
  * | 地址写成新的、`store` 发现半写 | 凭据五个键被 `clear()` → `load()` = `null` → 零请求；本函数返回 [AdminBindPersist.NotSaved] |
  * | 凭据写到一半进程被杀 | `store` 写前已 `clear()` 整条旧记录 → 盘上是「部分键」→ `load()` = `null` → 零请求（代价：这次绑定不记得，重启重绑） |
  * | 地址、凭据都写了且回读一致 | `accessTokenFor(endpoint.baseUrl)` 拿到 token |
  *
- * 第二种是唯一「地址是新的、凭据是空的」的组合：用户看到的是「地址已记下，凭据没存住，
- * 重新绑定一次」——不是一份旧凭据配新地址。任何一格都不会出现「拿 A 的 token 发给 B」
+ * 第二种是唯一「地址是新的、凭据被清空」的组合；`require` 拒绝那一行则是「地址是新的、
+ * 旧凭据原封不动」。两者都不会出现「拿 A 的 token 发给 B」：前者的记录读不出来，后者的
+ * 记录读得出来但 endpoint 是 A，[AdminTokenStore.accessTokenFor] 对 B 返回 `null`
  * （[AdminTokens.endpoint] 的 P1-6 契约）。
  *
  * ## 不吞掉失败
