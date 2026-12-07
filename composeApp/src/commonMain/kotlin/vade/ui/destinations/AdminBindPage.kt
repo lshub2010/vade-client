@@ -1,0 +1,478 @@
+package vade.ui.destinations
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import vade.ui.UiText
+import vade.ui.admin.AdminBindFlow
+import vade.ui.admin.AdminBindCrypto
+import vade.ui.admin.AdminBindForm
+import vade.ui.admin.AdminBindPersist
+import vade.ui.admin.AdminBindPlan
+import vade.ui.admin.BindError
+import vade.ui.admin.BindResult
+import vade.ui.admin.BindSession
+import vade.ui.admin.adminBindErrorDetail
+import vade.ui.admin.adminBindErrorHeadline
+import vade.ui.admin.adminBindErrorNextStep
+import vade.ui.admin.adminBindReadyToSubmit
+import vade.ui.admin.adminBindSuccessDetail
+import vade.ui.admin.adminBindSuccessTitle
+import vade.ui.admin.persistAdminBinding
+import vade.ui.admin.planAdminBind
+import vade.ui.icon.VadeIcon
+import vade.ui.icon.VadeIcons
+import vade.ui.skin.LocalSkin
+
+/**
+ * B9 · 「绑定管理面」全屏子页（D91：设置项打开为全屏子页，不做弹层）。
+ *
+ * ## 这一页只做三件事
+ *
+ * 1. 三个输入框（链接/26 位码、管理面地址、管理员密码）→ [AdminBindForm]；
+ * 2. 「开始绑定」→ [planAdminBind]（本地校验，失败一个请求都不发）→ [AdminBindFlow.bind]；
+ * 3. 成功 → [persistAdminBinding]（token + 端点落盘）→ 通知宿主 [onBound]。
+ *
+ * ## 薄壳的分界
+ *
+ * 校验、错误文案、落盘顺序全在 `admin/AdminBindForm.kt`（不依赖 Compose，能在 JVM 上真跑
+ * 测试）。本文件**只**做组合：把 state 喂给输入框、把返回值画成文字。所以这里没有第二份
+ * 「哪种错误说什么」的 `when` —— 加一种 [BindError] 只改那一处。
+ *
+ * ## 密码不显示
+ *
+ * [Skin][vade.ui.skin.Skin] 的 `TextField` 是 C-09 冻结组件，没有 `visualTransformation`
+ * 形参，而管理面密码是**管理员密码**（core 侧就是这一串），不该以明文停在屏幕上。所以密码框
+ * 直接用 `BasicTextField` + [PasswordVisualTransformation]，样式取自同一批公开 token
+ * （`surfaceVariant` / `hairline` / `onSurface`），不引入 material3，也不动 Skin 的签名。
+ *
+ * ## 不做的
+ *
+ * - **相机扫码**：本仓零相机依赖（B8 已定），输入是文本；
+ * - **token 刷新**：后续批次；这里的凭据过期后就是重新绑定（页面顶部会说明）。
+ */
+@Composable
+internal fun AdminBindPage(
+    onBack: () -> Unit,
+    /**
+     * 绑定成功且凭据**真的写下去了**之后调用。宿主（[ProfileScreen]）据此重读
+     * `AdminEndpointPrefs` / `AdminTokenStore` 并重建 `AdminApi` —— 技能页 / 记忆页从此
+     * 才真的有 token。
+     */
+    onBound: () -> Unit,
+    modifier: Modifier = Modifier,
+    contentPadding: PaddingValues = PaddingValues(0.dp),
+    /** 地址框初值：上次保存的管理面地址（没有就空着，提示语会说明手输时要填）。 */
+    initialHost: String = "",
+    /**
+     * 一次绑定的执行体。默认 = 真流程（[AdminBindFlow.bind]）；注入缝只给测试 / 预览。
+     *
+     * 形状与 [AdminBindFlow.bind] 的「计划」部分一致：只收 [AdminBindPlan.Ready]。
+     */
+    bind: suspend (AdminBindPlan.Ready) -> BindResult = { plan -> bindWithFreshFlow(plan) },
+    /** 落盘动作。默认 = [persistAdminBinding]（先端点后 token，见其 KDoc）。 */
+    persist: (BindSession, AdminBindPlan.Ready) -> AdminBindPersist = { session, plan ->
+        persistAdminBinding(session, plan)
+    },
+) {
+    val skin = LocalSkin.current
+    val scope = rememberCoroutineScope()
+
+    // 三个输入框的真源。只活在组合内存里；不写盘、不进日志（`AdminBindForm.toString` 已脱敏）。
+    var form by remember { mutableStateOf(AdminBindForm(host = initialHost)) }
+    var submitting by remember { mutableStateOf(false) }
+    /** 本地校验失败的那一句（`planAdminBind` 的原话）。 */
+    var rejected by remember { mutableStateOf<String?>(null) }
+    /** 上一次绑定的结局；成功时用 [boundSession]，失败时用 [failure]。 */
+    var boundSession by remember { mutableStateOf<BindSession?>(null) }
+    var failure by remember { mutableStateOf<BindError?>(null) }
+    /** 「core 侧已绑定，但本机没保存」。与 [failure] 互斥：这不是一次绑定失败。 */
+    var notSaved by remember { mutableStateOf<String?>(null) }
+
+    fun submit() {
+        if (submitting) return
+        val plan = planAdminBind(form)
+        if (plan is AdminBindPlan.Invalid) {
+            rejected = plan.message
+            failure = null
+            notSaved = null
+            return
+        }
+        // 本地校验通过：清掉旧结局，发请求。
+        rejected = null
+        failure = null
+        notSaved = null
+        boundSession = null
+        submitting = true
+        scope.launch {
+            try {
+                val result = try {
+                    bind(plan as AdminBindPlan.Ready)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (t: Throwable) {
+                    // 注入缝 / 客户端构造失败也不该把页面掀掉：当成传输层失败报出去。
+                    BindResult.Failure(BindError.Network(t.message ?: "绑定过程中出现异常"))
+                }
+                when (result) {
+                    is BindResult.Success -> {
+                        boundSession = result.session
+                        when (val written = persist(result.session, plan as AdminBindPlan.Ready)) {
+                            is AdminBindPersist.Saved -> onBound()
+                            is AdminBindPersist.NotSaved -> notSaved = written.message
+                        }
+                    }
+                    is BindResult.Failure -> failure = result.error
+                }
+            } finally {
+                submitting = false
+            }
+        }
+    }
+
+    Column(
+        modifier
+            .fillMaxSize()
+            .background(skin.colors.canvas)
+            .verticalScroll(rememberScrollState())
+            .padding(contentPadding)
+            .padding(horizontal = 16.dp)
+            .testTag(ADMIN_BIND_PAGE_TAG),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                Modifier
+                    // c2-nav：返回热区 ≥44dp（v2 §3 触摸目标），图标仍 20dp 居中。
+                    .size(44.dp)
+                    .then(
+                        // 提交中不挂 clickable：绑定是两跳网络往返，中途离开会让用户停在
+                        // 「core 可能已经建了记录、本机什么都没存」的中间态且没有回执。
+                        if (submitting) Modifier else Modifier.clickable(onClickLabel = "返回") { onBack() },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                VadeIcon(
+                    VadeIcons.Back,
+                    contentDescription = "返回",
+                    size = 20.dp,
+                    tint = if (submitting) skin.colors.onSurfaceVariant else skin.colors.onSurface,
+                )
+            }
+            UiText("绑定管理面", size = 17, weight = FontWeight.SemiBold)
+        }
+
+        UiText(
+            text = ADMIN_BIND_WHERE,
+            size = 11,
+            color = skin.colors.onSurfaceVariant,
+        )
+
+        SectionLabel("凭据")
+        GroupCard {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Box(Modifier.fillMaxWidth().testTag(ADMIN_BIND_INVITE_FIELD_TAG)) {
+                    skin.TextField(
+                        value = form.invite,
+                        onValueChange = { value ->
+                            form = form.copy(invite = value)
+                            rejected = null
+                            failure = null
+                            notSaved = null
+                        },
+                        placeholder = "粘贴邀请链接，或输入 26 位码",
+                        enabled = !submitting,
+                        label = "邀请链接 / 26 位码",
+                    )
+                }
+                Box(Modifier.fillMaxWidth().testTag(ADMIN_BIND_HOST_FIELD_TAG)) {
+                    skin.TextField(
+                        value = form.host,
+                        onValueChange = { value ->
+                            form = form.copy(host = value)
+                            rejected = null
+                            failure = null
+                            notSaved = null
+                        },
+                        placeholder = "手输 26 位码时填，例如 192.168.1.10:8444",
+                        enabled = !submitting,
+                        label = "管理面地址",
+                    )
+                }
+                SecretField(
+                    value = form.password,
+                    onValueChange = { value ->
+                        form = form.copy(password = value)
+                        rejected = null
+                        failure = null
+                        notSaved = null
+                    },
+                    label = "管理员密码",
+                    placeholder = "首次绑定是新密码，之后是当前密码",
+                    enabled = !submitting,
+                    modifier = Modifier.fillMaxWidth().testTag(ADMIN_BIND_PASSWORD_FIELD_TAG),
+                )
+                UiText(
+                    text = ADMIN_BIND_SCHEME_NOTE,
+                    size = 11,
+                    color = skin.colors.onSurfaceVariant,
+                )
+                Box(Modifier.testTag(ADMIN_BIND_SUBMIT_TAG)) {
+                    skin.Button(
+                        text = if (submitting) ADMIN_BIND_SUBMITTING else ADMIN_BIND_SUBMIT,
+                        onClick = { submit() },
+                        // 灰按钮解释不了自己：真正的校验在 planAdminBind，提示比禁用更有用。
+                        // 所以只在「明显还没填完」时置灰，其余情况让用户点出一个具体提示。
+                        enabled = !submitting && adminBindReadyToSubmit(form),
+                    )
+                }
+                if (submitting) {
+                    UiText(
+                        text = ADMIN_BIND_SUBMITTING_HINT,
+                        size = 11,
+                        color = skin.colors.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
+        // ---- 结局 ----------------------------------------------------------
+        rejected?.let { message ->
+            SectionLabel("还差一步")
+            GroupCard {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    UiText(message, size = 12, weight = FontWeight.SemiBold, color = skin.colors.warning)
+                    UiText(
+                        text = "这些检查在本地完成，一个请求都没有发出去。",
+                        size = 11,
+                        color = skin.colors.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
+        boundSession?.let { session ->
+            // setup_required 的两句话由 adminBindSuccessTitle 给出：设定密码 ≠ 验证密码。
+            SectionLabel(adminBindSuccessTitle(session.setupRequired))
+            GroupCard {
+                Column(
+                    Modifier.padding(14.dp).testTag(ADMIN_BIND_RESULT_TAG),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    UiText(adminBindSuccessDetail(session), size = 12, weight = FontWeight.Medium)
+                    notSaved?.let { message ->
+                        UiText(
+                            text = "core 侧已绑定，但本机没能保存凭据：$message",
+                            size = 11,
+                            color = skin.colors.error,
+                        )
+                        UiText(
+                            text = "重启后需要重新绑定。现在可以先在「技能」「记忆」里试一下，关掉应用就要重来。",
+                            size = 11,
+                            color = skin.colors.onSurfaceVariant,
+                        )
+                    }
+                    if (notSaved == null) {
+                        UiText(
+                            text = "凭据已保存在本机偏好里（未加密，见页面底部说明）；技能页 / 记忆页现在可以用了。",
+                            size = 11,
+                            color = skin.colors.onSurfaceVariant,
+                        )
+                        skin.Button(
+                            text = "完成",
+                            onClick = onBack,
+                            style = vade.ui.skin.BtnStyle.Secondary,
+                        )
+                    }
+                }
+            }
+        }
+
+        failure?.let { error ->
+            // 一条 BindError 一句人话 + 一步可执行动作；三种「看起来都像失败」的错误分开。
+            SectionLabel("绑定没有成功")
+            GroupCard {
+                Column(
+                    Modifier.padding(14.dp).testTag(ADMIN_BIND_RESULT_TAG),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    UiText(
+                        text = adminBindErrorHeadline(error),
+                        size = 12,
+                        weight = FontWeight.SemiBold,
+                        color = skin.colors.error,
+                    )
+                    adminBindErrorDetail(error)?.let { detail ->
+                        UiText(detail, size = 10, color = skin.colors.onSurfaceVariant)
+                    }
+                    UiText(
+                        text = adminBindErrorNextStep(error),
+                        size = 11,
+                        color = skin.colors.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
+        UiText(
+            text = ADMIN_BIND_STORAGE_NOTE,
+            size = 11,
+            color = skin.colors.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(8.dp))
+    }
+}
+
+/**
+ * 管理面密码输入框：文字按 [PasswordVisualTransformation] 显示成圆点。
+ *
+ * 为什么不用 `skin.TextField`：C-09 的十一个组件里它没有 `visualTransformation`，为一次
+ * 加参数要动 Skin 接口 + 三端实现（material / miuix / glass）—— 远超本棒的改动面。这里用
+ * `BasicTextField` 自己画一层壳，颜色 / 圆角 / 描边全部取自公开 token，所以三个皮肤下都不会
+ * 出现第三种视觉语言。
+ *
+ * `singleLine = true`：密码里不该有换行；否则回车会变成「输入了一个看不见的字符」，绑定
+ * 失败又查不出原因。
+ */
+@Composable
+private fun SecretField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    placeholder: String,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val skin = LocalSkin.current
+    val shape = RoundedCornerShape(skin.shapes.sm)
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        UiText(label, size = 11, color = skin.colors.onSurfaceVariant)
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(skin.colors.surfaceVariant)
+                .border(1.dp, skin.colors.hairline, shape)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+        ) {
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                enabled = enabled,
+                singleLine = true,
+                textStyle = skin.typography.body.copy(
+                    fontSize = 13.sp,
+                    color = if (enabled) skin.colors.onSurface else skin.colors.onSurfaceVariant,
+                ),
+                cursorBrush = SolidColor(skin.colors.primary),
+                visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth(),
+                decorationBox = { inner ->
+                    if (value.isEmpty()) {
+                        UiText(placeholder, size = 13, color = skin.colors.onSurfaceVariant)
+                    }
+                    inner()
+                },
+            )
+        }
+    }
+}
+
+/**
+ * 生产用的绑定执行体：**每次尝试**新建一个 [AdminBindFlow]，用完关掉。
+ *
+ * 不在组合里 `remember` 一个长生命周期的 flow：那会顺手 remember 一个 HTTP client，页面离开
+ * 组合时如果还在请求中，`close()` 与在途连接的先后顺序就取决于协程调度 —— 绑定是低频动作，
+ * 一次尝试一个 client 更省心（[AdminBindFlow.close] 会把底层 client 关掉）。
+ */
+private suspend fun bindWithFreshFlow(plan: AdminBindPlan.Ready): BindResult {
+    val flow = AdminBindFlow()
+    return try {
+        flow.bind(
+            host = plan.host,
+            ticket = plan.ticket,
+            password = plan.password,
+            deviceKeyPair = AdminBindCrypto.generateDeviceKeyPair(),
+            expectedFp8 = plan.expectedFp8,
+            scheme = plan.scheme,
+        )
+    } finally {
+        flow.close()
+    }
+}
+
+/** 子页的测试 tag（入口可点 → 子页真的打开）。 */
+internal const val ADMIN_BIND_PAGE_TAG = "admin-bind-page"
+
+/** 三个输入框 + 提交按钮的 tag（组合测试靠它定位；`skin.TextField` 没有 modifier 形参）。 */
+internal const val ADMIN_BIND_INVITE_FIELD_TAG = "admin-bind-invite-field"
+internal const val ADMIN_BIND_HOST_FIELD_TAG = "admin-bind-host-field"
+internal const val ADMIN_BIND_PASSWORD_FIELD_TAG = "admin-bind-password-field"
+internal const val ADMIN_BIND_SUBMIT_TAG = "admin-bind-submit"
+
+/** 结果块（成功与失败共用；正文不同由 `adminBindErrorHeadline` / `adminBindSuccessTitle` 决定）。 */
+internal const val ADMIN_BIND_RESULT_TAG = "admin-bind-result"
+
+/** 子页标题（设置页那一行的标题与它同一句话）。 */
+internal const val ADMIN_BIND_TITLE = "绑定管理面"
+
+/** 提交按钮文案。 */
+internal const val ADMIN_BIND_SUBMIT = "开始绑定"
+
+/** 提交中：同一个按钮换一句话，并解释为什么返回被拦住。 */
+internal const val ADMIN_BIND_SUBMITTING = "正在绑定…"
+
+internal const val ADMIN_BIND_SUBMITTING_HINT =
+    "正在与 core 完成两跳握手（info → bind）。这段时间返回被禁用，避免停在「core 已记录、本机未保存」。"
+
+/** 「邀请链接 / 26 位码从哪来」。 */
+internal const val ADMIN_BIND_WHERE =
+    "邀请链接 / 26 位码由 core 在首次初始化时给出（形如 vade://bind?h=…&fp=…&t=…&v=1，" +
+        "或 26 位字母数字码，10 分钟内有效、只能用一次）。粘链接时地址与指纹都从链接里取；" +
+        "只输码时要自己填管理面地址。本仓客户端没有相机，不做扫码。"
+
+/** scheme 的默认值说清，免得用户以为「连不上」是 bug。 */
+internal const val ADMIN_BIND_SCHEME_NOTE =
+    "邀请链接默认按 https 连接（core 对非回环管理面强制 TLS）。要连本机的明文管理面，请只输 " +
+        "26 位码，并在地址框里显式写 http://127.0.0.1:8444 —— 明文只放行回环地址。"
+
+/** 存储的诚实说明（与 `AdminTokenStore` 的 KDoc 同一条口径）。 */
+internal const val ADMIN_BIND_STORAGE_NOTE =
+    "凭据保存在本机偏好存储里（桌面 = 用户级偏好、Android = 应用私有 SharedPreferences、Web = " +
+        "localStorage），**未加密**：同机同用户的其它程序能读到它。加密落盘属于后续批次。"
