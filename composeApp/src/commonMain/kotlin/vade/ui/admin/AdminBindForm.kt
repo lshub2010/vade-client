@@ -178,6 +178,9 @@ fun adminBindReadyToSubmit(form: AdminBindForm): Boolean =
  * [BindError.Network] 又按 `stage` 分成两句，因为两跳的含义不同（见 [BindError.Network]）：
  * 第一跳「确实没连上」；第二跳只能说「没收到回复」—— 说成「失败」等于替 core 编一个它没说过的
  * 结论，用户就会拿着一个可能已被消费的码去重试。
+ *
+ * [BindError.BoundButUnreadable] 也不能读成失败：core 已经用 2xx 确认绑定成功，缺的只是本机的
+ * 凭据。所以它走 [AdminBindUnknownReason.UnreadableReply] 的那一句。
  */
 fun adminBindErrorHeadline(error: BindError): String = when (error) {
     BindError.Unauthorized -> "密码不对，或者这个码已经用过 / 过期了"
@@ -197,18 +200,28 @@ fun adminBindErrorHeadline(error: BindError): String = when (error) {
         BindError.Network.Stage.AfterBindSent ->
             adminBindUnknownHeadline(AdminBindUnknownReason.LostAfterSent)
     }
+    // core 用 2xx 说了「成了」，但本机读不懂回复、没有凭据 —— 与取消 / 丢响应共用「未知」骨架，
+    // 但这一种**确定** core 已绑上，所以标题要说「已登记」而不是「没收到回复」。
+    is BindError.BoundButUnreadable ->
+        adminBindUnknownHeadline(AdminBindUnknownReason.UnreadableReply)
     is BindError.Protocol -> "core 的响应不符合预期"
 }
 
 /**
  * 失败卡片顶上那一行小标题。
  *
- * 默认是「绑定没有成功」；但 `AfterBindSent` 的传输失败**不是**「没有成功」——core 可能已经把
- * 设备绑上了，只是我们没看到回复。把它摆在这句话底下，就是 B9 P1-1 那条「结果未知被说成确定
- * 失败」换了个位置重犯，所以这一种单独用「结果未知」。
+ * 默认是「绑定没有成功」；但有两种**不是**「没有成功」：
+ *
+ * - `AfterBindSent` 的传输失败 —— core 可能已经把设备绑上了，只是我们没看到回复；
+ * - [BindError.BoundButUnreadable] —— core 已经用 2xx 确认绑上了，只是本机没拿到凭据。
+ *
+ * 把它摆在这句话底下，就是 B9 P1-1 那条「结果未知被说成确定失败」换了个位置重犯。前者用
+ * 「结果未知」（真的不知道），后者用「core 侧已绑定」（知道成了一半，缺的是本机凭据）——
+ * 两句话不一样，用户要做的动作也不一样：前者先去确认，后者直接去删设备。
  */
 fun adminBindErrorSectionLabel(error: BindError): String = when {
     error is BindError.Network && error.stage == BindError.Network.Stage.AfterBindSent -> "结果未知"
+    error is BindError.BoundButUnreadable -> "core 侧已绑定，本机没有凭据"
     else -> "绑定没有成功"
 }
 
@@ -244,6 +257,9 @@ fun adminBindErrorNextStep(error: BindError): String = when (error) {
         // 第二跳：**不能**写「重试」。见 [adminBindUnknownNextStep]。
         BindError.Network.Stage.AfterBindSent -> adminBindUnknownNextStep()
     }
+    // core 已经绑上了，只是本机没有凭据：唯一有效的动作是去管理面删掉那台已登记的设备，再用
+    // **新的**邀请码重绑。这个码已经确定被消费，所以连「确认没登记再用同一个码」都不该写。
+    is BindError.BoundButUnreadable -> adminBindUnreadableNextStep()
     is BindError.Protocol ->
         "下一步：确认这个地址上跑的是 Vade core（不是别的服务），必要时升级 core。"
 }
@@ -251,15 +267,17 @@ fun adminBindErrorNextStep(error: BindError): String = when (error) {
 /**
  * 失败的技术细节（给排障用，永远在标题下面以小字显示）。
  *
- * 只对 [BindError.Network] / [BindError.Protocol] 有值：前者带传输层原话，后者带 core 的
- * 原始错误码（可能为 null）与文案。其余错误码的 `message` 都是给不同场景写的，硬塞一句
- * core 的英文原文只会把「改系统时间」这类动作盖掉。
+ * 只对 [BindError.Network] / [BindError.Protocol] / [BindError.BoundButUnreadable] 有值：前者带
+ * 传输层原话，中间带 core 的原始错误码（可能为 null）与文案，后者带解析失败的本地原因。其余
+ * 错误码的 `message` 都是给不同场景写的，硬塞一句 core 的英文原文只会把「改系统时间」这类动作
+ * 盖掉。
  *
- * 两个来源都已被 B8 截到 300 字符以内、且不含凭据（[AdminBindFlow.bind] 的
- * `errorOf` / `HttpOutcome.Transport`）。
+ * 三个来源都已在 B8 截到 300 字符以内、且不含凭据（[AdminBindFlow.bind] 的
+ * `errorOf` / `HttpOutcome.Transport` / `BoundButUnreadable`）。
  */
 fun adminBindErrorDetail(error: BindError): String? = when (error) {
     is BindError.Network -> error.message.takeIf { it.isNotBlank() }
+    is BindError.BoundButUnreadable -> error.detail.takeIf { it.isNotBlank() }
     is BindError.Protocol -> buildString {
         error.code?.takeIf { it.isNotBlank() }?.let { append(it).append(" · ") }
         append(error.message)
@@ -269,11 +287,14 @@ fun adminBindErrorDetail(error: BindError): String? = when (error) {
 
 // ------------------------------------------------------ 中断 / 结果未知回执
 /**
- * 「这次尝试拿不到结局」的两种来源。
+ * 「这次尝试拿不到结局」的三种来源。
  *
  * 共同点（也正是这一节存在的理由）：请求可能已经到过 core，客户端**无从得知** core 有没有
  * 消费掉那个 ticket、有没有把这台设备登记上。区别只在**为什么**没拿到回复 —— 而页面上那句话
  * 必须说准，否则「结果未知」会被读成「确定失败」，诱导用户用一个可能已用掉的码重试。
+ *
+ * 前两种是「不知道 core 成没成」；[UnreadableReply] 更进一步：core **明确说了成**，只是本机
+ * 没接住凭据。三者都要单独一句话，因为用户下一步做的事不同。
  */
 enum class AdminBindUnknownReason {
 
@@ -295,10 +316,20 @@ enum class AdminBindUnknownReason {
      * 后者更该去管理面看一眼 —— core 那边成事的概率更高。
      */
     LostAfterSent,
+
+    /**
+     * `/admin/bind` 返回了 **2xx**，但响应体解析不出会话 —— [BindError.BoundButUnreadable]。
+     *
+     * 与 [LostAfterSent] 不同：core 的回复**到了**，而且明确表示成功（ticket 已消费、设备已
+     * 登记、token 已签发）。缺的只是本机的凭据。所以文案不能停在「结果未知 / 先去确认」——
+     * 用户要做的确定动作是**去管理面删掉那台刚登记的设备**（它占了一个名额且本机用不了），
+     * 再用新的邀请码重绑。
+     */
+    UnreadableReply,
 }
 
 /**
- * 一次绑定尝试**拿不到结局**时给用户看的那三句话（两种来源见 [AdminBindUnknownReason]）。
+ * 一次绑定尝试**拿不到结局**时给用户看的那三句话（三种来源见 [AdminBindUnknownReason]）。
  *
  * ## 为什么它不是一次「失败」
  *
@@ -309,12 +340,16 @@ enum class AdminBindUnknownReason {
  *
  * 所以这几段话只做一件事：**结果未知 → 先确认 → 再决定要不要重试**。
  *
- * 两种来源共用同一套骨架，只有「为什么不知道」那半句不同（[adminBindUnknownDetail]）。
+ * 三种来源共用同一套骨架，只有「为什么不知道」那半句不同（[adminBindUnknownDetail]）；
+ * [UnreadableReply] 连「为什么」都是确定的（core 说成了），所以它的下一步与另外两种也不同
+ * （[adminBindUnknownNextStep]）。
  */
 fun adminBindUnknownHeadline(reason: AdminBindUnknownReason): String = when (reason) {
     AdminBindUnknownReason.Interrupted -> "绑定被中断，结果未知"
     // 只说「没收到回复」。说成「绑定失败」就是替 core 编一个它没说过的结论。
     AdminBindUnknownReason.LostAfterSent -> "绑定请求已发出，但没收到回复"
+    // core 用 2xx 确认了；缺的是本机凭据 —— 这句话在失败卡与回执卡上都要说得准。
+    AdminBindUnknownReason.UnreadableReply -> "设备已在 core 上登记，但本机没拿到凭据"
 }
 
 /** 「未知」到底指什么：core 那边可能已经成事，而本机什么都没有。 */
@@ -325,19 +360,40 @@ fun adminBindUnknownDetail(reason: AdminBindUnknownReason): String = when (reaso
     AdminBindUnknownReason.LostAfterSent ->
         "请求已经发到 core，但回复在回程丢了（连接被重置 / 超时）：core 可能已经用掉了这次" +
             "邀请码、并把这台设备登记上，而本机没有拿到 token —— 所以这次到底成没成，现在无法判断。"
+    AdminBindUnknownReason.UnreadableReply ->
+        "core 返回了成功状态（2xx）：这次邀请码已经被消费、这台设备也已经登记进 core 的设备列表" +
+            "（占了 5 个设备名额之一），token 在 core 侧已经签发；但本机读不懂这份回复（字段缺失、" +
+            "类型不对或版本不一致），所以没有存下凭据 —— 这台设备现在在本机用不了。"
 }
 
 /**
- * 唯一安全的下一步：**不要直接重试**，先去管理面看设备列表。
+ * 下一步。前两种共用一个动作：**不要直接重试**，先去管理面看设备列表 —— 对用户来说「走了」和
+ * 「core 没回话」的处置是同一个，都得先确认。写成「（可能已经用掉的）码可以重试」的变体会被
+ * 读成许可，所以条件句里刻意用「再试一次」而不是「重试」：这个词只允许出现在「不要直接重试」里
+ * （`AdminBindFormTest` 钉着这一点）。
  *
- * 两种来源共用一句：对用户来说「走了」和「core 没回话」的处置是同一个 —— 都得先确认。写成
- * 「（可能已经用掉的）码可以重试」的变体会被读成许可，所以条件句里刻意用「再试一次」而不是
- * 「重试」：这个词只允许出现在「不要直接重试」里（`AdminBindFormTest` 钉着这一点）。
+ * [AdminBindUnknownReason.UnreadableReply] 是唯一例外：core 已经确定绑上了，这个码**确定**被
+ * 消费，所以连「确认没登记再用同一个码」都不成立 —— 它走 [adminBindUnreadableNextStep]。
  */
-fun adminBindUnknownNextStep(): String =
-    "下一步：不要直接重试（这个码可能已经用掉，再点只会得到「码已用过」这种误导人的报错）。" +
-        "先到 core 管理面确认设备列表：已登记就删掉那台设备、回 core 取一个新的邀请链接；" +
-        "确认没有登记，才可以用同一个码再试一次。"
+fun adminBindUnknownNextStep(reason: AdminBindUnknownReason? = null): String = when (reason) {
+    AdminBindUnknownReason.UnreadableReply -> adminBindUnreadableNextStep()
+    else ->
+        "下一步：不要直接重试（这个码可能已经用掉，再点只会得到「码已用过」这种误导人的报错）。" +
+            "先到 core 管理面确认设备列表：已登记就删掉那台设备、回 core 取一个新的邀请链接；" +
+            "确认没有登记，才可以用同一个码再试一次。"
+}
+
+/**
+ * 「core 已经绑上，本机没有凭据」的下一步：**删掉刚登记的那台设备**，再用**新码**重绑。
+ *
+ * 三件事都要说：设备已登记（占名额）、那个码已经确定用掉（别再拿它试）、删完怎么回来。
+ * 升级客户端放在最后：解析失败常常就是客户端版本旧，但它是「反复出现时」的修法，不是用户
+ * 现在必须做的第一步。
+ */
+private fun adminBindUnreadableNextStep(): String =
+    "下一步：到 core 管理面的设备列表，找到刚登记的那台设备并删掉它（它已经占了 5 个名额之一，" +
+        "留着也不能用）；然后回 core 取一个新的邀请码重新绑定 —— 这次这个码已经确定用掉了。" +
+        "如果反复出现，把客户端升到最新版本。"
 
 /**
  * 回执卡上那句「这条提示怎么消失」。
@@ -387,6 +443,14 @@ fun adminBindInterruptNextStep(): String =
  * 回执（[markAfterSendLost]），下次进组合时把「不要直接重试」重新摆出来。它与 [mark] 的区别只是
  * 标题 / 细节用哪一句（[AdminBindUnknownReason]）。
  *
+ * ## 为什么 `BoundButUnreadable` 也要 mark（b13 的判断）
+ *
+ * 这一种比 `AfterBindSent` 更该留回执：core 已经用 2xx 确认绑上了，设备和被消费的邀请码都在
+ * core 上留下了痕迹，而本机什么都没有。用户要做的动作（去管理面删设备、取新码重绑）是**过一会儿
+ * 才做**的事：他很可能先关页、回头再进来 —— 那张当次的失败卡早就随组合消失了，页面看起来像
+ * 「什么都没发生」，他于是拿同一个码再点一次，得到「码已用过」。回执带上
+ * [AdminBindUnknownReason.UnreadableReply] 的文案，把「已登记、去删掉」重新摆出来。
+ *
  * ## 边界（不要高估它）
  *
  * - 只在主线程读写（组合与页面协程都在主线程）；不做跨线程同步。
@@ -418,13 +482,23 @@ object AdminBindInterruptReceipt {
      */
     fun markAfterSendLost() { pending = AdminBindUnknownReason.LostAfterSent }
 
+    /**
+     * 记下「core 用 2xx 确认绑上了，但本机读不懂回复、没有凭据」
+     * （[AdminBindUnknownReason.UnreadableReply]）。
+     *
+     * 与 [mark] / [markAfterSendLost] 同一个位：同一时刻只可能有一次未处理的尝试，出口也完全
+     * 一样；不同的是下次进组合时标题、细节与下一步要选这一种。见 [AdminBindUnknownReason]。
+     */
+    fun markUnreadableReply() { pending = AdminBindUnknownReason.UnreadableReply }
+
     /** 有没有一条还没被处理掉的结果未知回执（页面重新进组合时读它）。 */
     fun isPending(): Boolean = pending != null
 
     /**
      * 那条回执属于哪一种来源；没有回执时为 `null`。
      *
-     * 页面用它选文案：取消 → 「绑定被中断」；第二跳丢响应 → 「绑定请求已发出，但没收到回复」。
+     * 页面用它选文案：取消 → 「绑定被中断」；第二跳丢响应 → 「绑定请求已发出，但没收到回复」；
+     * 2xx 但读不懂回复 → 「设备已在 core 上登记，但本机没拿到凭据」。
      */
     fun pendingReason(): AdminBindUnknownReason? = pending
 

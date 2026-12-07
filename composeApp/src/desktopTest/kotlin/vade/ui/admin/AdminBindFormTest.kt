@@ -211,6 +211,7 @@ class AdminBindFormTest : IsolatedPreferencesTest() {
         BindError.Network("connection refused", BindError.Network.Stage.BeforeBind),
         BindError.Network("connection reset by peer", BindError.Network.Stage.AfterBindSent),
         BindError.Protocol("BIND_UNKNOWN", "core said no"),
+        BindError.BoundButUnreadable("响应缺字段 'access_token'"),
     )
 
     @Test
@@ -241,8 +242,14 @@ class AdminBindFormTest : IsolatedPreferencesTest() {
         assertEquals(steps.size, steps.toSet().size, "下一步不能互相顶替：$steps")
     }
 
+    /**
+     * 技术细节只给「真的有原始信息」的那几种：传输层原话、core 的原始码、解析失败的原因。
+     *
+     * b13 起 [BindError.BoundButUnreadable] 也带上解析失败的本地原因（core 侧已经绑成功，
+     * 细节是「为什么本机没接住凭据」的唯一线索），所以它和 Network / Protocol 一起带 detail。
+     */
     @Test
-    fun onlyNetworkAndProtocolCarryRawDetail() {
+    fun rawDetailOnlyForErrorsThatHaveOne() {
         assertEquals(
             "connection refused",
             adminBindErrorDetail(
@@ -258,7 +265,16 @@ class AdminBindFormTest : IsolatedPreferencesTest() {
         // core 没给 code 时不能拼出一个「 · 」开头的怪字符串。
         assertEquals("no code", adminBindErrorDetail(BindError.Protocol(null, "no code")))
 
-        for (error in allErrors.filterNot { it is BindError.Network || it is BindError.Protocol }) {
+        // 2xx 但读不懂：细节是解析失败的本地原因（不含凭据）。
+        val unreadable = BindError.BoundButUnreadable("响应缺字段 'access_token'")
+        val unreadableDetail = adminBindErrorDetail(unreadable)
+        assertNotNull(unreadableDetail)
+        assertTrue(unreadableDetail.contains("access_token"), unreadableDetail)
+        assertNull(adminBindErrorDetail(BindError.BoundButUnreadable("  ")), "空白细节没有信息量")
+
+        for (error in allErrors.filterNot {
+            it is BindError.Network || it is BindError.Protocol || it is BindError.BoundButUnreadable
+        }) {
             assertNull(adminBindErrorDetail(error), "$error 不该硬塞技术细节")
         }
         assertNull(
@@ -267,6 +283,48 @@ class AdminBindFormTest : IsolatedPreferencesTest() {
             ),
             "空白消息没有信息量",
         )
+    }
+
+    /**
+     * T4-2：2xx 但读不懂回复时，文案必须给出**可执行**的三件事：
+     *
+     * 1. core 那边已经绑成功（设备已登记、占了一个名额）；
+     * 2. 本机没有 token / 凭据（所以现在用不了）；
+     * 3. 下一步：去管理面**设备列表**找到刚登记的那台、**删掉**它，再用**新的邀请码**重绑。
+     *
+     * 同时钉住两句**不能**出现的话：「绑定没有成功」（假的，core 已经绑上了）与
+     * 「确认是不是 Vade core」（用户会去查一个根本没问题的地址）。
+     *
+     * 这里把失败卡的文案（label / headline / nextStep）与回执卡的 detail 一起检查 —— 两条线
+     * 都会在用户面前出现，任何一条说错都是同一个缺陷。
+     */
+    @Test
+    fun anUnreadableReplyTellsTheUserToDeleteTheDeviceAtTheCore() {
+        val error = BindError.BoundButUnreadable("响应缺字段 'access_token'")
+        val label = adminBindErrorSectionLabel(error)
+        val headline = adminBindErrorHeadline(error)
+        val receiptDetail = adminBindUnknownDetail(AdminBindUnknownReason.UnreadableReply)
+        val nextStep = adminBindErrorNextStep(error)
+        val all = "$label $headline $receiptDetail $nextStep"
+
+        // ① core 已经绑成功，设备已登记、占了名额。
+        assertTrue(all.contains("已绑定") || all.contains("已登记"), "要说清 core 侧已经绑上：$all")
+        assertTrue(all.contains("设备列表"), "要点名 core 的管理面设备列表：$all")
+        assertTrue(all.contains("名额"), "要说清这台设备占了一个名额：$all")
+        // ② 本机没有凭据。
+        assertTrue(all.contains("凭据"), "要说清本机没拿到凭据：$all")
+        // ③ 下一步可执行：删设备 + 用新邀请码重绑。
+        assertTrue(nextStep.contains("删掉"), "下一步必须让用户去删设备：$nextStep")
+        assertTrue(nextStep.contains("设备列表"), nextStep)
+        assertTrue(nextStep.contains("新的邀请码"), "删完要回 core 取新码重绑：$nextStep")
+        assertFalse(
+            nextStep.contains("同一个码") || all.contains("同一个码"),
+            "这个码已经确定用掉，不许再让用户试同一个码：$all",
+        )
+
+        // 不能出现的话。
+        assertFalse(all.contains("绑定没有成功"), "core 已经绑上了，不许说「绑定没有成功」：$all")
+        assertFalse(all.contains("不是别的服务"), "这不是「连错了服务」，不许让用户去查地址：$all")
     }
 
     // ============================================================ ②b 中断回执
@@ -336,17 +394,27 @@ class AdminBindFormTest : IsolatedPreferencesTest() {
         AdminBindInterruptReceipt.mark()
         assertEquals(AdminBindUnknownReason.Interrupted, AdminBindInterruptReceipt.pendingReason())
 
+        // 2xx 但读不懂回复是第三种来源：core 已经确认绑上，处置是「去删设备」。
+        AdminBindInterruptReceipt.markUnreadableReply()
+        assertEquals(
+            AdminBindUnknownReason.UnreadableReply,
+            AdminBindInterruptReceipt.pendingReason(),
+            "2xx 解析失败要记成 UnreadableReply，而不是笼统的 Interrupted / LostAfterSent",
+        )
+
         AdminBindInterruptReceipt.clear()
         assertNull(AdminBindInterruptReceipt.pendingReason(), "清掉之后没有哪一种")
     }
 
     /**
-     * 两种「结果未知」共用骨架，但「为什么不知道」那半句必须不同，且两者都不能读成一次失败。
+     * 三种「结果未知」共用骨架，但「为什么不知道」那半句必须不同，且都不能读成一次普通失败。
+     * 第三种（2xx 但读不懂回复）更进一步：它连结局都是确定的（core 已绑上），所以下一步也不同。
      */
     @Test
-    fun theTwoKindsOfUnknownEachSayWhyTheyDoNotKnow() {
+    fun theThreeKindsOfUnknownEachSayWhyTheyDoNotKnow() {
         val interruptedHeadline = adminBindUnknownHeadline(AdminBindUnknownReason.Interrupted)
         val lostHeadline = adminBindUnknownHeadline(AdminBindUnknownReason.LostAfterSent)
+        val unreadableHeadline = adminBindUnknownHeadline(AdminBindUnknownReason.UnreadableReply)
         assertEquals(
             adminBindInterruptHeadline(),
             interruptedHeadline,
@@ -367,13 +435,31 @@ class AdminBindFormTest : IsolatedPreferencesTest() {
         assertTrue(lostDetail.contains("邀请码"), "要说清码可能已经用掉：$lostDetail")
         assertTrue(lostDetail.contains("无法判断"), lostDetail)
 
-        // 下一步两种共用（处置相同：先确认），但绝不能出现裸露的「重试」许可。
+        // 第三种不是「不知道」：core 用 2xx 明确说了成功，缺的是本机凭据。所以标题与细节都不能
+        // 再写「无法判断」，否则用户会以为还得先去管理面确认 core 到底成没成。
+        assertEquals(
+            3,
+            setOf(interruptedHeadline, lostHeadline, unreadableHeadline).size,
+            "三种未知的标题必须两两不同：$interruptedHeadline / $lostHeadline / $unreadableHeadline",
+        )
+        assertTrue(unreadableHeadline.contains("凭据"), unreadableHeadline)
+        val unreadableDetail = adminBindUnknownDetail(AdminBindUnknownReason.UnreadableReply)
+        assertTrue(unreadableDetail.contains("2xx"), "要说清 core 返回的是成功状态：$unreadableDetail")
+        assertTrue(unreadableDetail.contains("名额"), "要说清设备占了名额：$unreadableDetail")
+        assertFalse(unreadableDetail.contains("无法判断"), "这一种是确定的，不能说无法判断：$unreadableDetail")
+
+        // 下一步：前两种共用（处置相同：先确认），但绝不能出现裸露的「重试」许可。
         val nextStep = adminBindUnknownNextStep()
         assertTrue(nextStep.contains("不要直接重试"), nextStep)
         assertFalse(
             nextStep.replace("不要直接重试", "").contains("重试"),
             "「重试」只允许出现在否定句里：$nextStep",
         )
+        // 第三种是例外：core 已确定绑上、这个码已确定用掉 —— 不再「确认没登记再试」。
+        val unreadableNextStep = adminBindUnknownNextStep(AdminBindUnknownReason.UnreadableReply)
+        assertNotEquals(nextStep, unreadableNextStep, "确定绑上的处置不能与「可能没成」共用一句")
+        assertTrue(unreadableNextStep.contains("删掉"), unreadableNextStep)
+        assertFalse(unreadableNextStep.contains("同一个码"), unreadableNextStep)
         // 回执卡上的「怎么消失」是单独一句：只有画着「我已确认」按钮的卡片才带它。
         assertTrue(adminBindUnknownDismissNote().contains("我已确认"))
         assertEquals(
