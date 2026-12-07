@@ -9,6 +9,7 @@ import java.io.File
 import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
+import org.gradle.api.tasks.PathSensitivity
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompilationTask
@@ -23,6 +24,11 @@ plugins {
 // CI runs against the public repos only; the module-page E2E needs the
 // private `vade-module-echo` checkout, so it is opt-out there (never silently
 // skipped locally: the property is set only by the CI workflow).
+//
+// B10 · `vade.src.root` 被读的那一个目录。见下面 `inputs.dir(...)`：它必须进任务输入。
+val vadeUnauthorizedTextSources =
+    layout.projectDirectory.dir("src/commonMain/kotlin/vade/ui/destinations")
+
 tasks.withType<Test>().configureEach {
     if (providers.gradleProperty("vade.excludeModulePageE2E").orNull == "true") {
         filter { excludeTestsMatching("*RealCoreModulePageE2ETest*") }
@@ -40,6 +46,16 @@ tasks.withType<Test>().configureEach {
     // 所以不能用 `import` 的方式断言。传绝对路径进去，让测试能定位源码树。
     // 用 `projectDir` 而不是 `rootProject`：composeApp 是唯一有这层测试的模块。
     systemProperty("vade.src.root", layout.projectDirectory.dir("src").asFile.absolutePath)
+    // 上面那条测试**真的读文件**（`<root>/commonMain/kotlin/vade/ui/destinations/*.kt`），
+    // 所以那个目录是这条测试的真实输入，必须声明出来。不声明的话：只改这两个文件里的注释
+    // （字节码不变 → Test 的输入集合不变）时，build cache 会直接复用上一次的 PASS ——
+    // 断言根本没跑，护栏空转。改注释和改常量在同一个提交里时，这个假绿就是不设防的。
+    //
+    // 只声明被读的那一个目录，不是整个 `src`：声明 `src` 会让任何源码改动都让全部 desktop
+    // 测试失效重跑，CI 时间白涨。RELATIVE 让路径相对化，换机器/换 checkout 路径仍能命中缓存。
+    inputs.dir(vadeUnauthorizedTextSources)
+        .withPropertyName("vadeUnauthorizedTextSources")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
 }
 
 
