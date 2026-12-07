@@ -1,7 +1,7 @@
 # B9 · 把 `/admin/bind` 接成可用的 UI（绑定子页 + token 落盘 + adminApi 真接线）
 
 - 分支：`tmp/b9-bind-ui`，基线 `406a0f7`（含 B8 全部成果）
-- 代码提交：`117537f`（纯逻辑 + 19 条测试）→ `d783892`（子页 + ProfileScreen 接线）
+- 代码提交：`117537f`（纯逻辑 + 19 条测试）→ `d783892`（子页 + ProfileScreen 接线）→ `2c5acec`（成功后清空一次性 ticket 与密码）
 - 报告：本文件
 - 本机**没有跑 Gradle**（无 Android SDK / 无 Compose 依赖缓存）。纯逻辑用 `kotlinc 2.4.20` 真编译、JUnit4 真跑：**OK (19 tests)**。Compose 部分只做了语法级编译检查（见“未验证项”）。
 
