@@ -35,8 +35,12 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import vade.ui.UiText
 import vade.ui.admin.AdminApi
+import vade.ui.admin.AdminEndpointPrefs
+import vade.ui.admin.AdminTokenStore
 import vade.ui.admin.HttpAdminApi
 import vade.ui.admin.AdminClient
+import vade.ui.admin.adminTokenProvider
+import vade.ui.admin.isAdminBound
 import vade.ui.buildconfig.VadeBuildConfig
 import vade.ui.data.AdapterProvider
 import vade.ui.data.PairingRuntime
@@ -181,13 +185,31 @@ fun ProfileScreen(
     // 「连接 / 更换 core」同一形态、同一个返回栈。
     var showSkills by remember { mutableStateOf(false) }
     var showMemory by remember { mutableStateOf(false) }
-    // 没有 adminApi 时也要能进页：用一个「空 token」的 client，AdminClient 对空 token
-    // **一个请求都不发**、直接返回 Unauthorized，页面渲染诚实的未授权卡。
-    val effectiveAdminApi = remember(adminApi) {
+    // B9 · 「绑定管理面」也是同一形态的全屏子页（D91）。它是技能页 / 记忆页拿凭据的唯一入口：
+    // 管理面凭据（`Bearer acc_…`）与数据面 cookie 是两套 SessionStore，配对数据面拿不到它。
+    var showAdminBind by remember { mutableStateOf(false) }
+    // B9 · 绑定成功后的重读开关。`AdminEndpointPrefs` / `AdminTokenStore` 是普通偏好存储，
+    // 不是 compose state —— 写完不回读，页面就永远停在这一帧的「未授权」。这里用一个计数当
+    // remember key：绑定成功 → 自增 → endpoint 与 AdminApi 一起重建（技能页 / 记忆页才真的有
+    // token）。只发生在「用户刚绑定成功」这一个时刻，没有心跳、没有轮询。
+    var adminBindingVersion by remember { mutableStateOf(0) }
+    val adminEndpoint = remember(adminBindingVersion) { AdminEndpointPrefs.endpoint() }
+    // 没有 adminApi 时也要能进页：AdminClient 对空 token **一个请求都不发**、直接返回
+    // Unauthorized，页面渲染诚实的未授权卡。
+    //
+    // B9 · 这里以前是 `tokenProvider = { null }` + 占位 baseUrl —— 技能页 / 记忆页永远未授权。
+    // 现在：baseUrl 来自已保存的管理面地址，token 来自 `AdminTokenStore.accessTokenFor(该地址)`
+    // （P1-6：地址不符就返回 null，旧凭据绝不会发给另一台 core）。两者都为空 = 和以前逐字节
+    // 相同的「诚实未授权态」：零请求，不是假数据。
+    val effectiveAdminApi = remember(adminApi, adminEndpoint) {
         adminApi ?: HttpAdminApi(
-            AdminClient(baseUrl = ADMIN_BASE_URL_PLACEHOLDER, tokenProvider = { null }),
+            AdminClient(
+                baseUrl = adminEndpoint?.baseUrl ?: ADMIN_BASE_URL_PLACEHOLDER,
+                tokenProvider = adminTokenProvider(adminEndpoint),
+            ),
         )
     }
+    val adminBound = isAdminBound(adminEndpoint)
     // 读桥：未配对显示「未连接 · 点按配对」，已配对显示实际 endpoint；换 core 后随
     // PairingRuntime.state 刷新（compose state）。
     val coreEndpoint = PairingRuntime.pairedEndpoint
@@ -202,7 +224,7 @@ fun ProfileScreen(
     // 同一语义的别名，SemanticsOwner.isHidden 两个 key 都认 —— 这里保留审计原文的名字。
     // 键盘焦点不在这里承诺：invisibleToUser() 只作用于无障碍树，`focusProperties` 挂在一个
     // 非可聚焦的 Column 上也不会关掉子树焦点（P3：宁可不说，也不留一句假承诺）。
-    val subpageOpen = showAbout || showCoreSwitch || showSkills || showMemory
+    val subpageOpen = showAbout || showCoreSwitch || showSkills || showMemory || showAdminBind
     Box(
         modifier
             .fillMaxSize()
@@ -378,12 +400,15 @@ fun ProfileScreen(
                 // 主目的地恒为四个），而是「我的」下面的全屏子页，与「关于」同一形态。
                 // 没接 adminApi 时入口照样可点：进去是诚实的未授权卡（零网络请求），
                 // 不是灰按钮、也不是假数据 —— 用户至少知道「功能在，但要先绑定设备」。
+                //
+                // B9 · 未绑定时的文案直接指向下面的「绑定管理面」那一行：未授权卡里没有
+                // 第二个出口，这里就是那个出口（同一个返回栈、同一个页面）。
                 skin.ListItem(
                     title = "技能",
                     subtitle = if (effectiveAdminApi.writable) {
                         "列表、审核队列与启停"
                     } else {
-                        "需要管理面凭据 · 点按查看状态"
+                        "需要管理面凭据 · 先去下面「$ADMIN_BIND_TITLE」"
                     },
                     onClick = { showSkills = true },
                 )
@@ -392,9 +417,30 @@ fun ProfileScreen(
                     subtitle = if (effectiveAdminApi.writable) {
                         "列表、晋升与归档"
                     } else {
-                        "需要管理面凭据 · 点按查看状态"
+                        "需要管理面凭据 · 先去下面「$ADMIN_BIND_TITLE」"
                     },
                     onClick = { showMemory = true },
+                )
+                // B9 · 绑定管理面。三种状态各一句，不把「地址存了但没凭据」说成「已绑定」：
+                //  - 已绑定（地址与 token 对得上）→ 显示设备 id，点按可重新绑定 / 换设备；
+                //  - 只有地址 → 说明「还差一次绑定」；
+                //  - 都没有 → 说明未绑定的后果（技能页 / 记忆页会显示未授权）。
+                skin.ListItem(
+                    title = ADMIN_BIND_TITLE,
+                    subtitle = when {
+                        adminBound -> {
+                            val deviceId = AdminTokenStore.load()?.deviceId
+                            val where = adminEndpoint?.baseUrl.orEmpty()
+                            if (deviceId != null) {
+                                "已连接 $where · 设备 $deviceId · 点按重新绑定"
+                            } else {
+                                "已连接 $where · 点按重新绑定"
+                            }
+                        }
+                        adminEndpoint != null -> "地址已保存（${adminEndpoint.baseUrl}），还没有凭据 · 点按绑定"
+                        else -> "未绑定 · 技能页 / 记忆页会显示未授权"
+                    },
+                    onClick = { showAdminBind = true },
                 )
                 // 缺陷⑩ · 不再是灰的占位：未配对 = 配对入口，已配对 = 换一台 core 的入口。
                 skin.ListItem(
@@ -423,7 +469,7 @@ fun ProfileScreen(
             }
             UiText(
                 text = "设置项打开为全屏子页（D91），不做弹层——关于已落地（A5），" +
-                    "连接 / 更换 core 已落地（缺陷⑩），其余随 U1-f。",
+                    "连接 / 更换 core 已落地（缺陷⑩），绑定管理面已落地（B9），其余随 U1-f。",
                 size = 11,
                 color = skin.colors.onSurfaceVariant,
             )
@@ -458,6 +504,20 @@ fun ProfileScreen(
                 api = effectiveAdminApi,
                 onBack = { showMemory = false },
                 contentPadding = contentPadding,
+            )
+        }
+        if (showAdminBind) {
+            // B9 · 同一返回栈口径：Esc / 系统返回先退「绑定管理面」子页。取消 = 一个请求都不发
+            // （提交中的返回由子页自己拦住 —— 它是两跳往返，中途离开会停在中间态）。
+            BackLayer(enabled = showAdminBind, onBack = { showAdminBind = false })
+            AdminBindPage(
+                onBack = { showAdminBind = false },
+                // 绑定成功且凭据真的写下去了：自增版本号 → endpoint 与 AdminApi 重建 →
+                // 这一页的入口文案翻成「已连接 …」、技能页 / 记忆页拿到 Bearer token。
+                onBound = { adminBindingVersion++ },
+                contentPadding = contentPadding,
+                // 地址框初值 = 上次保存的地址（带 scheme，所以重新绑定沿用同一个协议）。
+                initialHost = adminEndpoint?.baseUrl.orEmpty(),
             )
         }
     }
