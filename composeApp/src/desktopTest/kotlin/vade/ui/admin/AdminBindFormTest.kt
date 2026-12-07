@@ -1,0 +1,497 @@
+package vade.ui.admin
+
+import dev.whyoleg.cryptography.CryptographyProvider
+import dev.whyoleg.cryptography.algorithms.EdDSA
+import dev.whyoleg.cryptography.algorithms.SHA256
+import dev.whyoleg.cryptography.algorithms.XDH
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.Headers
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import kotlin.io.encoding.Base64
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import vade.ui.skin.Preferences
+import vade.ui.testutil.IsolatedPreferencesTest
+
+/**
+ * B9 · 绑定表单的**纯逻辑**（[AdminBindForm] → [AdminBindPlan] → 文案 → 落盘 → token 供给）
+ * 逐条验收。
+ *
+ * ## 为什么这些能真跑
+ *
+ * 被测对象（`admin/AdminBindForm.kt`）不 import 任何 `androidx.compose.*`，所以它能和 B8 的
+ * 四个文件一起用 kotlinc 编出来、在 JVM 上跑真断言。Composable 薄壳（`AdminBindPage.kt`）
+ * 不在本文件的覆盖范围内 —— 那条线上的「没编译过」写在交付报告里，不在这里假装。
+ *
+ * ## 最后一条是端到端的
+ *
+ * [aRealBindThroughTheFlowLandsTheTokenOnDisk] 不构造假的 `BindSession` 塞进去，而是让
+ * [AdminBindFlow] 真的走两跳 HTTP（`MockEngine` 扮演 core，含真 Ed25519 `hello_sig`），
+ * 再用 [persistAdminBinding] 落盘，最后用 [AdminTokenStore.accessTokenFor] 取回。
+ * 这是「表单计划里的 baseUrl」与「token 落盘时的 endpoint」之间唯一的对账点：两边差一个
+ * 字符，取回就是 null。
+ */
+class AdminBindFormTest : IsolatedPreferencesTest() {
+
+    // ------------------------------------------------------------------ 夹具
+
+    /** 26 字符，全部取自 core 的 ticket 字母表（排除了 0/O/1/I）。 */
+    private val ticket = "ABCD2345EFGH6789JKLM2345PQ"
+
+    private val password = "correct-horse-battery-staple"
+
+    /** `vade://bind` 里 `h=` 的形态：`host:port`，无 scheme。 */
+    private val uriHost = "192.168.1.10:8444"
+
+    /** `fp8` 的合法形态：16 个 hex。 */
+    private val fp8 = "9f2c4b7e1a3d5c60"
+
+    private val invite = "vade://bind?h=$uriHost&fp=$fp8&t=$ticket&v=1"
+
+    private fun uriForm(
+        invite: String = this.invite,
+        password: String = this.password,
+    ) = AdminBindForm(invite = invite, password = password)
+
+    // ============================================================ ① 输入 → 计划
+
+    @Test
+    fun anInviteLinkBecomesAnHttpsPlanCarryingTheLinksFingerprint() {
+        val plan = assertIs<AdminBindPlan.Ready>(planAdminBind(uriForm()))
+
+        assertEquals(uriHost, plan.host, "host 必须原样来自链接（不含 scheme）")
+        assertEquals(ticket, plan.ticket)
+        assertEquals(password, plan.password)
+        assertEquals(fp8, plan.expectedFp8, "URI 路径必须带上 fp —— 否则指纹钉形同虚设")
+        // 链接不带 scheme；管理面默认 TLS（core 对非回环管理面强制 https）。
+        assertEquals(AdminEndpoint.SCHEME_HTTPS, plan.scheme)
+        assertEquals("https://$uriHost", plan.endpoint?.baseUrl)
+    }
+
+    @Test
+    fun aBareCodeUsesTheAddressFieldAndItsOwnScheme() {
+        // 小写 + 连字符 + 空格：归一化交给 normalizeTicket（B8 已测），这里只确认能进计划。
+        val plan = assertIs<AdminBindPlan.Ready>(
+            planAdminBind(
+                AdminBindForm(
+                    invite = "abcd 2345-efgh-6789-jklm-2345-pq",
+                    host = "http://127.0.0.1:8444",
+                    password = password,
+                ),
+            ),
+        )
+
+        assertEquals(ticket, plan.ticket)
+        assertEquals("127.0.0.1:8444", plan.host)
+        assertEquals(AdminEndpoint.SCHEME_HTTP, plan.scheme, "地址框里写了 http，就用 http")
+        assertNull(plan.expectedFp8, "手输码没有指纹可钉 —— 不许假装有")
+        assertEquals("http://127.0.0.1:8444", plan.endpoint?.baseUrl)
+    }
+
+    @Test
+    fun anAddressWithoutPortFallsBackToTheContractDefault() {
+        val plan = assertIs<AdminBindPlan.Ready>(
+            planAdminBind(AdminBindForm(invite = ticket, host = "core.local", password = password)),
+        )
+        // 缺端口 → 8444（AdminEndpoint.DEFAULT_PORT），不是「原样透传」。
+        assertEquals("core.local:8444", plan.host)
+        assertEquals("http://core.local:8444", plan.endpoint?.baseUrl)
+    }
+
+    @Test
+    fun anEmptyOrUnrecognisableInviteIsRejectedBeforeAnyRequestExists() {
+        val empty = assertIs<AdminBindPlan.Invalid>(planAdminBind(uriForm(invite = "   ")))
+        assertTrue(empty.message.isNotBlank())
+
+        val garbage = assertIs<AdminBindPlan.Invalid>(planAdminBind(uriForm(invite = "hello world")))
+        assertTrue(garbage.message.isNotBlank())
+        assertTrue(
+            garbage.message != empty.message,
+            "「没填」与「填错了」是两件事，文案不能一样（实际：$garbage / $empty）",
+        )
+        // 25 位码：长度不对，既不是 URI 也不是合法 ticket。
+        assertIs<AdminBindPlan.Invalid>(planAdminBind(uriForm(invite = ticket.dropLast(1))))
+    }
+
+    @Test
+    fun aBareCodeWithoutAnAddressIsRejectedNamingTheAddressField() {
+        val plan = assertIs<AdminBindPlan.Invalid>(
+            planAdminBind(AdminBindForm(invite = ticket, host = "  ", password = password)),
+        )
+        assertTrue(plan.message.contains("管理面地址"), "提示必须点名地址框，实际：${plan.message}")
+    }
+
+    @Test
+    fun anIllegalAddressIsRejectedWithTheParsersOwnSentence() {
+        // 提示与解析器同一份规则：[explainAdminEndpoint] 的原话，不是这里另写一句。
+        val badScheme = assertIs<AdminBindPlan.Invalid>(
+            planAdminBind(AdminBindForm(invite = ticket, host = "ftp://core.local:8444", password = password)),
+        )
+        assertEquals(AdminEndpointError.UnsupportedScheme.message, badScheme.message)
+
+        val missingPort = assertIs<AdminBindPlan.Invalid>(
+            planAdminBind(AdminBindForm(invite = ticket, host = "core.local:", password = password)),
+        )
+        assertEquals(AdminEndpointError.MissingPort.message, missingPort.message)
+    }
+
+    @Test
+    fun anEmptyPasswordIsRejectedOnBothPathsAndSaysWhichPathItIs() {
+        val uriPath = assertIs<AdminBindPlan.Invalid>(planAdminBind(uriForm(password = "")))
+        val codePath = assertIs<AdminBindPlan.Invalid>(
+            planAdminBind(AdminBindForm(invite = ticket, host = uriHost, password = "")),
+        )
+        assertTrue(uriPath.message.isNotBlank())
+        assertTrue(codePath.message.isNotBlank())
+        assertTrue(
+            uriPath.message != codePath.message,
+            "链接路径要提醒「链接里的码不是密码」，两条路的文案因此不同",
+        )
+    }
+
+    @Test
+    fun submitReadinessOnlyDependsOnInviteAndPassword() {
+        assertFalse(adminBindReadyToSubmit(AdminBindForm()), "空表单当然不可提交")
+        assertFalse(adminBindReadyToSubmit(AdminBindForm(invite = invite)), "缺密码不可提交")
+        assertFalse(
+            adminBindReadyToSubmit(AdminBindForm(invite = "   ", password = password)),
+            "只有空白不算填了",
+        )
+        // URI 路径不需要地址框。
+        assertTrue(adminBindReadyToSubmit(uriForm()))
+        // 手输码路径：这里也放行，因为地址缺失由 planAdminBind 给出具体提示，
+        // 按钮不该在用户还没看到提示前就灰着（灰按钮解释不了自己）。
+        assertTrue(adminBindReadyToSubmit(AdminBindForm(invite = ticket, password = password)))
+    }
+
+    @Test
+    fun neitherTheFormNorThePlanPrintsItsCredentials() {
+        val formText = uriForm().toString()
+        assertFalse(formText.contains(ticket), "表单 toString 不许带 ticket：$formText")
+        assertFalse(formText.contains(password), "表单 toString 不许带密码：$formText")
+
+        val plan = assertIs<AdminBindPlan.Ready>(planAdminBind(uriForm()))
+        val planText = plan.toString()
+        assertFalse(planText.contains(ticket), "计划 toString 不许带 ticket：$planText")
+        assertFalse(planText.contains(password), "计划 toString 不许带密码：$planText")
+        assertTrue(planText.contains("<redacted>"))
+    }
+
+    // ============================================================ ② 失败文案
+
+    /** 全部十三种错误（十二个 object + 两个 data class 各一份实例）。 */
+    private val allErrors: List<BindError> = listOf(
+        BindError.Unauthorized,
+        BindError.ClockSkew,
+        BindError.DeviceLimit,
+        BindError.SetupLocked,
+        BindError.KeyUnsupported,
+        BindError.Overloaded,
+        BindError.AuthFailed,
+        BindError.OriginMismatch,
+        BindError.FingerprintMismatch,
+        BindError.InvalidArgument,
+        BindError.Network("connection refused"),
+        BindError.Protocol("BIND_UNKNOWN", "core said no"),
+    )
+
+    @Test
+    fun everyBindErrorGetsItsOwnHeadline() {
+        val headlines = allErrors.map(::adminBindErrorHeadline)
+        headlines.forEach { assertTrue(it.isNotBlank(), "标题不能是空句") }
+        assertEquals(
+            headlines.size,
+            headlines.toSet().size,
+            "十三种错误的标题必须两两不同，否则等于把下一步动作抹平：$headlines",
+        )
+        // 三种「看起来都像失败」的错误必须分开（任务书点名要求）。
+        val invalid = adminBindErrorHeadline(BindError.InvalidArgument)
+        val protocol = adminBindErrorHeadline(BindError.Protocol(null, "x"))
+        val network = adminBindErrorHeadline(BindError.Network("x"))
+        assertEquals(3, setOf(invalid, protocol, network).size)
+    }
+
+    @Test
+    fun everyBindErrorGetsAnExecutableNextStep() {
+        val steps = allErrors.map(::adminBindErrorNextStep)
+        steps.forEach { assertTrue(it.isNotBlank(), "每种失败都要有下一步") }
+        assertEquals(steps.size, steps.toSet().size, "下一步不能互相顶替：$steps")
+    }
+
+    @Test
+    fun onlyNetworkAndProtocolCarryRawDetail() {
+        assertEquals("connection refused", adminBindErrorDetail(BindError.Network("connection refused")))
+
+        val protocol = adminBindErrorDetail(BindError.Protocol("BIND_UNKNOWN", "core said no"))
+        assertNotNull(protocol)
+        assertTrue(protocol.contains("BIND_UNKNOWN"), "原始码要留着排障：$protocol")
+        assertTrue(protocol.contains("core said no"))
+
+        // core 没给 code 时不能拼出一个「 · 」开头的怪字符串。
+        assertEquals("no code", adminBindErrorDetail(BindError.Protocol(null, "no code")))
+
+        for (error in allErrors.filterNot { it is BindError.Network || it is BindError.Protocol }) {
+            assertNull(adminBindErrorDetail(error), "$error 不该硬塞技术细节")
+        }
+        assertNull(adminBindErrorDetail(BindError.Network("  ")), "空白消息没有信息量")
+    }
+
+    // ============================================================ ③ 成功文案
+
+    @Test
+    fun settingThePasswordAndVerifyingItAreTwoDifferentSentences() {
+        val first = adminBindSuccessTitle(setupRequired = true)
+        val stepUp = adminBindSuccessTitle(setupRequired = false)
+        assertTrue(first != stepUp)
+        assertTrue(first.contains("设置"), "setup_required=true 是「设定了密码」：$first")
+        assertTrue(stepUp.contains("验证"), "setup_required=false 是「验证了密码」：$stepUp")
+    }
+
+    @Test
+    fun expiryTextOnlyConvertsExactMinutesAndHours() {
+        assertEquals("15 分钟", adminBindExpiryText(900))
+        assertEquals("2 小时", adminBindExpiryText(7200))
+        assertEquals("45 秒", adminBindExpiryText(45), "780 秒不许四舍五入成「13 分钟」")
+        assertEquals("有效期未知", adminBindExpiryText(0))
+    }
+
+    @Test
+    fun theSuccessDetailShowsTheDeviceAndExpiryButNoToken() {
+        val session = BindSession(
+            deviceId = "dev_01",
+            label = "device",
+            accessToken = "acc_live_secret",
+            refreshToken = "ref_live_secret",
+            expiresIn = 900,
+            csrfToken = "csrf_live_secret",
+            setupRequired = true,
+        )
+        val detail = adminBindSuccessDetail(session)
+        assertTrue(detail.contains("dev_01"), detail)
+        assertTrue(detail.contains("15 分钟"), detail)
+        assertFalse(detail.contains("acc_live_secret"), "token 一个字符都不许进 UI：$detail")
+        assertFalse(detail.contains("ref_live_secret"), detail)
+        assertFalse(detail.contains("csrf_live_secret"), detail)
+    }
+
+    // ============================================================ ④ 落盘 + 接线
+
+    private fun session(
+        accessToken: String = "acc_live_secret",
+        expiresIn: Long = 900,
+        deviceId: String = "dev_01",
+        setupRequired: Boolean = true,
+    ) = BindSession(
+        deviceId = deviceId,
+        label = "device",
+        accessToken = accessToken,
+        refreshToken = "ref_live_secret",
+        expiresIn = expiresIn,
+        csrfToken = "csrf_live_secret",
+        setupRequired = setupRequired,
+    )
+
+    private fun httpsPlan(scheme: String = AdminEndpoint.SCHEME_HTTPS) = AdminBindPlan.Ready(
+        host = uriHost,
+        ticket = ticket,
+        password = password,
+        expectedFp8 = fp8,
+        scheme = scheme,
+    )
+
+    @Test
+    fun persistingASuccessKeysTheTokenToExactlyThatEndpoint() {
+        val now = 1_765_000_000L
+        val outcome = persistAdminBinding(session(), httpsPlan(), nowSeconds = now)
+
+        val saved = assertIs<AdminBindPersist.Saved>(outcome)
+        assertEquals("https://$uriHost", saved.tokens.endpoint)
+        assertEquals(now + 900, saved.tokens.expiresAtEpochSeconds, "存的是绝对过期时间，不是剩余秒数")
+
+        // 与 AdminClient 的取 token 入口对账：同址拿得到、异址拿不到。
+        assertEquals("acc_live_secret", AdminTokenStore.accessTokenFor("https://$uriHost"))
+        assertNull(AdminTokenStore.accessTokenFor("https://192.168.1.11:8444"), "异址绝不能拿到凭据")
+
+        // 地址偏好也写了（技能页 / 记忆页的 baseUrl 来自它）。
+        assertEquals("https://$uriHost", AdminEndpointPrefs.endpoint()?.baseUrl)
+
+        // 三个键确实落到存储里（不是只活在返回值里）。
+        val snapshot = (Preferences.store as vade.ui.skin.InMemoryPreferenceStore).snapshot()
+        assertEquals("acc_live_secret", snapshot[AdminTokenStore.KEY_ACCESS_TOKEN])
+        assertEquals("https://$uriHost", snapshot[AdminTokenStore.KEY_ENDPOINT])
+        assertEquals("https://$uriHost", snapshot[AdminEndpointPrefs.KEY_ADMIN_ENDPOINT])
+    }
+
+    @Test
+    fun aBrokenContractIsReportedAsNotSavedAndLeavesNoUsableToken() {
+        // `expires_in = 0` 会被 AdminTokenStore.store 的 require 拒掉（它先于任何写入）。
+        // 绑定本身已经成功（core 侧有记录），所以这里不能崩、不能报「绑定失败」，
+        // 只能降级成「本机没保存」—— 而且落盘表里那一格必须真的是「拿到 null」。
+        val outcome = persistAdminBinding(session(expiresIn = 0), httpsPlan())
+        val notSaved = assertIs<AdminBindPersist.NotSaved>(outcome)
+        assertTrue(notSaved.message.isNotBlank())
+
+        // 中途态：端点写下去了，token 没写 → load() 返回 null（不是半份可用凭据）。
+        assertEquals("https://$uriHost", AdminEndpointPrefs.endpoint()?.baseUrl)
+        assertNull(AdminTokenStore.load())
+        assertNull(AdminTokenStore.accessTokenFor("https://$uriHost"))
+    }
+
+    @Test
+    fun theProviderIsHonestWhenNothingIsBoundAndScopedWhenSomethingIs() {
+        // 没有地址 → 恒 null（AdminClient 对空 token 一个请求都不发 = 诚实的未授权态）。
+        assertNull(adminTokenProvider(null).invoke())
+        assertFalse(isAdminBound(null))
+
+        // 有地址但没绑定 → 依然 null。
+        val endpoint = assertNotNull(parseAdminEndpoint("https://$uriHost"))
+        assertNull(adminTokenProvider(endpoint).invoke())
+        assertFalse(isAdminBound(endpoint))
+
+        // 绑定之后 → 同一个 provider 立刻拿得到（不缓存，所以不需要失效通知）。
+        persistAdminBinding(session(), httpsPlan())
+        assertEquals("acc_live_secret", adminTokenProvider(endpoint).invoke())
+        assertTrue(isAdminBound(endpoint))
+
+        // 换了一台 core：地址不符，provider 必须闭嘴。
+        val other = assertNotNull(parseAdminEndpoint("https://192.168.1.11:8444"))
+        assertNull(adminTokenProvider(other).invoke())
+        assertFalse(isAdminBound(other))
+
+        // clear() 之后同样立刻失效。
+        AdminTokenStore.clear()
+        assertNull(adminTokenProvider(endpoint).invoke())
+    }
+
+    // ============================================================ ⑤ 端到端
+
+    /** core 那一侧的 Ed25519 身份（`identity.py:47-56`）：`hello_sig` 要真签、客户端要真验。 */
+    private val coreKeyPair = runBlocking {
+        CryptographyProvider.Default.get(EdDSA).keyPairGenerator(EdDSA.Curve.Ed25519).generateKey()
+    }
+
+    private val corePub: ByteArray = runBlocking {
+        coreKeyPair.publicKey.encodeToByteArray(EdDSA.PublicKey.Format.RAW)
+    }
+
+    /** `fp8 = SHA-256(core_pub)[:16]` —— 用生产同一个 provider 算，不是写死的字面量。 */
+    private val derivedFp8: String = runBlocking {
+        val digest = CryptographyProvider.Default.get(SHA256).hasher().hash(corePub)
+        digest.joinToString("") { (it.toInt() and 0xFF).toString(16).padStart(2, '0') }.take(16)
+    }
+
+    private val challenge = ByteArray(32) { (it * 7 + 3).toByte() }
+
+    private val fixedNow = 1_765_000_000L
+
+    private val sessionJson = """
+        {"device_id":"dev_e2e","label":"device",
+         "access_token":"acc_e2e_secret","refresh_token":"ref_e2e_secret",
+         "refresh_jti":"jti_1","expires_in":900,"mode":"device",
+         "csrf_token":"csrf_e2e_secret"}
+    """.trimIndent()
+
+    private val serverKexPub: ByteArray = runBlocking {
+        CryptographyProvider.Default.get(XDH).keyPairGenerator(XDH.Curve.X25519)
+            .generateKey().publicKey.encodeToByteArray(XDH.PublicKey.Format.RAW)
+    }
+
+    private suspend fun signHello(kexPub: ByteArray, adminHost: String): String {
+        val ticketHash = CryptographyProvider.Default.get(SHA256).hasher()
+            .hash(ticket.encodeToByteArray())
+            .joinToString("") { (it.toInt() and 0xFF).toString(16).padStart(2, '0') }
+        val message = listOf(
+            "vade-bind-hello-v1",
+            Base64.Default.encode(kexPub),
+            Base64.Default.encode(challenge),
+            ticketHash,
+            adminHost,
+        ).joinToString("\n").encodeToByteArray()
+        val signature = coreKeyPair.privateKey.signatureGenerator().generateSignature(message)
+        return Base64.Default.encode(signature)
+    }
+
+    private suspend fun infoJson(adminHost: String): String = buildJsonObject {
+        put("core_pub", Base64.Default.encode(corePub))
+        put("fp8", derivedFp8)
+        put("kex_pub", Base64.Default.encode(serverKexPub))
+        put("challenge", Base64.Default.encode(challenge))
+        put("setup_required", true)
+        put("expires_at", fixedNow + 600)
+        put("hello_sig", signHello(serverKexPub, adminHost))
+    }.toString()
+
+    /**
+     * 真跑一遍：表单 → 计划 → [AdminBindFlow]（两跳 HTTP，`MockEngine` 扮演 core）→
+     * [persistAdminBinding] → [AdminTokenStore.accessTokenFor]。
+     *
+     * 断言的核心不是「成功了」，而是**地址对账**：`plan.endpoint.baseUrl` 必须与 B8 在请求里
+     * 实际用的 baseUrl 逐字相同，否则 token 存下去之后取不出来（技能页 / 记忆页永远未授权）。
+     */
+    @Test
+    fun aRealBindThroughTheFlowLandsTheTokenOnDisk() = runBlocking {
+        val recorded = mutableListOf<String>()
+        val engine = MockEngine { request ->
+            recorded += "${request.method.value} ${request.url}"
+            val body = when (request.url.encodedPath) {
+                "/admin/bind/info" -> infoJson(adminHost = uriHost)
+                "/admin/bind" -> sessionJson
+                else -> throw AssertionError("unexpected path: ${request.url.encodedPath}")
+            }
+            respond(
+                content = body,
+                status = HttpStatusCode.OK,
+                headers = Headers.build { append(HttpHeaders.ContentType, "application/json") },
+            )
+        }
+        val flow = AdminBindFlow(http = HttpClient(engine), nowSeconds = { fixedNow })
+
+        // 邀请链接里的 fp 与 core 自报的 fp8 一致（夹具里 derivedFp8 就是真 core_pub 的哈希）。
+        val plan = assertIs<AdminBindPlan.Ready>(
+            planAdminBind(uriForm(invite = "vade://bind?h=$uriHost&fp=$derivedFp8&t=$ticket&v=1")),
+        )
+
+        val result = flow.bind(
+            host = plan.host,
+            ticket = plan.ticket,
+            password = plan.password,
+            deviceKeyPair = AdminBindCrypto.generateDeviceKeyPair(),
+            expectedFp8 = plan.expectedFp8,
+            scheme = plan.scheme,
+        )
+        val success = assertIs<BindResult.Success>(result)
+        assertEquals("dev_e2e", success.session.deviceId)
+        assertTrue(success.session.setupRequired, "setup_required=true 要一路带进 BindSession")
+        assertEquals(
+            listOf(
+                "POST https://$uriHost/admin/bind/info",
+                "POST https://$uriHost/admin/bind",
+            ),
+            recorded,
+            "两跳的地址与方法必须与计划里的 baseUrl 逐字一致",
+        )
+
+        val saved = assertIs<AdminBindPersist.Saved>(
+            persistAdminBinding(success.session, plan, nowSeconds = fixedNow),
+        )
+        assertEquals("https://$uriHost", saved.tokens.endpoint, "落盘 endpoint = 计划里的 baseUrl")
+        assertEquals(
+            "acc_e2e_secret",
+            AdminTokenStore.accessTokenFor(plan.endpoint?.baseUrl ?: ""),
+            "用计划自己的 baseUrl 必须取得到 token —— 这就是 ProfileScreen 接线要做的那一步",
+        )
+        assertEquals(fixedNow + 900, saved.tokens.expiresAtEpochSeconds)
+        Unit
+    }
+}

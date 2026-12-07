@@ -1,0 +1,348 @@
+/*
+ * B9 · 绑定表单的**纯逻辑**：草稿 → 一次绑定的计划、结果 → 用户文案、成功 → 凭据落盘。
+ *
+ * ## 为什么这些逻辑不在 Composable 里
+ *
+ * 表单校验、错误文案、落盘顺序都是**可以被判对错**的规则，而 Composable 在本机
+ * （没有 Android SDK / Compose 依赖）编译不了，也就测不了。所以它们全部住在这里：
+ * 不 import 任何 `androidx.compose.*`，只用 commonMain 的纯 Kotlin + 三个 B8 的既有类型。
+ * `destinations/AdminBindPage.kt` 只是一层薄壳：把 `skin.TextField` 的 `value` 写进
+ * [AdminBindForm]，调 [planAdminBind] / [persistAdminBinding]，再把 [adminBindErrorHeadline]
+ * 之类的字符串画出来。
+ *
+ * ## 三层各管一件事
+ *
+ * 1. [planAdminBind] —— **本地校验**（输入形态、地址、密码）。不合法的输入一个请求都不发；
+ *    它返回的 [AdminBindPlan.Invalid] 带一句可以直接显示的人话。
+ * 2. [AdminBindFlow.bind] —— 网络与协议（B8，本棒不改）。它的 [BindError] 是**下一步动作**
+ *    的依据，见 [adminBindErrorHeadline] / [adminBindErrorNextStep]。
+ * 3. [persistAdminBinding] —— 成功之后的落盘（token + 端点）。顺序与失败处理见其 KDoc。
+ *
+ * ## 本棒不做
+ *
+ * - **地址的策略推断**：URI 路径固定 `https`（B8 的默认：core 对非回环管理面强制 TLS，
+ *   邀请链接通常就是给另一台设备用的）。想连本机上的明文管理面，走「只输 26 位码」那条路
+ *   并在地址框里显式写 `http://127.0.0.1:8444` —— 明文的回环白名单在 [AdminBindFlow.bind]
+ *   里，这里不复制第二份。
+ * - token 刷新 / 撤销 / 换设备：后续批次。
+ */
+package vade.ui.admin
+
+/**
+ * 绑定表单的草稿（组合内存里的三个输入框）。
+ *
+ * ## 全部字段都脱敏
+ *
+ * 邀请链接里含 ticket（单次凭据）、地址里可能带内网主机名、密码是密码 —— 三者都不该出现在
+ * 日志 / 崩溃上报里。`data class` 默认 `toString()` 会把它们原样打出来，所以这里显式覆盖。
+ * 字段本身仍是 `val`（`copy()` 是唯一的修改方式，正好适合表单）。
+ */
+data class AdminBindForm(
+    /** 粘贴的 `vade://bind?…` 邀请链接，或手输的 26 位码。 */
+    val invite: String = "",
+    /** 手输 26 位码时的管理面地址（`host[:port]` 或带 scheme 的 `http://host:port`）。 */
+    val host: String = "",
+    /** 管理员密码（首次设置 = 新密码；已有绑定 = 当前密码）。 */
+    val password: String = "",
+) {
+    override fun toString(): String =
+        "AdminBindForm(invite=<redacted>, host=$host, password=<redacted>)"
+}
+
+/**
+ * 一次绑定尝试的**本地计划**：要么可以发请求，要么在本地就被拒掉。
+ *
+ * 名字是 Plan 而不是 Request：它只是「这次要用哪些参数去调 [AdminBindFlow.bind]」，
+ * 一个字节都还没发出去。
+ */
+sealed interface AdminBindPlan {
+
+    /**
+     * 可以提交。[host] 与 [scheme] 是分开的两个字段，因为 [AdminBindFlow.bind] 的签名就是
+     * 分开的（`host` 不带 scheme）；[endpoint] 把它们拼回 `AdminClient` 用的根地址。
+     */
+    data class Ready(
+        /** `host:port`（IPv6 带方括号；缺端口补 8444，已由 [parseAdminEndpoint] 规范化）。 */
+        val host: String,
+        /** 26 字符 ticket（已归一化）。 */
+        val ticket: String,
+        val password: String,
+        /**
+         * 只来自邀请链接的指纹。手输 26 位码时为 `null` —— 没有可钉的值，不能假装有
+         * （见 [BindError.FingerprintMismatch] 与 B8 的「只剩 TLS」说明）。
+         */
+        val expectedFp8: String?,
+        /** 只能是 `http` / `https`。 */
+        val scheme: String,
+    ) : AdminBindPlan {
+
+        /**
+         * 这次绑定对应的管理面根地址（`scheme://host:port`，无尾斜杠）。
+         *
+         * 与 [AdminBindFlow.bind] 内部算 `baseUrl` 的表达式同构（`parseAdminEndpoint(host)
+         * .copy(scheme = …).baseUrl`）—— 这是 token 落盘与 `AdminClient` 之间唯一的对账点，
+         * 两边必须逐字相同，[AdminTokenStore.accessTokenFor] 才认得出来。
+         *
+         * `null` 只可能在 [host] 被外部改坏时出现（[planAdminBind] 只会产出合法 host）。
+         */
+        val endpoint: AdminEndpoint? get() = parseAdminEndpoint(host)?.copy(scheme = scheme)
+
+        override fun toString(): String =
+            "Ready(host=$host, scheme=$scheme, expectedFp8=$expectedFp8, " +
+                "ticket=<redacted>, password=<redacted>)"
+    }
+
+    /** 本地校验失败；[message] 是可以直接显示的那一句（不含任何凭据）。 */
+    data class Invalid(val message: String) : AdminBindPlan
+}
+
+/**
+ * 表单 → [AdminBindPlan]。
+ *
+ * 分流只有一处：邀请链接走 URI 路径（host / 指纹都来自链接），裸 26 位码走手输路径
+ * （host 来自地址框）。两条路的输入都在这里被 [parseBindInput] / [parseAdminEndpoint]
+ * 重新校验 —— UI 的 `enabled` 只是提前把按钮置灰，**不是**安全边界。
+ *
+ * 校验顺序 = 字段顺序（链接 → 地址 → 密码），这样用户一次只看到一条提示，改完再看下一条。
+ *
+ * @return [AdminBindPlan.Invalid] 且**一个请求都不会发**；合法则 [AdminBindPlan.Ready]。
+ */
+fun planAdminBind(form: AdminBindForm): AdminBindPlan {
+    val invite = form.invite.trim()
+    if (invite.isEmpty()) {
+        return AdminBindPlan.Invalid("先粘贴邀请链接，或输入 26 位码")
+    }
+    val parsed = parseBindInput(invite) ?: return AdminBindPlan.Invalid(
+        "这串内容既不是 vade://bind 邀请链接，也不是 26 位码（字母表里没有 0 / O / 1 / I）",
+    )
+
+    val host: String
+    val ticket: String
+    val expectedFp8: String?
+    val scheme: String
+    when (parsed) {
+        is BindInput.FromUri -> {
+            // 链接不带 scheme；管理面默认 TLS（core 对非回环管理面强制 https）。
+            host = parsed.uri.host
+            ticket = parsed.uri.ticket
+            expectedFp8 = parsed.uri.fp8
+            scheme = AdminEndpoint.SCHEME_HTTPS
+        }
+        is BindInput.TicketOnly -> {
+            val rawHost = form.host.trim()
+            if (rawHost.isEmpty()) {
+                return AdminBindPlan.Invalid("手输 26 位码时，还要填管理面地址（例如 192.168.1.10:8444）")
+            }
+            // explainAdminEndpoint 与解析器同一份规则 —— 提示不可能与真实校验漂移。
+            val endpoint = parseAdminEndpoint(rawHost) ?: return AdminBindPlan.Invalid(
+                explainAdminEndpoint(rawHost) ?: "管理面地址不合法",
+            )
+            host = endpoint.baseUrl.substringAfter("://")
+            ticket = parsed.ticket
+            expectedFp8 = null
+            scheme = endpoint.scheme
+        }
+    }
+
+    if (form.password.isEmpty()) {
+        return AdminBindPlan.Invalid(
+            if (expectedFp8 == null) "请输入管理员密码" else "请输入管理员密码（邀请链接里的码只是凭据，不是密码）",
+        )
+    }
+    return AdminBindPlan.Ready(
+        host = host,
+        ticket = ticket,
+        password = form.password,
+        expectedFp8 = expectedFp8,
+        scheme = scheme,
+    )
+}
+
+/**
+ * 「开始绑定」按钮是否可点（纯 UI 提示，不是安全边界 —— 真正的校验在 [planAdminBind]）。
+ *
+ * 只看两个必填项：链接/码非空、密码非空。地址框在 URI 路径下可以空着，所以不参与。
+ */
+fun adminBindReadyToSubmit(form: AdminBindForm): Boolean =
+    form.invite.isNotBlank() && form.password.isNotEmpty()
+
+// ------------------------------------------------------------------ 失败文案
+/**
+ * 失败标题：一句人话，说明**发生了什么**。
+ *
+ * 一条 [BindError] 一句，互不可替换 —— 合成一句「绑定失败」等于把「改系统时间」「去删设备」
+ * 「换版本」三种完全不同的下一步抹平（B8 的 KDoc 逐条写了原因）。三种必须分开的是
+ * [BindError.InvalidArgument]（我们发的请求被拒）、[BindError.Protocol]（对方响应不符契约）、
+ * [BindError.Network]（根本没连上）。
+ */
+fun adminBindErrorHeadline(error: BindError): String = when (error) {
+    BindError.Unauthorized -> "密码不对，或者这个码已经用过 / 过期了"
+    BindError.ClockSkew -> "本机时间与 core 相差太多"
+    BindError.DeviceLimit -> "这台 core 上已经绑满了 5 台设备"
+    BindError.SetupLocked -> "另一台设备正在同时完成首次设置"
+    BindError.KeyUnsupported -> "这台 core 不接受本机的设备密钥算法"
+    BindError.Overloaded -> "core 正忙，暂时拒绝了这次请求"
+    BindError.AuthFailed -> "密码尝试次数太多，core 暂时拒绝登录"
+    BindError.OriginMismatch -> "core 拒绝了这次请求的来源地址（Host 不匹配）"
+    BindError.FingerprintMismatch -> "这台 core 的指纹与邀请链接里的不一致"
+    BindError.InvalidArgument -> "core 说请求格式不对（客户端侧问题）"
+    is BindError.Network -> "网络不通：没连上 core"
+    is BindError.Protocol -> "core 的响应不符合预期"
+}
+
+/**
+ * 下一步动作：每种失败都必须有**可执行**的那一步（[BindError.Overloaded] 除外 —— 它唯一
+ * 正确的动作就是等，写「稍后重试」比编一个「联系管理员」诚实）。
+ */
+fun adminBindErrorNextStep(error: BindError): String = when (error) {
+    BindError.Unauthorized ->
+        "下一步：回 core 重新取一个邀请链接（或 26 位码），并确认管理员密码没抄错。"
+    BindError.ClockSkew ->
+        "下一步：把本机时间调准（与 core 相差要在 120 秒以内），然后重试。"
+    BindError.DeviceLimit ->
+        "下一步：先在 core 的管理面删掉一台不再使用的设备，再回来绑定。"
+    BindError.SetupLocked ->
+        "下一步：等另一台设备把首次设置做完（通常十几秒），再点一次「开始绑定」。"
+    BindError.KeyUnsupported ->
+        "下一步：确认客户端与 core 都是最新版本；这通常是两端版本不匹配。"
+    BindError.Overloaded ->
+        "下一步：等一会儿（限流窗口过去）再点「开始绑定」。"
+    BindError.AuthFailed ->
+        "下一步：等几分钟再试；如果一直失败，先在 core 的管理面用密码登录一次。"
+    BindError.OriginMismatch ->
+        "下一步：核对填的地址与 core 配置里的 core.admin_host 是否一致（含端口）。"
+    BindError.FingerprintMismatch ->
+        "下一步：链接可能被改过、或者连到了另一台机器 —— 从 core 重新取一个邀请链接。"
+    BindError.InvalidArgument ->
+        "下一步：重试没用，把客户端升到最新版本；仍失败请带上错误码反馈。"
+    is BindError.Network ->
+        "下一步：检查地址 / 端口、core 是否在运行、防火墙是否放行，然后重试。"
+    is BindError.Protocol ->
+        "下一步：确认这个地址上跑的是 Vade core（不是别的服务），必要时升级 core。"
+}
+
+/**
+ * 失败的技术细节（给排障用，永远在标题下面以小字显示）。
+ *
+ * 只对 [BindError.Network] / [BindError.Protocol] 有值：前者带传输层原话，后者带 core 的
+ * 原始错误码（可能为 null）与文案。其余错误码的 `message` 都是给不同场景写的，硬塞一句
+ * core 的英文原文只会把「改系统时间」这类动作盖掉。
+ *
+ * 两个来源都已被 B8 截到 300 字符以内、且不含凭据（[AdminBindFlow.bind] 的
+ * `errorOf` / `HttpOutcome.Transport`）。
+ */
+fun adminBindErrorDetail(error: BindError): String? = when (error) {
+    is BindError.Network -> error.message.takeIf { it.isNotBlank() }
+    is BindError.Protocol -> buildString {
+        error.code?.takeIf { it.isNotBlank() }?.let { append(it).append(" · ") }
+        append(error.message)
+    }.takeIf { it.isNotBlank() }
+    else -> null
+}
+
+// ------------------------------------------------------------------ 成功文案
+/**
+ * 成功标题。**两种成功不是同一件事**：
+ *
+ * - `setupRequired = true` —— 这次绑定顺带**设定**了管理员密码（core 的首次初始化）；
+ * - `setupRequired = false` —— 用的是**已有**密码，只做了一次 step-up 验证。
+ *
+ * 把两者合成一句「绑定成功」，用户就不知道自己的密码到底被改没被改（首次设置时输错一个
+ * 字符 = 一个谁都不知道的管理员密码）。
+ */
+fun adminBindSuccessTitle(setupRequired: Boolean): String =
+    if (setupRequired) {
+        "已设置管理员密码，并绑定这台设备"
+    } else {
+        "已验证管理员密码，并绑定这台设备"
+    }
+
+/** 成功副标题：设备 id + 凭据有效期。token 本身一个字符都不显示。 */
+fun adminBindSuccessDetail(session: BindSession): String =
+    "设备 ${session.deviceId}（${session.label}）· 凭据 ${adminBindExpiryText(session.expiresIn)} 后过期"
+
+/**
+ * `expires_in`（秒）→ 人话。整分 / 整点才换单位，其它情况原样报秒数 —— 四舍五入成
+ * 「15 分钟」而实际是 780 秒，就是一条假信息。
+ */
+fun adminBindExpiryText(expiresIn: Long): String = when {
+    expiresIn <= 0L -> "有效期未知"
+    expiresIn % 3600L == 0L -> "${expiresIn / 3600} 小时"
+    expiresIn % 60L == 0L -> "${expiresIn / 60} 分钟"
+    else -> "$expiresIn 秒"
+}
+
+// ---------------------------------------------------------------- 落盘与接线
+/** [persistAdminBinding] 的结局。写盘失败不该掀掉一次**已经成功**的绑定。 */
+sealed interface AdminBindPersist {
+
+    /** 凭据与端点都写下去了；[tokens] 就是实际写入的那一份记录。 */
+    data class Saved(val tokens: AdminTokens) : AdminBindPersist
+
+    /** 写盘失败。绑定本身已经成功（core 侧已建记录），只是本机这次启动不记得。 */
+    data class NotSaved(val message: String) : AdminBindPersist
+}
+
+/**
+ * 绑定成功后落盘：**先**记端点，**再**记 token。
+ *
+ * ## 顺序的理由
+ *
+ * [AdminTokenStore.store] 自己也是先写 endpoint（它那条注释写得很清楚：endpoint 是「这份
+ * token 属于谁」的判断依据）。这里在其前面再加 [AdminEndpointPrefs.storeEndpoint]，是为了让
+ * 「有凭据」与「有地址」在任意中断点都保持一致的可解释态：
+ *
+ * | 中断点 | 结果 |
+ * |---|---|
+ * | 端点都没写 | 两个偏好都是空的 → 未绑定态（零请求） |
+ * | 端点写了、token 写了一半 | [AdminTokenStore.load] 缺键即返回 `null` → 未授权态（零请求） |
+ * | 都写了 | `accessTokenFor(endpoint.baseUrl)` 拿到 token |
+ *
+ * 任何一格都不会出现「拿 A 的 token 发给 B」（[AdminTokens.endpoint] 的 P1-6 契约）。
+ *
+ * ## 不吞掉失败
+ *
+ * 写盘失败（[AdminTokenStore.store] 的 `require` / 存储实现抛异常）返回
+ * [AdminBindPersist.NotSaved]，UI 显示一句「core 侧已绑定，但本机没能保存凭据」。**不要**把它
+ * 变回「绑定失败」：core 那边设备已经建好了，用户需要知道的是「这次启动不记得，重启要重来」，
+ * 而不是「再点一次」。
+ */
+fun persistAdminBinding(
+    session: BindSession,
+    plan: AdminBindPlan.Ready,
+    nowSeconds: Long = epochNowSeconds(),
+): AdminBindPersist {
+    val endpoint = plan.endpoint
+        ?: return AdminBindPersist.NotSaved("地址无法规范化（'${plan.host}'），凭据没有保存")
+    return try {
+        AdminEndpointPrefs.storeEndpoint(endpoint)
+        AdminBindPersist.Saved(AdminTokenStore.store(session, endpoint.baseUrl, nowSeconds))
+    } catch (t: Throwable) {
+        // 存储实现（三端 Preferences）可能抛；绑定已经成功，这里只降级成「没保存」。
+        AdminBindPersist.NotSaved(t.message?.take(200) ?: "本机存储不可用")
+    }
+}
+
+/**
+ * `AdminClient` 该用的 `tokenProvider`。
+ *
+ * 这是 [AdminTokens.endpoint] 的 P1-6 契约在 UI 侧的**唯一**落点：
+ *  - [endpoint] 为 `null`（没存过地址）→ 恒 `null` → `AdminClient` 对空 token **一个请求都
+ *    不发**，技能页 / 记忆页保持诚实的未授权态（这条契约不能被接线破坏）；
+ *  - 地址不符（用户把地址改成了另一台 core）→ [AdminTokenStore.accessTokenFor] 返回 `null`，
+ *    旧凭据不会被发给新地址。
+ *
+ * 每次调用都重读偏好、**不缓存**：`clear()` / 换端点之后不需要额外的失效通知。
+ */
+fun adminTokenProvider(endpoint: AdminEndpoint?): () -> String? = {
+    endpoint?.let { AdminTokenStore.accessTokenFor(it.baseUrl) }
+}
+
+/**
+ * 有没有一份**可用**的绑定：地址存了，且凭据属于这个地址。
+ *
+ * 只用来决定文案（「已绑定 / 未绑定」）与技能页 / 记忆页入口的副标题，**不**代替
+ * [adminTokenProvider] —— 后者才是发请求时的判断。
+ */
+fun isAdminBound(endpoint: AdminEndpoint?): Boolean =
+    endpoint != null && AdminTokenStore.accessTokenFor(endpoint.baseUrl) != null
