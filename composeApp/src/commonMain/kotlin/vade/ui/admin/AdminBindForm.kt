@@ -389,6 +389,7 @@ sealed interface AdminBindPersist {
  * |---|---|
  * | `storeEndpoint` 就失败 | 地址偏好保持旧值（或没有）→ 凭据至多是旧的、与旧地址配对 → 零请求 |
  * | 地址写成新的、`store` 发现半写 | 凭据五个键被 `clear()` → `load()` = `null` → 零请求；本函数返回 [AdminBindPersist.NotSaved] |
+ * | 凭据写到一半进程被杀 | `store` 写前已 `clear()` 整条旧记录 → 盘上是「部分键」→ `load()` = `null` → 零请求（代价：这次绑定不记得，重启重绑） |
  * | 地址、凭据都写了且回读一致 | `accessTokenFor(endpoint.baseUrl)` 拿到 token |
  *
  * 第二种是唯一「地址是新的、凭据是空的」的组合：用户看到的是「地址已记下，凭据没存住，
