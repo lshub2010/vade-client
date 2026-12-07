@@ -4,6 +4,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /**
@@ -58,18 +59,23 @@ class AdminUnauthorizedTextTest {
             ?: error("需要 -Dvade.src.root=<composeApp/src>，否则读不到源码")
         for (file in listOf("SkillsScreen.kt", "MemoryScreen.kt")) {
             val src = java.io.File(root, "commonMain/kotlin/vade/ui/destinations/$file").readText()
-            assertTrue(
-                "ADMIN_UNAUTHORIZED_TEXT_NO_ENTRY" in src,
-                "$file 必须引用本文件的常量，不能自己抄一份字面量（抄了就会漂移）",
-            )
-            // 只查 `const val` 定义行 —— 注释里解释「旧文案为什么错」是正常的，不该被误伤。
-            val literalLines = src.lines().filter { it.contains("const val") && it.contains("UNAUTHORIZED_TEXT") }
-            for (line in literalLines) {
-                assertFalse(
-                    "请在 core 的管理面" in line,
-                    "$file 的常量里还有 B10 之前的过时文案：$line",
-                )
+            // 必须找到 `const val X_UNAUTHORIZED_TEXT = ...` 这一行，并断言它的**值**就是
+            // 本文件的常量名。
+            //
+            // 为什么不能只写 `"ADMIN_UNAUTHORIZED_TEXT_NO_ENTRY" in src`：那个文件顶部还有
+            // `import vade.ui.admin.ADMIN_UNAUTHORIZED_TEXT_NO_ENTRY`，import 行永远含这个
+            // 字符串 —— 于是常量被翻成 WITH_ENTRY、或被抄成旧字面量，断言都还是绿的。
+            // 这是实测出来的假绿（三种改法里两种抓不到），不是理论担心。
+            val defLine = src.lines().firstOrNull {
+                it.trimStart().startsWith("const val") && it.contains("UNAUTHORIZED_TEXT")
             }
+            assertNotNull(defLine, "$file 里找不到 UNAUTHORIZED_TEXT 常量定义行")
+            val value = defLine.substringAfter("=").trim()
+            assertEquals(
+                "ADMIN_UNAUTHORIZED_TEXT_NO_ENTRY",
+                value,
+                "$file 的常量值必须是本文件的常量名（各抄一份字面量必然漂移）：$defLine",
+            )
         }
     }
 }
