@@ -241,7 +241,7 @@ fun adminBindErrorNextStep(error: BindError): String = when (error) {
     BindError.ClockSkew ->
         "下一步：把本机时间调准（与 core 相差要在 120 秒以内），然后重试。"
     BindError.DeviceLimit ->
-        "下一步：先在 core 的管理面删掉一台不再使用的设备，再回来绑定。"
+        "下一步：先在 core 的管理面吊销一台不再使用的设备，再回来绑定。"
     BindError.SetupLocked ->
         "下一步：等另一台设备把首次设置做完（通常十几秒），再点一次「开始绑定」。"
     BindError.KeyUnsupported ->
@@ -269,7 +269,7 @@ fun adminBindErrorNextStep(error: BindError): String = when (error) {
         // 第二跳：**不能**写「重试」。见 [adminBindUnknownNextStep]。
         BindError.Network.Stage.AfterBindSent -> adminBindUnknownNextStep()
     }
-    // core 已经绑上了，只是本机没有凭据：唯一有效的动作是去管理面删掉那台已登记的设备，再用
+    // core 已经绑上了，只是本机没有凭据：唯一有效的动作是去管理面吊销那台已登记的设备，再用
     // **新的**邀请码重绑。这个码已经确定被消费，所以连「确认没登记再用同一个码」都不该写。
     //
     // `setupRequired` 决定要不要补「密码已生效」那半句：首绑时 core 在设备入册之前就写下了
@@ -337,7 +337,7 @@ enum class AdminBindUnknownReason {
      *
      * 与 [LostAfterSent] 不同：core 的回复**到了**，而且明确表示成功（ticket 已消费、设备已
      * 登记、token 已签发）。缺的只是本机的凭据。所以文案不能停在「结果未知 / 先去确认」——
-     * 用户要做的确定动作是**去管理面删掉那台刚登记的设备**（它占了一个名额且本机用不了），
+     * 用户要做的确定动作是**去管理面吊销那台刚登记的设备**（它占了一个名额且本机用不了），
      * 再用新的邀请码重绑。
      */
     UnreadableReply,
@@ -410,16 +410,27 @@ fun adminBindUnknownNextStep(
     // 不写 `else` —— 新增成员时必须由人回答它该走哪一句。
     null, AdminBindUnknownReason.Interrupted, AdminBindUnknownReason.LostAfterSent ->
         "下一步：不要直接重试（这个码可能已经用掉，再点只会得到「码已用过」这种误导人的报错）。" +
-            "先到 core 管理面确认设备列表：已登记就删掉那台设备、回 core 取一个新的邀请链接；" +
+            "先到 core 管理面确认设备列表：已登记就吊销那台设备、回 core 取一个新的邀请链接；" +
             "确认没有登记，才可以用同一个码再试一次。"
 }
 
 /**
- * 「core 已经绑上，本机没有凭据」的下一步：**删掉刚登记的那台设备**，再用**新码**重绑。
+ * 「core 已经绑上，本机没有凭据」的下一步：**吊销刚登记的那台设备**，再用**新码**重绑。
  *
- * 三件事都要说：设备已登记（占名额）、那个码已经确定用掉（别再拿它试）、删完怎么回来。
+ * 三件事都要说：设备已登记（占名额）、那个码已经确定用掉（别再拿它试）、吊销完怎么回来。
  * 升级客户端放在最后：解析失败常常就是客户端版本旧，但它是「反复出现时」的修法，不是用户
  * 现在必须做的第一步。
+ *
+ * ## 为什么必须给出 CLI 路径（b23）
+ *
+ * 管理面有两种形态：Vade App 里（device 会话）设备行有「吊销」按钮；浏览器里是**只读会话** ——
+ * `DevicesCard` 的按钮按 `readOnly` 不渲染，`app.py` 的 `guard()` 对浏览器的非 GET 一律
+ * `403 READ_ONLY_SESSION`（吊销不在豁免表里）。所以「到设备列表吊销」对只有浏览器的用户是一条
+ * 死路：看不到按钮，也调不动接口。CLI 是那种情况下唯一能走通的出口，但它要求 core 已停服
+ * （`cli.py` 的 `_require_not_running`）—— 不写清这一点，用户会以为命令坏了。
+ *
+ * 设备 id 就从设备列表拿：列表里显示的 fp8 与 `device_id` 是同一个值（都是
+ * `sha256(pubkey)[:16]`，见 `devices.py` 的 `add()`），去掉分组空格即可。
  *
  * ## [setupRequired] 决定要不要说「密码已经生效」
  *
@@ -436,8 +447,13 @@ fun adminBindUnknownNextStep(
  */
 private fun adminBindUnreadableNextStep(setupRequired: Boolean): String = buildString {
     append(
-        "下一步：到 core 管理面的设备列表，找到刚登记的那台设备并删掉它（它已经占了 5 个名额之一，" +
+        "下一步：到 core 管理面的设备列表，找到刚登记的那台设备并吊销它（它已经占了 5 个名额之一，" +
             "留着也不能用）；然后回 core 取一个新的邀请码重新绑定 —— 刚才那个码已经确定用掉了。",
+    )
+    append(
+        "如果手里只有浏览器（只读会话的设备列表里没有吊销按钮），就在 core 那台机器上停掉 core 服务，" +
+            "再跑 `vade admin revoke-device --id <设备 id>`，最后重新启动 —— 服务还在跑时这条命令会直接" +
+            "报错。设备 id 就是设备列表里显示的 fp8，去掉空格。",
     )
     if (setupRequired) {
         append(
@@ -502,7 +518,7 @@ fun adminBindInterruptNextStep(): String =
  * core 上留下了痕迹，而本机什么都没有。用户要做的动作（去管理面删设备、取新码重绑）是**过一会儿
  * 才做**的事：他很可能先关页、回头再进来 —— 那张当次的失败卡早就随组合消失了，页面看起来像
  * 「什么都没发生」，他于是拿同一个码再点一次，得到「码已用过」。回执带上
- * [AdminBindUnknownReason.UnreadableReply] 的文案，把「已登记、去删掉」重新摆出来。
+ * [AdminBindUnknownReason.UnreadableReply] 的文案，把「已登记、去吊销」重新摆出来。
  *
  * ## 边界（不要高估它）
  *

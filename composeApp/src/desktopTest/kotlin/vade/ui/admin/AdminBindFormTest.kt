@@ -328,7 +328,9 @@ class AdminBindFormTest : IsolatedPreferencesTest() {
      *
      * 1. core 那边已经绑成功（设备已登记、占了一个名额）；
      * 2. 本机没有 token / 凭据（所以现在用不了）；
-     * 3. 下一步：去管理面**设备列表**找到刚登记的那台、**删掉**它，再用**新的邀请码**重绑。
+     * 3. 下一步：去管理面**设备列表**找到刚登记的那台、**吊销**它，再用**新的邀请码**重绑。
+     *    浏览器形态的管理面没有吊销按钮（只读会话，接口也会 403），所以文案还必须给出
+     *    「停掉 core → `vade admin revoke-device --id <设备 id>` → 重新启动」这条唯一能走通的路。
      *
      * 同时钉住两句**不能**出现的话：「绑定没有成功」（假的，core 已经绑上了）与
      * 「确认是不是 Vade core」（用户会去查一个根本没问题的地址）。
@@ -354,14 +356,23 @@ class AdminBindFormTest : IsolatedPreferencesTest() {
         assertTrue(all.contains("名额"), "要说清这台设备占了一个名额：$all")
         // ② 本机没有凭据。
         assertTrue(all.contains("凭据"), "要说清本机没拿到凭据：$all")
-        // ③ 下一步可执行：删设备 + 用新邀请码重绑。
-        assertTrue(nextStep.contains("删掉"), "下一步必须让用户去删设备：$nextStep")
+        // ③ 下一步可执行：吊销设备 + 用新邀请码重绑。
+        assertTrue(nextStep.contains("吊销"), "下一步必须让用户去吊销设备：$nextStep")
         assertTrue(nextStep.contains("设备列表"), nextStep)
-        assertTrue(nextStep.contains("新的邀请码"), "删完要回 core 取新码重绑：$nextStep")
+        assertTrue(nextStep.contains("新的邀请码"), "吊销完要回 core 取新码重绑：$nextStep")
         assertFalse(
             nextStep.contains("同一个码") || all.contains("同一个码"),
             "这个码已经确定用掉，不许再让用户试同一个码：$all",
         )
+
+        // ④ 浏览器形态的管理面没有吊销按钮（只读会话 + 接口 403）：必须给出真能走通的 CLI 路径，
+        //    并说清它要求先停服 —— 否则用户会以为命令坏了。
+        assertTrue(nextStep.contains("浏览器"), "要覆盖「只有浏览器」的用户：$nextStep")
+        assertTrue(nextStep.contains("revoke-device"), "必须写出真正可执行的命令：$nextStep")
+        assertTrue(nextStep.contains("--id"), "命令必须带设备 id：$nextStep")
+        assertTrue(nextStep.contains("停"), "必须先停掉 core，否则 CLI 会报错：$nextStep")
+        assertTrue(nextStep.contains("fp8"), "要说清设备 id 从哪里拿：$nextStep")
+        assertFalse(nextStep.contains("删掉"), "统一用「吊销」（与管理面按钮一致）：$nextStep")
 
         // 不能出现的话。
         assertFalse(all.contains("绑定没有成功"), "core 已经绑上了，不许说「绑定没有成功」：$all")
@@ -400,7 +411,7 @@ class AdminBindFormTest : IsolatedPreferencesTest() {
 
         // 首绑：必须点名「密码已生效」，并说清下次重绑要用它验证。
         assertTrue(firstCopy.contains("密码"), "首绑必须说清密码的去向：$firstCopy")
-        assertTrue(firstCopy.contains("已经生效"), "首绑必须说密码已经生效：$firstCopy")
+        assertTrue(firstCopy.contains("密码已经生效"), "首绑必须说密码已经生效：$firstCopy")
         assertTrue(firstCopy.contains("重绑"), "要说清下次重绑用它验证：$firstCopy")
         assertFalse(
             firstCopy.replace("别换一个", "").contains("换一个密码"),
@@ -411,13 +422,16 @@ class AdminBindFormTest : IsolatedPreferencesTest() {
         assertFalse(stepUpCopy.contains("密码"), "step-up 没改密码，提它就是假消息：$stepUpCopy")
         assertNotEquals(firstCopy, stepUpCopy, "两版文案不能是同一句")
 
-        // 两版共同的部分：仍然是「删设备 + 取新码重绑」，且破折号后指的是**刚才**那个码
+        // 两版共同的部分：仍然是「吊销设备 + 取新码重绑」，且破折号后指的是**刚才**那个码
         // （「这次这个码」紧跟「新的邀请码」，读起来像在说新码 —— b19 P2-5）。
         for (copy in listOf(firstCopy, stepUpCopy)) {
-            assertTrue(copy.contains("删掉"), copy)
+            assertTrue(copy.contains("吊销"), copy)
             assertTrue(copy.contains("新的邀请码"), copy)
             assertTrue(copy.contains("刚才那个码"), "要说「刚才那个码」：$copy")
             assertFalse(copy.contains("这次这个码"), "这个码已经用掉，指代必须明确：$copy")
+            // 浏览器形态唯一能走通的路：CLI 吊销，且必须先停服。
+            assertTrue(copy.contains("revoke-device"), "两版都要给出 CLI 命令：$copy")
+            assertTrue(copy.contains("停"), "两版都要说明先停服：$copy")
         }
     }
 
@@ -561,7 +575,8 @@ class AdminBindFormTest : IsolatedPreferencesTest() {
         // 第三种是例外：core 已确定绑上、这个码已确定用掉 —— 不再「确认没登记再试」。
         val unreadableNextStep = adminBindUnknownNextStep(AdminBindUnknownReason.UnreadableReply)
         assertNotEquals(nextStep, unreadableNextStep, "确定绑上的处置不能与「可能没成」共用一句")
-        assertTrue(unreadableNextStep.contains("删掉"), unreadableNextStep)
+        assertTrue(unreadableNextStep.contains("吊销"), unreadableNextStep)
+        assertTrue(unreadableNextStep.contains("revoke-device"), "回执卡也要给出 CLI 出口")
         assertFalse(unreadableNextStep.contains("同一个码"), unreadableNextStep)
         // 回执卡走同一个入口，所以「首绑 → 密码已生效」这条也要能从它拿到（页面把回执里记的
         // pendingSetupRequired() 传进来）。
