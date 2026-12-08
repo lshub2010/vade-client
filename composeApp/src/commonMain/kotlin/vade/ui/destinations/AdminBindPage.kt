@@ -247,7 +247,7 @@ internal fun AdminBindPage(
                             is BindError.Network -> if (
                                 error.stage == BindError.Network.Stage.AfterBindSent
                             ) {
-                                AdminBindInterruptReceipt.markAfterSendLost()
+                                // MUTANT: 删掉回执接线
                             }
                             is BindError.BoundButUnreadable ->
                                 AdminBindInterruptReceipt.markUnreadableReply(error.setupRequired)
