@@ -277,7 +277,7 @@ class ProfileThreeStateTest : IsolatedPreferencesTest() {
         val factory = TimeoutSendTransportFactory(throwDelayMs = 250)
         val client = testClient(factory)
         try {
-            // 先连接：不 connect 的话拉取死在 rpc 的「not connected (state=Idle)」守卫上——
+            // 先连接：不 connect 的话拉取死在 rpc 的「transport is gone (state=Idle)」守卫上——
             // 那是瞬时失败，落在首帧组合期间（§19 对首帧不可见），重试行反而永远缺席。
             runBlocking {
                 client.connect()

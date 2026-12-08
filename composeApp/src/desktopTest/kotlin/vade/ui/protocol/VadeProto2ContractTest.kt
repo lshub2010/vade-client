@@ -2,9 +2,12 @@ package vade.ui.protocol
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.onSubscription
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -271,6 +274,63 @@ class VadeProto2ContractTest {
             val result = withTimeout(5000) { call.await() }
             assertTrue(result.ok)
             client.close()
+        }
+    }
+
+    // ------------------------------------------------------------ state/transport publication order
+
+    /**
+     * 发布不变式：**第一次看到 `Connected` 的那一刻，`transport` 必须已经发布**。
+     *
+     * 旧顺序是「先 `_state.value = Connected`、后 `transport = newTransport`」；两行之间的
+     * 窗口里 `awaitConnected` 已返回 true，`rpc` 却读到 null transport，抛
+     * `UNAVAILABLE "not connected (state=Connected)"` —— CI 里
+     * `sessionDeleteRoundTripDecodesOk` 每轮随机红一条的就是它。
+     *
+     * 检测手法：用 `gateAttempt` 把 connect 卡在门口，轮询线程先热起来，再放行；发布发生时
+     * 它就是那个盯着 `state` 的读者。不挂起（`awaitConnected` 的挂起/恢复会错过只有一次
+     * volatile 写那么宽的窗口）。把两行顺序改回去（变异）时，多数轮次会在这里红。
+     */
+    @Test
+    fun connectedIsNeverVisibleBeforeTransportIsPublished() {
+        repeat(50) { round ->
+            val factory = FakeTransportFactory()
+            val gate = factory.gateAttempt(1)
+            val client = testClient(factory)
+            var poller: Job? = null
+            try {
+                runBlocking {
+                    val watching = CompletableDeferred<Unit>()
+                    val verdict = CompletableDeferred<Boolean>()
+                    poller = launch(Dispatchers.Default) {
+                        watching.complete(Unit)
+                        // 热循环：盯到第一次看到 Connected，立刻问 transport 在不在。
+                        while (isActive && client.state.value !is VadeConnectionState.Connected) {
+                            // spin
+                        }
+                        if (!isActive) return@launch
+                        verdict.complete(client.transportIsPublished())
+                    }
+                    watching.await()
+                    client.connect() // runner 现在就停在 gate 上
+                    delay(2) // 让轮询线程先热起来，再放行发布
+                    gate.complete(Unit)
+                    val published = withTimeout(5000) { verdict.await() }
+                    assertTrue(
+                        published,
+                        "round $round: 第一次看到 Connected 时 transport 还没发布 —" +
+                            " rpc 会抛 UNAVAILABLE，消息还会写成 state 与 transport 自相矛盾的样子",
+                    )
+                    // 与 CI 那条红的调用形状一致：刚连上就发一帧。
+                    val transport = factory.transports.single()
+                    val call = async { client.sessionDelete(SessionDeleteParams("s1")) }
+                    transport.push(responseFrame(idOf(transport.awaitSent()), """{"ok":true}"""))
+                    assertTrue(withTimeout(5000) { call.await() }.ok, "round $round: delete must round-trip")
+                }
+            } finally {
+                poller?.cancel()
+                runCatching { runBlocking { client.close() } }
+            }
         }
     }
 
