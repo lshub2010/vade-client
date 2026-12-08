@@ -435,7 +435,7 @@ internal fun AdminBindPage(
                         // 那是排障信息（本仓没有日志设施，这里是它唯一的出口），拼进正文就成了
                         // 一条中英混杂、看不出下一步的长句。
                         UiText(
-                            text = outcome.detail, // MUTANT
+                            text = adminBindNotSavedText(outcome.reason),
                             size = 11,
                             color = skin.colors.error,
                         )
