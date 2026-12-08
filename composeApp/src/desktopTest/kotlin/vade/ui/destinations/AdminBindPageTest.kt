@@ -32,7 +32,10 @@ import vade.ui.admin.AdminBindPlan
 import vade.ui.admin.AdminBindUnknownReason
 import vade.ui.admin.BindError
 import vade.ui.admin.BindResult
+import vade.ui.admin.BindSession
 import vade.ui.admin.NotSavedReason
+import vade.ui.admin.adminBindNotSavedDetail
+import vade.ui.admin.adminBindNotSavedText
 import vade.ui.admin.adminBindUnknownHeadline
 import vade.ui.skin.LocalSkin
 import vade.ui.skin.material.MaterialSkin
@@ -53,6 +56,12 @@ import vade.ui.skin.material.MaterialSkin
  * - `unknown` 的**初值**有没有从 `AdminBindInterruptReceipt.pendingReason()` 读（而不是 `null`）；
  * - `unknownSetupRequired` 的初值有没有一起读；
  * - `unknown?.let { … }` 那张回执卡（含「我已确认」出口）有没有真的画出来。
+ *
+ * B21 又加了一条同类的：**「core 绑上了、本机没存住」那张卡的正文**（`AdminBindPage.kt` 的
+ * `notSaved != null` 分支）。B15 把英文 `detail` 从正文挪进「查看详情」时只测了纯函数
+ * `adminBindNotSavedText`；把页面那一行换回 `text = outcome.detail` 全部测试照样绿。T7 钉的是
+ * 屏幕节点：正文那句中文、折叠态下 `detail` 一个字符都不上屏、点开才出现，外加 P2-1 那句
+ * 「凭据 … 后过期」必须已经不在卡上。
  *
  * 审查的原话是「把 `AdminBindPage.kt:226-230` 整段删掉，86 条照样全绿」—— 因为上面每一项都是
  * `AdminBindPage` 里的**一行调用**，删了没有任何东西会红。这个文件就是那根销子。
@@ -87,6 +96,22 @@ class AdminBindPageTest {
     private val password = "correct-horse-battery-staple"
 
     /**
+     * 一次**成功**绑定的响应形态（字段名与 `BindSession` 一致；三个凭据字段只在测试内存里活着）。
+     *
+     * `deviceId` / `label` 刻意用 core 那种机器串：NotSaved 卡要把它们念给用户听，也正是
+     * [adminBindNotSavedDetail] 的输入。
+     */
+    private val boundSession = BindSession(
+        deviceId = "dev_01",
+        label = "device",
+        accessToken = "acc_live_secret",
+        refreshToken = "ref_live_secret",
+        expiresIn = 900,
+        csrfToken = "csrf_live_secret",
+        setupRequired = true,
+    )
+
+    /**
      * 一次绑定的**观察点**：注入的 `bind` 收到了什么、`persist` 被调了几次。
      *
      * `binds.size == 1` 本身就是一条断言：它证明「开始绑定」真的走到了 `bind(plan)`，而不是在
@@ -98,6 +123,8 @@ class AdminBindPageTest {
     private class Wire {
         val binds = mutableListOf<AdminBindPlan.Ready>()
         var persists: Int = 0
+        /** 宿主被通知「可以重读凭据了」的次数；NotSaved 时**必须**是 0。 */
+        var bound: Int = 0
     }
 
     /**
@@ -340,6 +367,71 @@ class AdminBindPageTest {
         assertDoesNotShow(interrupted)
     }
 
+    // ------------------------- T7 · NotSaved 卡：正文中文、detail 折叠、不说「过期」
+
+    /**
+     * T7 · 「core 绑上了、本机没存住」那张卡（B21 P2-4 / P2-1）。
+     *
+     * 这条补的是一个**主修目标零 UI 断言**的洞：B15 的修法是「`detail` 只折叠在『查看详情』，
+     * 正文只有中文」，但当时只测了纯函数 [adminBindNotSavedText]；把页面那一行的
+     * `text = adminBindNotSavedText(outcome.reason)` 换回 `text = outcome.detail`（即 bug 原状），
+     * 全部测试依旧通过。这里断言的是**屏幕上的节点**：
+     *
+     * 1. 正文 = [adminBindNotSavedText] 那一句（整句相等）；
+     * 2. 折叠态下 `accessToken`（detail 里的英文原话）在语义树上**一个节点都没有** ——
+     *    `outcome.detail` 直接当正文画时这一条立刻红；
+     * 3. 点开「查看详情」之后它才出现 —— 证明 detail 只是被折叠、没有丢；
+     * 4. 卡片上不出现「…后过期」：真机上 `load()` 恒 null、persist 永远 NotSaved，同一张卡曾经
+     *    同时写着「凭据 15 分钟后过期」和「凭据没能写进本机存储」（P2-1 的自相矛盾），
+     *    现在只留「设备 … 已在 core 登记，本机没有凭据」这一句确定的事实；
+     * 5. NotSaved 不通知宿主（`onBound` 0 次）—— 本机没有可用凭据，宿主重读也只会读到 null。
+     */
+    @Test
+    fun aNotSavedCardShowsChineseBodyNotTheRawDetail() = runComposeUiTest {
+        val wire = Wire()
+        val detail = "storage did not keep accessToken"
+        setSuccessfulBindPage(
+            wire,
+            session = boundSession,
+            persisted = AdminBindPersist.NotSaved(
+                reason = NotSavedReason.StorageRejected,
+                detail = detail,
+            ),
+        )
+        fillForm()
+        submitExpectingAPersist(wire)
+
+        // 1 · 正文就是那一句中文，一字不差。
+        assertShows(adminBindNotSavedText(NotSavedReason.StorageRejected))
+        // 4 · 第二行说的是确定的事实，不是「凭据 … 后过期」。
+        assertShows(adminBindNotSavedDetail(boundSession))
+        assertDoesNotShowPart("后过期")
+
+        // 2 · 折叠态：detail 的英文原话不在屏上（换回 `text = outcome.detail` 就红）。
+        assertEquals(
+            0,
+            onAllNodesWithText("accessToken", substring = true).fetchSemanticsNodes().size,
+            "detail 只该折叠在「查看详情」里，正文不许出现它的英文原话。当前屏上的文字：${texts()}",
+        )
+
+        // 3 · 点开「查看详情」：英文原话才出现（排障出口还在，没被顺手删掉）。
+        onNode(hasText(ADMIN_BIND_DETAIL_COLLAPSED) and hasClickAction())
+            .performScrollTo()
+            .performClick()
+        waitForIdle()
+        assertTrue(
+            onAllNodesWithText("accessToken", substring = true).fetchSemanticsNodes().isNotEmpty(),
+            "点开「查看详情」后应看到存储的原话（这是本仓唯一的排障出口）。当前屏上的文字：${texts()}",
+        )
+
+        // 5 · 没存住 ≠ 绑好了：不许通知宿主去重读凭据。
+        assertEquals(
+            0,
+            wire.bound,
+            "NotSaved 时 onBound 一次都不该调：本机没有可用凭据，宿主重读只会读到 null",
+        )
+    }
+
     // ------------------------------------------------------------------ 工具
 
     /**
@@ -362,6 +454,39 @@ class AdminBindPageTest {
                             reason = NotSavedReason.StorageRejected,
                             detail = "测试桩：失败路径不该走到落盘",
                         )
+                    },
+                )
+            }
+        }
+        waitForIdle()
+    }
+
+    /**
+     * 组合一个**成功**的绑定页面：`bind` 回 [BindResult.Success]，`persist` 回注入的那个结局。
+     *
+     * 与 [setBindPage] 分开、而不是给它加参数：失败路径那几条共用一句断言「`persist` 一次都不许
+     * 被调用」，让它们共用一个可注入落盘结局的夹具，等于把那条断言的意义稀释掉。成功路径反过来
+     * ——它**必须**走到 persist（否则 NotSaved 那张卡根本不会出现）。
+     *
+     * `onBound` 只记次数：NotSaved 时它必须是 0（本机没有可用凭据，宿主重读只会读到 null）。
+     */
+    private fun ComposeUiTest.setSuccessfulBindPage(
+        wire: Wire,
+        session: BindSession,
+        persisted: AdminBindPersist,
+    ) {
+        setContent {
+            CompositionLocalProvider(LocalSkin provides MaterialSkin()) {
+                AdminBindPage(
+                    onBack = {},
+                    onBound = { wire.bound += 1 },
+                    bind = { plan ->
+                        wire.binds += plan
+                        BindResult.Success(session)
+                    },
+                    persist = { _, _ ->
+                        wire.persists += 1
+                        persisted
                     },
                 )
             }
@@ -418,6 +543,38 @@ class AdminBindPageTest {
         )
     }
 
+    /**
+     * 点「开始绑定」，等这一次提交真的走到**落盘**（成功路径的入口）。
+     *
+     * 与 [submitExpectingOneRequest] 只差最后一条断言：那条钉的是「失败 → persist 0 次」，这条钉
+     * 的是「成功 → persist 恰好 1 次」。少了这一条，NotSaved 那张卡的用例会在「页面根本没保存」
+     * 的情况下也绿 —— 它测的东西就完全不是它声称测的东西了。
+     */
+    private fun ComposeUiTest.submitExpectingAPersist(wire: Wire) {
+        onNode(hasText(ADMIN_BIND_SUBMIT) and hasClickAction())
+            .performScrollTo()
+            .assertIsEnabled()
+            .performClick()
+        waitForIdle()
+        // 页面协程挂在组合作用域上，测试调度器上通常是同步跑完的；万一没有，这里再给它 5s。
+        if (wire.persists == 0) {
+            runCatching { waitUntil(timeoutMillis = 5_000) { wire.persists > 0 } }
+        }
+
+        assertEquals(
+            1,
+            wire.binds.size,
+            "点「开始绑定」必须真的调用注入的 bind；0 次说明表单被本地校验拒了" +
+                "（屏上会有「还差一步」）——当前屏上的文字：${texts()}",
+        )
+        assertEquals(
+            1,
+            wire.persists,
+            "成功路径必须落盘一次（NotSaved 的卡片就是它的返回值画出来的）；" +
+                "0 次说明 persist 的接线断了。当前屏上的文字：${texts()}",
+        )
+    }
+
     /** 屏上**有**这句（整句相等），并且真的滚到它、确认它可见。 */
     private fun ComposeUiTest.assertShows(text: String) {
         assertTrue(
@@ -440,6 +597,20 @@ class AdminBindPageTest {
             0,
             onAllNodesWithText(text).fetchSemanticsNodes().size,
             "屏上不该出现「$text」。当前屏上的文字：${texts()}",
+        )
+    }
+
+    /**
+     * 屏上**没有**任何一段包含这句话的文字（长文案按子串查）。
+     *
+     * [assertDoesNotShow] 只比整句，而「凭据 15 分钟后过期」那种矛盾句是长串的一部分（带设备
+     * id、label，每个用例都不一样）—— 只能按子串查。
+     */
+    private fun ComposeUiTest.assertDoesNotShowPart(part: String) {
+        assertEquals(
+            0,
+            onAllNodesWithText(part, substring = true).fetchSemanticsNodes().size,
+            "屏上不该出现包含「$part」的那句话。当前屏上的文字：${texts()}",
         )
     }
 

@@ -684,12 +684,18 @@ class AdminBindFormTest : IsolatedPreferencesTest() {
         for (reason in NotSavedReason.entries) {
             val text = adminBindNotSavedText(reason)
             assertTrue(text.isNotBlank(), "$reason 的正文不能是空串")
-            for (leak in listOf("accessToken", "refreshToken", "deviceId", "endpoint", "storage", "cleared")) {
-                assertFalse(
-                    text.contains(leak, ignoreCase = true),
-                    "$reason 的正文混进了内部词汇「$leak」：$text",
-                )
-            }
+            // 真·语言判定，不是黑名单：正文里不许出现任何两个字母以上的拉丁词。黑名单只挡它
+            // 列举过的那几个词（`accessToken` / `endpoint` / …），detail 里换一条别的英文原话
+            // 照样溜过去。产品名 core 是唯一白名单 —— 它的「中文名」就是 core，页面别处也这么写。
+            val latin = Regex("[A-Za-z]{2,}").findAll(text)
+                .map { it.value }
+                .filter { it != "core" }
+                .toList()
+            assertEquals(
+                emptyList<String>(),
+                latin,
+                "$reason 的正文里不该有英文（命中 $latin）：$text",
+            )
             // 用户要做的两个决定：重启要重绑、重试要新码（旧码已被 core 消费）。
             assertTrue(text.contains("重启后需要重新绑定"), "$reason：$text")
             assertTrue(text.contains("新邀请码"), "$reason：$text")
@@ -698,6 +704,34 @@ class AdminBindFormTest : IsolatedPreferencesTest() {
         assertNotEquals(
             adminBindNotSavedText(NotSavedReason.AddressInvalid),
             adminBindNotSavedText(NotSavedReason.StorageRejected),
+        )
+    }
+
+    /**
+     * P2-1 · NotSaved 那张卡的**第二行**不能是「凭据 … 后过期」。
+     *
+     * 真机上 `AdminTokenStore.load()` 恒 null、`persistAdminBinding` 永远回
+     * [AdminBindPersist.NotSaved]，所以同一张卡上曾经同时画着「凭据 15 分钟后过期」与「凭据没能
+     * 写进本机存储」—— 没存下来的凭据没有「过期」这回事，前一句是假的，用户读到的是两句互相
+     * 否证的话。这里钉住替身：只说设备已在 core 登记、本机没有凭据。
+     *
+     * 设备 id / label 是 core 给的机器串（`dev_…`），不参与「正文不许有英文」那条判定。
+     */
+    @Test
+    fun theNotSavedCardSaysTheDeviceIsRegisteredAndNeverMentionsAnExpiry() {
+        val session = session()
+        val text = adminBindNotSavedDetail(session)
+
+        assertTrue(text.contains(session.deviceId), "要点名是哪台设备：$text")
+        assertTrue(text.contains(session.label), "要带上 core 给的设备名：$text")
+        assertTrue(text.contains("已在 core 登记"), "core 侧确实绑上了，这句不能省：$text")
+        assertTrue(text.contains("本机没有凭据"), "本机状态是这一行存在的理由：$text")
+        assertFalse(text.contains("过期"), "没存下来的凭据不会过期，这里不许出现「过期」：$text")
+        assertFalse(text.contains("accessToken"), "token 字段名一个字符都不许上屏：$text")
+        assertNotEquals(
+            adminBindSuccessDetail(session),
+            text,
+            "NotSaved 的第二行必须与成功那一行不同 —— 共用就是 P2-1 那个自相矛盾",
         )
     }
 
