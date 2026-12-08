@@ -616,11 +616,23 @@ fun adminBindSuccessDetail(session: BindSession): String =
     "设备 ${session.deviceId}（${session.label}）· 凭据 ${adminBindExpiryText(session.expiresIn)} 后过期"
 
 /**
+ * 「core 已登记这台设备、本机没存下凭据」那张卡的第一行事实。
+ *
+ * 为什么不能复用 [adminBindSuccessDetail]：它写「凭据 … 后过期」，而这个结局的**全部内容**就是
+ * 本机没有凭据 —— 没落下来的东西没有「过期」这回事。同一张卡上先写「15 分钟后过期」、下一行
+ * 再写「凭据没能写进本机存储」，用户读到的是两句互相否证的话（P2-1）。这里只留下确定的事：
+ * 设备在 core 上登记了（这次绑定真的成功了）、本机没有它的凭据。
+ */
+fun adminBindNotSavedDetail(session: BindSession): String =
+    "设备 ${session.deviceId}（${session.label}）已在 core 登记，本机没有凭据。"
+
+/**
  * 「core 侧已绑上、本机没存住」给用户的正文——**只有中文，只有用户要做的决定**。
  *
  * 三件事按顺序说：凭据没留在本机 → 重启要重绑 → 重试需要新码（旧码已被 core 消费）。
  * 存储点名的字段、endpoint、异常原话全在 [AdminBindPersist.NotSaved.detail] 里，属于排障
- * 信息，**不上屏**：以前把英文原话拼在这句后面，用户看到的是一条中英混杂、还带内部字段名
+ * 信息，**不在正文**，折叠在「查看详情」下面（本仓没有日志设施，那是唯一的出口）：以前把英文
+ * 原话拼在这句后面，用户看到的是一条中英混杂、还带内部字段名
  * 的长句，真正要做的动作被挤到末尾看不出来。
  *
  * [NotSavedReason.AddressInvalid] 单独一句：这次连「写」都没发生，说「写不进去」是假话。
@@ -666,7 +678,8 @@ sealed interface AdminBindPersist {
      *   时 [detail] 会明说「could not be cleared」并点名残留字段，不会谎报已清空。
      *
      * [reason] 决定 UI 那一句中文（[adminBindNotSavedText]）；[detail] 是存储/校验的英文原话
-     * （字段名、endpoint），**只给日志与排障**。两者刻意分开：把 [detail] 拼进正文，中文页面
+     * （字段名、endpoint），**不在正文**，折叠在「查看详情」下面供排障（本仓没有日志设施，所以
+     * 那里是它唯一的出口）。两者刻意分开：把 [detail] 拼进正文，中文页面
      * 里就会冒出「storage did not keep accessToken」这种中英混杂、还带内部字段名的句子。
      */
     data class NotSaved(
@@ -763,8 +776,8 @@ fun persistAdminBinding(
             is IllegalStateException, is IllegalArgumentException -> NotSavedReason.StorageRejected
             else -> NotSavedReason.StorageUnavailable
         }
-        // detail 只进日志/排障，所以不截断结论：clear 成没成写在消息开头（见 AdminTokenStore.store），
-        // 300 的上限只防超长堆栈串，不会把「有没有清干净」那半句切掉。
+        // detail 只进「查看详情」（排障），所以不截断结论：clear 成没成写在消息开头（见
+        // AdminTokenStore.store），300 的上限只防超长堆栈串，不会把「有没有清干净」那半句切掉。
         AdminBindPersist.NotSaved(
             reason = reason,
             detail = (t.message ?: t.toString()).take(300),

@@ -55,6 +55,7 @@ import vade.ui.admin.adminBindErrorSectionLabel
 import vade.ui.admin.adminBindInterruptDetail
 import vade.ui.admin.adminBindInterruptHeadline
 import vade.ui.admin.adminBindInterruptNextStep
+import vade.ui.admin.adminBindNotSavedDetail
 import vade.ui.admin.adminBindNotSavedText
 import vade.ui.admin.adminBindReadyToSubmit
 import vade.ui.admin.adminBindSuccessDetail
@@ -408,31 +409,14 @@ internal fun AdminBindPage(
                     Modifier.padding(14.dp).testTag(ADMIN_BIND_RESULT_TAG),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    UiText(adminBindSuccessDetail(session), size = 12, weight = FontWeight.Medium)
-                    notSaved?.let { outcome ->
-                        // 正文只有中文一句话（`adminBindNotSavedText` 按原因选）。存储的英文原话
-                        // （字段名、endpoint）留在 `outcome.detail` 里，折叠在「详情」下面 ——
-                        // 那是排障信息，拼进正文就成了一条中英混杂、看不出下一步的长句。
-                        UiText(
-                            text = adminBindNotSavedText(outcome.reason),
-                            size = 11,
-                            color = skin.colors.error,
-                        )
-                        if (outcome.detail.isNotBlank()) {
-                            var showDetail by remember(outcome) { mutableStateOf(false) }
-                            UiText(
-                                text = if (showDetail) {
-                                    "详情（排障用）：${outcome.detail}"
-                                } else {
-                                    "查看详情"
-                                },
-                                modifier = Modifier.clickable { showDetail = !showDetail },
-                                size = 10,
-                                color = skin.colors.onSurfaceVariant,
-                            )
-                        }
-                    }
-                    if (notSaved == null) {
+                    // 两种结局的第二行不是同一句话，**不能共用** `adminBindSuccessDetail`：
+                    // 它写「凭据 15 分钟后过期」，而 NotSaved 的整个意思就是本机没有凭据 ——
+                    // 没落下来的东西没有「过期」这回事。同一个 `boundSession` 下（`load()` 恒
+                    // null，persist 永远 NotSaved）两块都画出去，用户同一屏读到两句互相否证的话
+                    // （P2-1）。所以这里按 `notSaved` 二选一：存住了才谈过期，没存住只说事实。
+                    val outcome = notSaved
+                    if (outcome == null) {
+                        UiText(adminBindSuccessDetail(session), size = 12, weight = FontWeight.Medium)
                         UiText(
                             text = "凭据已保存在本机偏好里（未加密，见页面底部说明）；技能页 / 记忆页现在可以用了。",
                             size = 11,
@@ -443,6 +427,31 @@ internal fun AdminBindPage(
                             onClick = onBack,
                             style = vade.ui.skin.BtnStyle.Secondary,
                         )
+                    } else {
+                        // 设备确实在 core 上登记了（这次绑定真的成功），只是本机没有它的凭据。
+                        UiText(adminBindNotSavedDetail(session), size = 12, weight = FontWeight.Medium)
+                        // 正文只有中文一句话（`adminBindNotSavedText` 按原因选）。存储的英文原话
+                        // （字段名、endpoint）留在 `outcome.detail` 里，折叠在「查看详情」下面 ——
+                        // 那是排障信息（本仓没有日志设施，这里是它唯一的出口），拼进正文就成了
+                        // 一条中英混杂、看不出下一步的长句。
+                        UiText(
+                            text = adminBindNotSavedText(outcome.reason),
+                            size = 11,
+                            color = skin.colors.error,
+                        )
+                        if (outcome.detail.isNotBlank()) {
+                            var showDetail by remember(outcome) { mutableStateOf(false) }
+                            UiText(
+                                text = if (showDetail) {
+                                    ADMIN_BIND_DETAIL_EXPANDED_PREFIX + outcome.detail
+                                } else {
+                                    ADMIN_BIND_DETAIL_COLLAPSED
+                                },
+                                modifier = Modifier.clickable { showDetail = !showDetail },
+                                size = 10,
+                                color = skin.colors.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
             }
@@ -641,6 +650,15 @@ internal const val ADMIN_BIND_INTERRUPT_DISMISS_TAG = "admin-bind-interrupt-dism
  * 真的把卡片清掉。写成完整一句话，按钮自身就说清了自己的效果。
  */
 internal const val ADMIN_BIND_INTERRUPT_DISMISS = "我已确认，清除这条提示"
+
+/**
+ * 「本机没存住」那张卡上折叠排障详情的那一行。
+ *
+ * 折叠态只有四个字，展开态是前缀 + 存储的英文原话。两段都做成常量，是因为组合测试要**按文案
+ * 定位**那个可点节点、并用它区分「展开前 / 展开后」（detail 一个字符都不该在展开前上屏）。
+ */
+internal const val ADMIN_BIND_DETAIL_COLLAPSED = "查看详情"
+internal const val ADMIN_BIND_DETAIL_EXPANDED_PREFIX = "详情（排障用）："
 
 /** 子页标题（设置页那一行的标题与它同一句话）。 */
 internal const val ADMIN_BIND_TITLE = "绑定管理面"
