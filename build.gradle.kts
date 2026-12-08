@@ -1,13 +1,18 @@
-// Plugin versions are pinned to the matrix verified in spike/miuix (C0c):
-// Kotlin 2.4.20 + Compose Multiplatform 1.12.0 are the exact pair Miuix 0.9.4
-// was published against, and AGP 9.5.1 is the first Android plugin that can
-// consume compileSdk 37 (androidx compose 1.12 requires AGP >= 9.1).
+// Plugin versions are pinned to the matrix verified in spike/miuix (C0c), then
+// bumped for Liquid Glass (2026-12-08): io.github.kyant0:backdrop 2.0.2 publishes
+// against Kotlin 2.4.21 + Compose Multiplatform 1.13.0, so the whole matrix moved
+// together. AGP stays 9.5.1 (the first plugin that can consume compileSdk 37);
+// backdrop's own build uses 9.5.3, which is newer than required, not required.
 //
 // Do not bump one line of this block in isolation — see ui/README.md §矩阵约束
 // and spike/miuix/versions.lock.md §四 (checklist before touching the matrix).
 plugins {
-    kotlin("multiplatform") version "2.4.20" apply false
-    id("org.jetbrains.kotlin.plugin.compose") version "2.4.20" apply false
-    id("org.jetbrains.compose") version "1.12.0" apply false
+    // 2026-12-08 · 升到 io.github.kyant0:backdrop 2.0.2 要求的矩阵
+    // （Kotlin 2.4.21 + Compose 1.13.0）。Liquid Glass 是本次 UI 重构的视觉基底，
+    // 该库发布物声明依赖 compose 1.13.0 / kotlin-stdlib 2.4.21，低版本会因
+    // KMP 元数据版本不匹配而无法解析。
+    kotlin("multiplatform") version "2.4.21" apply false
+    id("org.jetbrains.kotlin.plugin.compose") version "2.4.21" apply false
+    id("org.jetbrains.compose") version "1.13.0" apply false
     id("com.android.application") version "9.5.1" apply false
 }

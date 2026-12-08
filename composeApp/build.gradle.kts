@@ -148,7 +148,11 @@ kotlin {
             // 0.9.4 is the newest stable, compiled against Kotlin 2.4.20 / CMP 1.12.0 (both
             // already pinned in the root build), and its four Android AARs declare
             // minCompileSdk=37 (this module is already on 37). No AGP/Gradle/compileSdk change.
-            implementation("top.yukonga.miuix.kmp:miuix-ui:0.9.4")
+            // 2026-12-08 · 随 Compose 1.12→1.13 升到 0.9.5-rc05。0.9.4 的发布物声明
+            // compose.foundation 1.12.0，与升级后的 1.13.0 二进制不兼容（Compose 在
+            // 小版本间偶有 ABI 变动）；0.9.5-rc05 是唯一声明 1.13.0 的版本。
+            // rc 是当前可获得的最新；0.9.5 正式版出来后应替换并复跑全量。
+            implementation("top.yukonga.miuix.kmp:miuix-ui:0.9.5-rc05")
             // w2-bottombar 的 miuix-blur（`rememberLayerBackdrop` / `Modifier.layerBackdrop` /
             // `drawBackdrop`）**已删除**：它的像素来源是挂在整窗内容 Row 上的捕获节点，
             // `LayerBackdropNode.draw` 每帧无条件 `DrawScope.record` 一次全屏 —— 空转帧、
@@ -164,6 +168,14 @@ kotlin {
             // and is a no-op (probe RESULT.md §坑1).
             implementation("dev.chrisbanes.haze:haze:2.1.0")
             implementation("dev.chrisbanes.haze:haze-blur:2.1.0")
+            // 2026-12-08 · Liquid Glass（UI 重构的视觉基底）。io.github.kyant0:backdrop
+            // 2.0.2 是唯一成熟的 KMP 液态玻璃实现（真折射 + 色散，非纯模糊），
+            // 发布物声明 compose 1.13.0 / kotlin-stdlib 2.4.21，故本文件顶部矩阵同步升版。
+            // 与 haze 并存是**临时**状态：haze 提供低成本背景模糊（现有 glass 皮肤在用），
+            // backdrop 提供折射透镜。谁留谁走由 UI 重构的分批落地决定，不在本批删除任何一方。
+            implementation("io.github.kyant0:backdrop:2.0.2")
+            // backdrop 的 Capsule / RoundedPolygon 等形状来自同作者的 shapes 库。
+            implementation("io.github.kyant0:shapes:1.2.1")
             // v2 Wave 0 · SessionSource transport seam. Ktor 3.6.1 = newest stable line on
             // Maven Central (metadata lastUpdated 2026-10-29); its Gradle module metadata
             // declares kotlin-stdlib 2.3.21, which the 2.4.20 compiler of this repo reads
