@@ -283,8 +283,15 @@ android {
     namespace = "vade.ui"
     // 37, not 36: the compose/material3 AARs pulled by CMP 1.12 declare
     // minCompileSdk=37, and AGP < 9.1 cannot resolve platforms;android-37.0.
-    // miuix-ui 0.9.5-rc05 的 AAR 声明 minCompileSdk=37.2（0.9.4 是 37.0）。
-    compileSdk = 37.2
+    //
+    // 2026-12-08 · 37 → 37.2：miuix-ui 0.9.5-rc05 的 AAR 声明 minCompileSdk=37.2
+    // （0.9.4 是 37.0），checkDebugAarMetadata 会直接拒绝。AGP 9 的 `compileSdk` 是
+    // Int?，带次版本号必须走新的 block DSL —— 与 backdrop 自己的 build 写法一致。
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
 
     defaultConfig {
         applicationId = "io.github.lshub2010.vade"
