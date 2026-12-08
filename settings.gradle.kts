@@ -20,10 +20,14 @@ pluginManagement {
 
 dependencyResolutionManagement {
     repositories {
+        // mavenCentral() FIRST (2026-12-08): 阿里云 public 镜像没有同步
+        // miuix 0.9.5-rc05 的 Kotlin/Wasm 产物（`*.kar.xz`），Gradle 在第一个
+        // 仓库报 "Could not find miuix-ui.kar.xz" 后不会自动回退到后面的仓库。
+        // 把上游放前面只影响首次解析速度，命中缓存后无差别。
+        mavenCentral()
         maven("https://maven.aliyun.com/repository/public")
         maven("https://maven.aliyun.com/repository/google")
         google()
-        mavenCentral()
     }
 }
 
