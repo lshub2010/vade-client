@@ -211,7 +211,7 @@ class AdminBindFormTest : IsolatedPreferencesTest() {
         BindError.Network("connection refused", BindError.Network.Stage.BeforeBind),
         BindError.Network("connection reset by peer", BindError.Network.Stage.AfterBindSent),
         BindError.Protocol("BIND_UNKNOWN", "core said no"),
-        BindError.BoundButUnreadable("响应缺字段 'access_token'"),
+        BindError.BoundButUnreadable("响应缺字段 'access_token'", setupRequired = false),
     )
 
     @Test
@@ -298,11 +298,17 @@ class AdminBindFormTest : IsolatedPreferencesTest() {
         assertEquals("no code", adminBindErrorDetail(BindError.Protocol(null, "no code")))
 
         // 2xx 但读不懂：细节是解析失败的本地原因（不含凭据）。
-        val unreadable = BindError.BoundButUnreadable("响应缺字段 'access_token'")
+        val unreadable = BindError.BoundButUnreadable(
+            "响应缺字段 'access_token'",
+            setupRequired = false,
+        )
         val unreadableDetail = adminBindErrorDetail(unreadable)
         assertNotNull(unreadableDetail)
         assertTrue(unreadableDetail.contains("access_token"), unreadableDetail)
-        assertNull(adminBindErrorDetail(BindError.BoundButUnreadable("  ")), "空白细节没有信息量")
+        assertNull(
+            adminBindErrorDetail(BindError.BoundButUnreadable("  ", setupRequired = false)),
+            "空白细节没有信息量",
+        )
 
         for (error in allErrors.filterNot {
             it is BindError.Network || it is BindError.Protocol || it is BindError.BoundButUnreadable
@@ -332,7 +338,10 @@ class AdminBindFormTest : IsolatedPreferencesTest() {
      */
     @Test
     fun anUnreadableReplyTellsTheUserToDeleteTheDeviceAtTheCore() {
-        val error = BindError.BoundButUnreadable("响应缺字段 'access_token'")
+        val error = BindError.BoundButUnreadable(
+            "响应缺字段 'access_token'",
+            setupRequired = false,
+        )
         val label = adminBindErrorSectionLabel(error)
         val headline = adminBindErrorHeadline(error)
         val receiptDetail = adminBindUnknownDetail(AdminBindUnknownReason.UnreadableReply)
@@ -357,6 +366,59 @@ class AdminBindFormTest : IsolatedPreferencesTest() {
         // 不能出现的话。
         assertFalse(all.contains("绑定没有成功"), "core 已经绑上了，不许说「绑定没有成功」：$all")
         assertFalse(all.contains("不是别的服务"), "这不是「连错了服务」，不许让用户去查地址：$all")
+
+        // 小标题不许和卡片标题同义（b19 P2-5）：「core 侧已绑定，本机没有凭据」与
+        // 「设备已在 core 上登记，但本机没拿到凭据」是同一句话，上下摆两遍只会稀释信息。
+        assertEquals("已绑定，缺凭据", label, "小标题要压成一句短话：$label")
+        assertNotEquals(headline, label)
+    }
+
+    /**
+     * P2-6：首绑（`setup_required = true`）时 core 在设备入册**之前**就写下了 `admin.json`
+     * （`core/vade/admin/bind.py:279-283`：先 `begin_initialize_bound`，再 `devices.add`），
+     * 用户刚输入的密码已经生效；2xx 说明整笔事务跑完、没有回滚。
+     *
+     * 卡片不说的后果：用户以为「没绑上」，换个密码重来 —— 下一次是 step-up，core 拿**旧**密码
+     * 比，页面报「密码不对」，一个完全正确的密码被告知错了。
+     *
+     * step-up（`setup_required = false`）时用户输的是已有密码，密码没变：一个字都不许提，
+     * 否则就是假消息，还会让人以为密码被改了。两版必须是两句话。
+     */
+    @Test
+    fun aFirstBindThatCouldNotBeReadSaysThePasswordIsAlreadyInEffect() {
+        val firstBind = BindError.BoundButUnreadable(
+            "响应缺字段 'access_token'",
+            setupRequired = true,
+        )
+        val stepUp = BindError.BoundButUnreadable(
+            "响应缺字段 'access_token'",
+            setupRequired = false,
+        )
+
+        val firstCopy = adminBindErrorNextStep(firstBind)
+        val stepUpCopy = adminBindErrorNextStep(stepUp)
+
+        // 首绑：必须点名「密码已生效」，并说清下次重绑要用它验证。
+        assertTrue(firstCopy.contains("密码"), "首绑必须说清密码的去向：$firstCopy")
+        assertTrue(firstCopy.contains("已经生效"), "首绑必须说密码已经生效：$firstCopy")
+        assertTrue(firstCopy.contains("重绑"), "要说清下次重绑用它验证：$firstCopy")
+        assertFalse(
+            firstCopy.replace("别换一个", "").contains("换一个密码"),
+            "不能把「换一个」写成建议：$firstCopy",
+        )
+
+        // step-up：密码没变，不许提密码。
+        assertFalse(stepUpCopy.contains("密码"), "step-up 没改密码，提它就是假消息：$stepUpCopy")
+        assertNotEquals(firstCopy, stepUpCopy, "两版文案不能是同一句")
+
+        // 两版共同的部分：仍然是「删设备 + 取新码重绑」，且破折号后指的是**刚才**那个码
+        // （「这次这个码」紧跟「新的邀请码」，读起来像在说新码 —— b19 P2-5）。
+        for (copy in listOf(firstCopy, stepUpCopy)) {
+            assertTrue(copy.contains("删掉"), copy)
+            assertTrue(copy.contains("新的邀请码"), copy)
+            assertTrue(copy.contains("刚才那个码"), "要说「刚才那个码」：$copy")
+            assertFalse(copy.contains("这次这个码"), "这个码已经用掉，指代必须明确：$copy")
+        }
     }
 
     // ============================================================ ②b 中断回执
@@ -427,12 +489,21 @@ class AdminBindFormTest : IsolatedPreferencesTest() {
         assertEquals(AdminBindUnknownReason.Interrupted, AdminBindInterruptReceipt.pendingReason())
 
         // 2xx 但读不懂回复是第三种来源：core 已经确认绑上，处置是「去删设备」。
-        AdminBindInterruptReceipt.markUnreadableReply()
+        // 首绑与否必须一起记：关页再回来时当次那张失败卡已经没了，「密码已生效」只剩这条回执能说。
+        AdminBindInterruptReceipt.markUnreadableReply(setupRequired = true)
         assertEquals(
             AdminBindUnknownReason.UnreadableReply,
             AdminBindInterruptReceipt.pendingReason(),
             "2xx 解析失败要记成 UnreadableReply，而不是笼统的 Interrupted / LostAfterSent",
         )
+        assertTrue(
+            AdminBindInterruptReceipt.pendingSetupRequired(),
+            "首绑读不懂回复的那次，回执必须记住密码已经生效",
+        )
+
+        // 其余来源一律不带这个属性：取消 / 丢响应连 bind/info 都没拿到，无从判断是不是首绑。
+        AdminBindInterruptReceipt.mark()
+        assertFalse(AdminBindInterruptReceipt.pendingSetupRequired(), "取消不是首绑的证据")
 
         AdminBindInterruptReceipt.clear()
         assertNull(AdminBindInterruptReceipt.pendingReason(), "清掉之后没有哪一种")
@@ -492,6 +563,14 @@ class AdminBindFormTest : IsolatedPreferencesTest() {
         assertNotEquals(nextStep, unreadableNextStep, "确定绑上的处置不能与「可能没成」共用一句")
         assertTrue(unreadableNextStep.contains("删掉"), unreadableNextStep)
         assertFalse(unreadableNextStep.contains("同一个码"), unreadableNextStep)
+        // 回执卡走同一个入口，所以「首绑 → 密码已生效」这条也要能从它拿到（页面把回执里记的
+        // pendingSetupRequired() 传进来）。
+        val firstBindNextStep = adminBindUnknownNextStep(
+            AdminBindUnknownReason.UnreadableReply,
+            setupRequired = true,
+        )
+        assertTrue(firstBindNextStep.contains("密码"), "回执卡也要能说密码已经生效：$firstBindNextStep")
+        assertNotEquals(unreadableNextStep, firstBindNextStep, "首绑与 step-up 的下一步不能是同一句")
         // 回执卡上的「怎么消失」是单独一句：只有画着「我已确认」按钮的卡片才带它。
         assertTrue(adminBindUnknownDismissNote().contains("我已确认"))
         assertEquals(

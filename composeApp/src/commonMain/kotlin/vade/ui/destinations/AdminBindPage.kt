@@ -157,6 +157,16 @@ internal fun AdminBindPage(
      * 2xx 但读不懂回复说「已在 core 上登记、本机没拿到凭据」）。
      */
     var unknown by remember { mutableStateOf(AdminBindInterruptReceipt.pendingReason()) }
+    /**
+     * 上面那条回执对应的尝试是不是**首绑**（`setup_required = true`）。
+     *
+     * 只对 [AdminBindUnknownReason.UnreadableReply] 有意义：首绑时 core 在设备入册之前就写下了
+     * `admin.json`，用户刚设的密码已经生效 —— 这条回执是他关页再回来时唯一还能看到的地方，
+     * 所以它必须跟着 [unknown] 一起从进程级回执里接上。
+     */
+    var unknownSetupRequired by remember {
+        mutableStateOf(AdminBindInterruptReceipt.pendingSetupRequired())
+    }
 
     fun submit() {
         if (submitting) return
@@ -176,6 +186,7 @@ internal fun AdminBindPage(
         // 无论成败都会给出新的回执，旧的那条留着只会误导。
         AdminBindInterruptReceipt.clear()
         unknown = null
+        unknownSetupRequired = false
         submitting = true
         scope.launch {
             // 「这次尝试有没有拿到结局」。拿不到只有一种可能：协程被取消（作用域随组合一起
@@ -230,13 +241,16 @@ internal fun AdminBindPage(
                         // 2xx 但读不懂回复（BoundButUnreadable）同理、而且更该记：core 已经确认
                         // 绑上了，设备与被消费的邀请码都留在 core 上，用户往往过一会儿才去管理面
                         // 删设备 —— 等他关页再回来，当次那张卡早没了，页面又会像「什么都没发生」。
+                        // 首绑时密码也已经生效（core 先写 admin.json 再入册设备），所以
+                        // `setupRequired` 要一起记进回执：重绑时换密码就会撞「密码不对」。
                         when (val error = result.error) {
                             is BindError.Network -> if (
                                 error.stage == BindError.Network.Stage.AfterBindSent
                             ) {
                                 AdminBindInterruptReceipt.markAfterSendLost()
                             }
-                            is BindError.BoundButUnreadable -> AdminBindInterruptReceipt.markUnreadableReply()
+                            is BindError.BoundButUnreadable ->
+                                AdminBindInterruptReceipt.markUnreadableReply(error.setupRequired)
                             else -> Unit
                         }
                     }
@@ -255,6 +269,7 @@ internal fun AdminBindPage(
                     // 取消本身仍然照结构化并发重抛（上面 `throw cancelled`），不吞掉。
                     AdminBindInterruptReceipt.mark()
                     unknown = AdminBindUnknownReason.Interrupted
+                    unknownSetupRequired = false
                 }
             }
         }
@@ -486,7 +501,7 @@ internal fun AdminBindPage(
                         color = skin.colors.warning,
                     )
                     UiText(
-                        text = adminBindUnknownNextStep(reason),
+                        text = adminBindUnknownNextStep(reason, unknownSetupRequired),
                         size = 11,
                         color = skin.colors.onSurfaceVariant,
                     )
@@ -508,6 +523,7 @@ internal fun AdminBindPage(
                             onClick = {
                                 AdminBindInterruptReceipt.clear()
                                 unknown = null
+                                unknownSetupRequired = false
                             },
                             style = vade.ui.skin.BtnStyle.Text,
                         )
