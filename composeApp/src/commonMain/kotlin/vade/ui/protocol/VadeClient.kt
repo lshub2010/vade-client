@@ -291,6 +291,15 @@ class VadeClient(
     @Volatile
     private var transport: VadeTransport? = null
 
+    /**
+     * **只给测试用**（`internal` → 同模块的 `desktopTest` 可见，客户端外部拿不到）。
+     *
+     * 存在的唯一原因：验证 runLoop 的发布不变式「第一次看到 `Connected` 时 `transport` 已发布」。
+     * 没有它，测试只能靠「awaitConnected 返回后立刻 rpc」去撞那个窗口，几乎撞不到。
+     * 不改任何行为，也不暴露 transport 本身。
+     */
+    internal fun transportIsPublished(): Boolean = transport != null
+
     @Volatile
     private var closed = false
 
@@ -467,8 +476,23 @@ class VadeClient(
             }
             attempt = 0
             lastConnectFailure = null
-            _state.value = VadeConnectionState.Connected
+            // 发布顺序不能反：先 transport、后 Connected。
+            //
+            // 反过来的话，[runLoop] 在这两行之间被抢占时，读者会看到 `state == Connected`
+            // 而 `transport` 仍是 null —— [awaitConnected] 只看 _state，返回 true；紧接着
+            // [rpc] 读 transport 拿到 null，抛 UNAVAILABLE 并把消息写成
+            // 「not connected (state=Connected)」。这就是 CI 每轮随机红一条的真因。
+            //
+            // 不变式（发布方向）：**`Connected` 一旦对外可见，读者立刻就能读到这条 transport**。
+            // transport 是 @Volatile，`_state.value = ...` 是 volatile 写 —— 「写 transport →
+            // 写状态」构成 release 顺序，先看到 Connected 的读者一定能看到 transport。
+            //
+            // 注意这不是「Connected ⇒ transport 恒非 null」：拆线方向（下方
+            // `if (transport === newTransport) transport = null`）先清 transport、状态要到
+            // 下一轮才变成 Reconnecting/Closed，中间那段 rpc 会如实抛「transport is gone」。
+            // 那个窗口是「连接真的没了」，与本 bug（状态撒谎说已连上）性质不同。
             transport = newTransport
+            _state.value = VadeConnectionState.Connected
             val reader = scope.launch { readLoop(newTransport) }
             val keepalive = config.keepaliveIntervalMs?.let { intervalMs ->
                 scope.launch { keepaliveLoop(newTransport, intervalMs) }
@@ -698,8 +722,14 @@ class VadeClient(
     }
 
     private suspend fun rpc(method: String, paramsJson: JsonElement, timeoutMs: Long): JsonElement {
+        // 读不到 transport 是一件事，`state` 是另一件事 —— 不要把两者拼成一句因果话。
+        // 旧文案「not connected (state=Connected)」正是这么来的：两个字段读于不同时刻，
+        // 于是消息自相矛盾。这里只陈述事实：没有可用的 transport，并附上当时的状态快照。
         val t = transport
-            ?: throw VadeException(VadeException.TRANSPORT_CLOSED_CODE, "not connected (state=${_state.value})")
+            ?: throw VadeException(
+                VadeException.TRANSPORT_CLOSED_CODE,
+                "transport is gone (state=${_state.value})",
+            )
         val id = allocId()
         val deferred = CompletableDeferred<JsonElement>()
         pendingPut(id, deferred)

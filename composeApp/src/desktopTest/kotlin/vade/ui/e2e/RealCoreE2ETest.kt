@@ -558,8 +558,8 @@ class RealCoreE2ETest {
                         client.attach(AttachParams(sessionId = null, lastSeq = null))
                     }
                     assertTrue(
-                        "not connected" in err.message!!,
-                        "rpc against a dead transport explains itself: ${err.message}",
+                        "transport is gone" in err.message!!,
+                        "rpc against a dead transport states the fact (no transport) without implying a cause: ${err.message}",
                     )
                 } finally {
                     runCatching { client.close() }
