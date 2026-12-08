@@ -283,7 +283,8 @@ android {
     namespace = "vade.ui"
     // 37, not 36: the compose/material3 AARs pulled by CMP 1.12 declare
     // minCompileSdk=37, and AGP < 9.1 cannot resolve platforms;android-37.0.
-    compileSdk = 37
+    // miuix-ui 0.9.5-rc05 的 AAR 声明 minCompileSdk=37.2（0.9.4 是 37.0）。
+    compileSdk = 37.2
 
     defaultConfig {
         applicationId = "io.github.lshub2010.vade"

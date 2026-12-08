@@ -109,7 +109,7 @@ jobs:
         run: |
           SDKMANAGER=$(command -v sdkmanager || echo "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager")
           yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
-          "$SDKMANAGER" --channel=3 "platforms;android-37.0" "build-tools;37.0.0" >/dev/null
+          "$SDKMANAGER" --channel=3 "platforms;android-37.2" "build-tools;37.0.0" >/dev/null
           ls "$ANDROID_HOME/platforms" | tail -3
 
       - name: Assemble debug APK
