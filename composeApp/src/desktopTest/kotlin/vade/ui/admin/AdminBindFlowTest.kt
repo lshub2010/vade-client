@@ -1196,6 +1196,47 @@ class AdminBindFlowTest : IsolatedPreferencesTest() {
         )
         val unreadable = assertIs<BindError.BoundButUnreadable>(failure.error)
         assertEquals("响应缺字段 'label'", unreadable.detail, "保留解析失败的具体原因，便于排障")
+        assertFalse(unreadable.setupRequired, "默认夹具是 step-up（setup_required=false）")
+        Unit
+    }
+
+    /**
+     * P2-6：首绑（`setup_required = true`）时 core 在设备入册**之前**就写下了 `admin.json`
+     * （`core/vade/admin/bind.py:279-283`：先 `begin_initialize_bound`，再 `devices.add`）——
+     * 密码那一步已经提交，不随「本机读不懂回复」回滚（回滚只覆盖入册 / 发 token 抛异常那条路，
+     * 而 2xx 说明整笔事务跑完了）。
+     *
+     * 所以这个标志必须在**失败**里也带下去：`BoundButUnreadable` 的 detail 里没有它，绑定又已经
+     * 结束，之后再没有第二次机会问 core。丢了它，卡片就只会说「删设备、取新码」，用户换个密码
+     * 重绑，得到「密码不对」。
+     */
+    @Test
+    fun aFirstBindThatCannotBeReadCarriesTheSetupFlagSoTheCopyCanWarnAboutThePassword() = runBlocking {
+        val result = bindWith(
+            info = HttpStatusCode.OK to infoJson(setupRequired = true),
+            submit = HttpStatusCode.OK to """{"device_id":"dev_01"}""",
+        )
+
+        val failure = assertIs<BindResult.Failure>(result)
+        val unreadable = assertIs<BindError.BoundButUnreadable>(failure.error)
+        assertTrue(
+            unreadable.setupRequired,
+            "首绑读不懂回复时密码已经在 core 侧生效，flag 不能丢",
+        )
+        val nextStep = adminBindErrorNextStep(unreadable)
+        assertTrue(nextStep.contains("密码"), "首绑的下一步必须说清密码：$nextStep")
+        assertTrue(nextStep.contains("已经生效"), "要说「已经生效」，不是「可能生效」：$nextStep")
+
+        // 同一夹具里的 step-up：用户输的是已有密码，一个字都不许提密码。
+        val stepUp = bindWith(submit = HttpStatusCode.OK to """{"device_id":"dev_01"}""")
+        val stepUpUnreadable = assertIs<BindError.BoundButUnreadable>(
+            assertIs<BindResult.Failure>(stepUp).error,
+        )
+        assertFalse(stepUpUnreadable.setupRequired, "默认夹具是 step-up")
+        assertFalse(
+            adminBindErrorNextStep(stepUpUnreadable).contains("密码"),
+            "step-up 时密码没变，提它就是假消息",
+        )
         Unit
     }
 

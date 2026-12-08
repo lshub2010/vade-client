@@ -218,12 +218,16 @@ fun adminBindErrorHeadline(error: BindError): String = when (error) {
  * - [BindError.BoundButUnreadable] —— core 已经用 2xx 确认绑上了，只是本机没拿到凭据。
  *
  * 把它摆在这句话底下，就是 B9 P1-1 那条「结果未知被说成确定失败」换了个位置重犯。前者用
- * 「结果未知」（真的不知道），后者用「core 侧已绑定」（知道成了一半，缺的是本机凭据）——
+ * 「结果未知」（真的不知道），后者用「已绑定，缺凭据」（知道成了一半，缺的是本机凭据）——
  * 两句话不一样，用户要做的动作也不一样：前者先去确认，后者直接去删设备。
+ *
+ * 后者刻意压成一句短话：卡片标题（[adminBindUnknownHeadline] 的
+ * 「设备已在 core 上登记，但本机没拿到凭据」）已经把同一件事说全了，小标题再把旧的
+ * 「core 侧已绑定，本机没有凭据」写一遍，同一张卡上下两句同义 —— 用户读到的是重复，不是信息。
  */
 fun adminBindErrorSectionLabel(error: BindError): String = when {
     error is BindError.Network && error.stage == BindError.Network.Stage.AfterBindSent -> "结果未知"
-    error is BindError.BoundButUnreadable -> "core 侧已绑定，本机没有凭据"
+    error is BindError.BoundButUnreadable -> "已绑定，缺凭据"
     else -> "绑定没有成功"
 }
 
@@ -267,7 +271,10 @@ fun adminBindErrorNextStep(error: BindError): String = when (error) {
     }
     // core 已经绑上了，只是本机没有凭据：唯一有效的动作是去管理面删掉那台已登记的设备，再用
     // **新的**邀请码重绑。这个码已经确定被消费，所以连「确认没登记再用同一个码」都不该写。
-    is BindError.BoundButUnreadable -> adminBindUnreadableNextStep()
+    //
+    // `setupRequired` 决定要不要补「密码已生效」那半句：首绑时 core 在设备入册之前就写下了
+    // admin.json，用户刚输入的密码已经生效（见 [adminBindUnreadableNextStep]）。
+    is BindError.BoundButUnreadable -> adminBindUnreadableNextStep(error.setupRequired)
     is BindError.Protocol ->
         "下一步：确认这个地址上跑的是 Vade core（不是别的服务），必要时升级 core。"
 }
@@ -382,10 +389,26 @@ fun adminBindUnknownDetail(reason: AdminBindUnknownReason): String = when (reaso
  *
  * [AdminBindUnknownReason.UnreadableReply] 是唯一例外：core 已经确定绑上了，这个码**确定**被
  * 消费，所以连「确认没登记再用同一个码」都不成立 —— 它走 [adminBindUnreadableNextStep]。
+ *
+ * ## 为什么 `when` 里没有 `else`（b19）
+ *
+ * 这个函数原来用 `else` 接住剩下的成员。PR 自己用「编译器点名每一处」论证为什么要新增
+ * [AdminBindUnknownReason] 而不是加一个布尔标志，可这个 `else` 正好把那份保障抵消掉了：
+ * 以后加第四种来源，编译器一句话都不会说，它会静默落进「不要直接重试」这半句 —— 而那句话
+ * 对「确定已经绑上」是**错的**（[UnreadableReply] 就是反例）。现在每个成员都要单独列出来。
+ *
+ * @param reason `null` 等同于「只有一次中断，没有更具体的原因」（[adminBindInterruptNextStep]）。
+ * @param setupRequired 只在 [AdminBindUnknownReason.UnreadableReply] 时有意义：那次是不是首绑，
+ *   决定要不要说「密码已生效」。其余来源传什么都忽略。
  */
-fun adminBindUnknownNextStep(reason: AdminBindUnknownReason? = null): String = when (reason) {
-    AdminBindUnknownReason.UnreadableReply -> adminBindUnreadableNextStep()
-    else ->
+fun adminBindUnknownNextStep(
+    reason: AdminBindUnknownReason? = null,
+    setupRequired: Boolean = false,
+): String = when (reason) {
+    AdminBindUnknownReason.UnreadableReply -> adminBindUnreadableNextStep(setupRequired)
+    // 三种「可能成、可能没成」共用一句：对用户来说处置相同（先确认再决定）。逐个列出来，
+    // 不写 `else` —— 新增成员时必须由人回答它该走哪一句。
+    null, AdminBindUnknownReason.Interrupted, AdminBindUnknownReason.LostAfterSent ->
         "下一步：不要直接重试（这个码可能已经用掉，再点只会得到「码已用过」这种误导人的报错）。" +
             "先到 core 管理面确认设备列表：已登记就删掉那台设备、回 core 取一个新的邀请链接；" +
             "确认没有登记，才可以用同一个码再试一次。"
@@ -397,11 +420,33 @@ fun adminBindUnknownNextStep(reason: AdminBindUnknownReason? = null): String = w
  * 三件事都要说：设备已登记（占名额）、那个码已经确定用掉（别再拿它试）、删完怎么回来。
  * 升级客户端放在最后：解析失败常常就是客户端版本旧，但它是「反复出现时」的修法，不是用户
  * 现在必须做的第一步。
+ *
+ * ## [setupRequired] 决定要不要说「密码已经生效」
+ *
+ * 首绑（`setup_required = true`）时 core 在设备入册**之前**就写下了 `admin.json`
+ * （`core/vade/admin/bind.py:279-283`：先 `begin_initialize_bound`，再 `devices.add`）。
+ * 2xx 说明整笔事务跑完了，不存在「入册失败 → 回滚密码」那条路 —— 用户刚输入的密码此刻已经是
+ * 这台 core 的管理员密码。而用户的认知是「没绑上」，最自然的动作就是换一个密码重来；下一次
+ * 绑定是 step-up（`setup_required` 已经是 false），core 拿旧密码比，页面报「密码不对」——
+ * 一个完全正确的密码被告知错了，和 B9 P1-1 同一类误导。
+ *
+ * step-up（`setup_required = false`）时用户输的是**已有**密码，这次只是验证、密码没变 ——
+ * 说「密码已生效」既是假消息，又会让人以为密码被改了。两版必须是两句话，不能合成一句
+ * 「注意密码」。
  */
-private fun adminBindUnreadableNextStep(): String =
-    "下一步：到 core 管理面的设备列表，找到刚登记的那台设备并删掉它（它已经占了 5 个名额之一，" +
-        "留着也不能用）；然后回 core 取一个新的邀请码重新绑定 —— 这次这个码已经确定用掉了。" +
-        "如果反复出现，把客户端升到最新版本。"
+private fun adminBindUnreadableNextStep(setupRequired: Boolean): String = buildString {
+    append(
+        "下一步：到 core 管理面的设备列表，找到刚登记的那台设备并删掉它（它已经占了 5 个名额之一，" +
+            "留着也不能用）；然后回 core 取一个新的邀请码重新绑定 —— 刚才那个码已经确定用掉了。",
+    )
+    if (setupRequired) {
+        append(
+            "另外：你刚才在这一步设置的密码已经生效，成了这台 core 的管理员密码 —— " +
+                "重绑时要用它验证，别换一个。",
+        )
+    }
+    append("如果反复出现，把客户端升到最新版本。")
+}
 
 /**
  * 回执卡上那句「这条提示怎么消失」。
@@ -479,8 +524,19 @@ fun adminBindInterruptNextStep(): String =
 object AdminBindInterruptReceipt {
     private var pending: AdminBindUnknownReason? = null
 
+    /**
+     * 那条回执对应的尝试是不是**首绑**（`setup_required = true`）。
+     *
+     * 只在 [pending] 是 [AdminBindUnknownReason.UnreadableReply] 时有意义，其余来源恒为 `false`
+     * —— 取消 / 丢响应的那两种根本没拿到 core 的 `bind/info`，无从判断是不是首绑，也不该猜。
+     */
+    private var pendingWasFirstBind: Boolean = false
+
     /** 记下「有一次绑定尝试被取消，结果未知」。重复调用无副作用。 */
-    fun mark() { pending = AdminBindUnknownReason.Interrupted }
+    fun mark() {
+        pending = AdminBindUnknownReason.Interrupted
+        pendingWasFirstBind = false
+    }
 
     /**
      * 记下「`/admin/bind` 已发出、回复丢了，结果未知」（[AdminBindUnknownReason.LostAfterSent]）。
@@ -488,7 +544,10 @@ object AdminBindInterruptReceipt {
      * 与 [mark] 同一个位：同一时刻只可能有一次未处理的尝试，两者的出口（[clear] / 用户点
      * 「我已确认」）完全一样，只是标题与细节要用不同的一句。
      */
-    fun markAfterSendLost() { pending = AdminBindUnknownReason.LostAfterSent }
+    fun markAfterSendLost() {
+        pending = AdminBindUnknownReason.LostAfterSent
+        pendingWasFirstBind = false
+    }
 
     /**
      * 记下「core 用 2xx 确认绑上了，但本机读不懂回复、没有凭据」
@@ -496,8 +555,15 @@ object AdminBindInterruptReceipt {
      *
      * 与 [mark] / [markAfterSendLost] 同一个位：同一时刻只可能有一次未处理的尝试，出口也完全
      * 一样；不同的是下次进组合时标题、细节与下一步要选这一种。见 [AdminBindUnknownReason]。
+     *
+     * [setupRequired] 必须一起记：用户往往**过一会儿**才回来看这条回执（去管理面删设备是稍后
+     * 才做的事），那时当次那张失败卡早没了 —— 如果那次是首绑，「你刚设的密码已经生效」这句话
+     * 就只剩这里能说。丢了它，用户会在重绑时换一个密码，然后得到「密码不对」。
      */
-    fun markUnreadableReply() { pending = AdminBindUnknownReason.UnreadableReply }
+    fun markUnreadableReply(setupRequired: Boolean) {
+        pending = AdminBindUnknownReason.UnreadableReply
+        pendingWasFirstBind = setupRequired
+    }
 
     /** 有没有一条还没被处理掉的结果未知回执（页面重新进组合时读它）。 */
     fun isPending(): Boolean = pending != null
@@ -511,12 +577,21 @@ object AdminBindInterruptReceipt {
     fun pendingReason(): AdminBindUnknownReason? = pending
 
     /**
+     * 那次尝试是不是首绑；只对 [AdminBindUnknownReason.UnreadableReply] 有意义，其余来源恒为
+     * `false`。页面把它传给 [adminBindUnknownNextStep]，决定要不要说「密码已生效」。
+     */
+    fun pendingSetupRequired(): Boolean = pendingWasFirstBind
+
+    /**
      * 清除回执。三个调用点：[mark] 的反面 —— 用户点「我已确认」、用户重新提交、一次绑定成功。
      *
      * 三处共用一个入口而不是各写一个 `dismiss()` / `reset()`：状态只有一位，多一个名字就多
      * 一条会漂移的语义。幂等（本来就是 null 时再清一次无副作用）。
      */
-    fun clear() { pending = null }
+    fun clear() {
+        pending = null
+        pendingWasFirstBind = false
+    }
 }
 
 // ------------------------------------------------------------------ 成功文案

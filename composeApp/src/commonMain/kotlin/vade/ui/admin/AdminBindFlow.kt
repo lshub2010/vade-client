@@ -281,7 +281,8 @@ fun normalizeTicket(input: String): String? {
  *    可能已经被 core 消费掉，再点一次只会得到「码已用过」这种误导报错。见 [Network]。
  *  - [BoundButUnreadable] — core 用 **2xx** 回答了 `/admin/bind`（ticket 已消费、设备已登记、
  *    token 已签发），但响应体读不出会话，本机没存下凭据。**这不是一次失败的绑定**，用户该做
- *    的是去管理面删掉那台已登记的设备，而不是去查地址 / 换服务。
+ *    的是去管理面删掉那台已登记的设备，而不是去查地址 / 换服务。首绑（`setupRequired`）时
+ *    密码也已经在 core 侧生效 —— 见该类型的 KDoc。
  *  - [Protocol] — 服务端响应不符合契约（且**没有**发生绑定，例如 `bind/info` 那一跳），或本层的
  *    本地前置条件不满足（ticket / host / key 形状）。`code` 是 core 返回的原始码（如果有），
  *    便于排障。
@@ -380,8 +381,25 @@ sealed interface BindError {
      * [Protocol] 加一个 `boundAtCore: Boolean` 之类的标志位：那个标志在每个 `when` 里都有一个
      * 「忘记检查」的默认值，而漏掉一处的代价正好是把「已绑定」说成「没有成功」。新增一个类型
      * 会让编译器点名每一处必须回答的分支。
+     *
+     * ## [setupRequired]：首绑时密码**已经生效**
+     *
+     * `setup_required = true` 的那一次绑定，core 在设备入册**之前**就把密码写进了 `admin.json`
+     * —— `bind.py:279-283` 先 `begin_initialize_bound`（第 281 行）再 `devices.add`（第 284
+     * 行），否则设备会指向一个还不存在的管理员。回滚只覆盖入册 / 发 token 抛异常的那条路
+     * （`bind.py:292-296` 的 `_rollback`），而 2xx 说明整笔事务已经跑完、根本没回滚。
+     *
+     * 所以本机读不懂 2xx 回复时，用户**刚输入的密码已经是这台 core 的管理员密码**：他以为
+     * 「没绑上，换个密码再试」，下一个密码却会被 core 按 step-up 与旧密码比对，得到
+     * 「密码不对」。这个事实不能由文案自己猜 —— `setup_required = false`（step-up）时用户输的是
+     * 已有密码，密码**没变**，说「密码已生效」就是假消息。所以它和 [detail] 一样是构造时必须
+     * 回答的字段，**没有默认值**。
      */
-    data class BoundButUnreadable(val detail: String) : BindError
+    data class BoundButUnreadable(
+        val detail: String,
+        /** `bind/info` 报的 `setup_required`：`true` = 这次绑定额外设定了管理员密码。 */
+        val setupRequired: Boolean,
+    ) : BindError
 
     /** 契约不符 / 本地前置条件不满足。`code` 只在服务端给过错误码时非空。 */
     data class Protocol(val code: String?, val message: String) : BindError
@@ -508,7 +526,8 @@ class AdminBindFlow(
      *  4. [AdminBindCrypto.buildBindPayload] 封包（本地失败 → [BindError.Protocol]）；
      *  5. `POST /admin/bind` → 同样的错误映射；2xx 解析成 [BindSession]。传输失败是
      *     `Stage.AfterBindSent`（**结果未知**，ticket 可能已被消费）；2xx 但解析失败是
-     *     [BindError.BoundButUnreadable]（core **已经**绑上了，只是本机没拿到凭据）。
+     *     [BindError.BoundButUnreadable]（core **已经**绑上了，只是本机没拿到凭据；首绑时
+     *     密码也已经在 core 侧生效，见该类型的 `setupRequired`）。
      */
     suspend fun bind(
         host: String,
@@ -628,7 +647,16 @@ class AdminBindFlow(
                         // 类型不对 / 版本旧），所以本机没有凭据。报成 Protocol 会让页面说「绑定
                         // 没有成功 / 确认是不是 Vade core」—— 两句都是假的，且用户下次拿同一个
                         // 码重试只会得到「码已用过」。见 [BindError.BoundButUnreadable]。
-                        BindResult.Failure(BindError.BoundButUnreadable(failure.detail.take(300)))
+                        //
+                        // `info.setupRequired` 必须一起带下去：首绑时 core 在设备入册**之前**
+                        // 就写下了 admin.json（`bind.py:279-283`），用户刚输入的密码已经生效；
+                        // step-up 时密码没变。两版文案不能互相顶替。
+                        BindResult.Failure(
+                            BindError.BoundButUnreadable(
+                                detail = failure.detail.take(300),
+                                setupRequired = info.setupRequired,
+                            ),
+                        )
                     }
                 }
             }
