@@ -30,6 +30,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
+import vade.ui.icon.VadeIcon
+import vade.ui.icon.VadeIcons
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
@@ -90,7 +92,12 @@ fun DesignSystemGallery(modifier: Modifier = Modifier) {
                             size = 40.dp,
                             tint = colors.surface.copy(alpha = 0.35f),
                         ) {
-                            Text("‹", color = colors.onSurface, style = VadeDesign.typography.title)
+                            VadeIcon(
+                                vector = VadeIcons.Back,
+                                contentDescription = "返回",
+                                size = 20.dp,
+                                tint = colors.onSurface,
+                            )
                         }
                     },
                     actions = {
@@ -180,7 +187,12 @@ fun DesignSystemGallery(modifier: Modifier = Modifier) {
                                 )
                             }
                             GlassIconButton(onClick = { pressCount++ }) {
-                                Text("＋", color = colors.onSurface, style = VadeDesign.typography.title)
+                                VadeIcon(
+                                    vector = VadeIcons.Close,
+                                    contentDescription = "关闭",
+                                    size = 20.dp,
+                                    tint = colors.onSurface,
+                                )
                             }
                         }
                     }
