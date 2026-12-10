@@ -30,11 +30,23 @@ interface MemorySource {
     /** 按 [query] 重读一次（首读 / 换筛选 / 重试都走这里）。 */
     suspend fun refresh(query: MemoryQuery)
 
-    /** 改写一条记忆的正文（真 core 无此端点，见文件顶部）。 */
-    suspend fun updateText(id: String, text: String)
+    /**
+     * 把一条会话级记忆提升为全局（core `memory/admin/promote`）。
+     *
+     * 这是**唯一**能改「层级」的动作，与 archive/restore 一样由 core 提供。
+     */
+    suspend fun promote(id: String)
 
-    /** 删除一条记忆（真 core 无此端点，见文件顶部）。 */
-    suspend fun delete(id: String)
+    /**
+     * 归档一条记忆（core `memory/admin/archive`，**必带非空 reason**）。
+     *
+     * core 没有物理删除——`store.py` 的注释写明「从不物理 DELETE」。所以「删除」这个
+     * 用户概念在这里落成「归档 + 理由」，历史仍可 restore 回来。
+     */
+    suspend fun archive(id: String, reason: String)
+
+    /** 从归档恢复（core `memory/admin/restore`）。 */
+    suspend fun restore(id: String)
 }
 
 /** 记忆的层级（与 core `memory.py` 的 layer 字段一致）。 */
@@ -210,19 +222,27 @@ class FakeMemorySource(
         }
     }
 
-    override suspend fun updateText(id: String, text: String) {
+    override suspend fun promote(id: String) {
         val index = items.indexOfFirst { it.id == id }
         if (index < 0) return
-        val resolved = text.trim()
-        if (resolved.isEmpty()) return
-        items[index] = items[index].copy(text = resolved)
-        // 编辑后保持当前筛选（页面在动作完成后会带同一份 query 重读）。
-        _state.value = MemoryState.Loaded(( _state.value as? MemoryState.Loaded)?.items.orEmpty())
+        items[index] = items[index].copy(layer = MemoryLayer.Global)
+        _state.value = MemoryState.Loaded((_state.value as? MemoryState.Loaded)?.items.orEmpty())
     }
 
-    override suspend fun delete(id: String) {
-        items.removeAll { it.id == id }
-        _state.value = MemoryState.Loaded(( _state.value as? MemoryState.Loaded)?.items.orEmpty())
+    override suspend fun archive(id: String, reason: String) {
+        // 空理由不发：core 侧 reason 必填，假源也守同一条纪律，免得接线时才发现。
+        if (reason.isBlank()) return
+        val index = items.indexOfFirst { it.id == id }
+        if (index < 0) return
+        items[index] = items[index].copy(status = MemoryStatus.Archived)
+        _state.value = MemoryState.Loaded((_state.value as? MemoryState.Loaded)?.items.orEmpty())
+    }
+
+    override suspend fun restore(id: String) {
+        val index = items.indexOfFirst { it.id == id }
+        if (index < 0) return
+        items[index] = items[index].copy(status = MemoryStatus.Active)
+        _state.value = MemoryState.Loaded((_state.value as? MemoryState.Loaded)?.items.orEmpty())
     }
 }
 
