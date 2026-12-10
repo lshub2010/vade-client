@@ -1,6 +1,8 @@
 package vade.ui.pages.chat
 
+import kotlinx.coroutines.flow.emptyFlow
 import vade.ui.chat.ChatState
+import vade.ui.chat.ChatTranscriptSource
 import vade.ui.chat.StagedAttachment
 
 /**
@@ -42,3 +44,24 @@ internal fun StagedAttachment.isUploadFailed(): Boolean =
 /** 上传完成（已可作为发送内容）。 */
 internal fun StagedAttachment.isUploaded(): Boolean =
     attachment.state == vade.ui.skin.AttachmentState.Uploaded
+
+/**
+ * 新建会话的空态（第 4A 棒）。
+ *
+ * 新会话必须是**真的空**：`ChatState` 的假源构造会灌入一份演示对话（夹具），直接用它，
+ * 新会话一打开就有示例消息 —— 那是凭空造内容。这里给它一条**空历史的读通道**：
+ *
+ *  - `isRealSource` 因此为 true ⇒ 不播种夹具；`phase` 走 Loading → Ready；
+ *  - [ChatTranscriptSource.history] 的答案就是空表（合法答案），`ChatPage` 于是画自己的
+ *    空态（「还没有消息 / 在下面输入第一条消息」），输入框照常可用；
+ *  - `events()` 是空流：没有 core 可订阅，不与假数据混成「一半真一半假」。
+ *
+ * 发送仍走注入的通道（本棒是内存假网关），等第 5 棒换真源时把这两个通道一起换掉即可。
+ */
+internal fun emptyConversation(sessionId: String): ChatState = ChatState(
+    sessionId = sessionId,
+    transcript = ChatTranscriptSource.of(
+        history = { emptyList() },
+        events = { emptyFlow() },
+    ),
+)

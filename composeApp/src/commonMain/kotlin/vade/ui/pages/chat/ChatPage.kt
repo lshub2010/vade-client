@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import vade.ui.app.BackLayer
 import vade.ui.chat.ChatState
 import vade.ui.chat.FollowThreshold
 import vade.ui.chat.rememberChatViewport
@@ -159,7 +160,33 @@ fun ChatPage(
 
         // 问答卡：本页层叠的最后一层（预览之上）。
         AskUserCardHost(state)
+
+        // 返回栈（第 4A 棒接缝）：两处页面级覆盖层各自登记一层，系统返回 / 根节点 Esc
+        // 先关它们，再退会话 —— 组合序 = 栈序，后组成的在栈顶。
+        PreviewBackLayer(state)
+        AskUserBackLayer(state)
     }
+}
+
+/**
+ * 图片预览的返回层：预览开着时接管返回（关预览而不是退出会话）。
+ * 预览是页面级覆盖层（不是平台窗口），所以它的返回也必须落在同一只返回栈上。
+ */
+@Composable
+private fun PreviewBackLayer(state: ChatState) {
+    BackLayer(enabled = state.preview != null, onBack = state::closePreview)
+}
+
+/**
+ * 问答卡的返回层：栈顶（本节最后组成）。Esc / 系统返回先取消在屏上的那张卡，
+ * 会话本身不动 —— 这正是旧 `ChatThread` 的 `AskUserBackLayer` 口径。
+ */
+@Composable
+private fun AskUserBackLayer(state: ChatState) {
+    BackLayer(
+        enabled = state.currentInput != null,
+        onBack = { state.currentInput?.let { input -> state.cancelInput(input.inputId) } },
+    )
 }
 
 // --- ticker / 上传跑批 ---------------------------------------------------------

@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -28,6 +29,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -96,7 +98,20 @@ fun SessionsPage(
     modifier: Modifier = Modifier,
     selectedId: String? = null,
     twoPane: Boolean = false,
+    /**
+     * 是否画本页自己的玻璃顶栏。`false` = 宿主外壳已经有统一顶栏（第 4A 棒起 `VadeApp`
+     * 用这一档：搜索 / 新建 / 返回 / 面板开关全在壳顶栏上，页面不再叠第二条标题栏）。
+     */
+    showHeader: Boolean = true,
     contentPadding: PaddingValues = PaddingValues(0.dp),
+    /**
+     * 列表的滚动位置（px，向上为负 → 调用方按 0 处理）。
+     *
+     * 壳顶栏靠它决定「大标题 ↔ 小标题」。传 `null` = 本页不报告（独立渲染的展厅场景）。
+     * 用回调而不是从外面塞一个 `ScrollState`：页面内部的 `LazyListState` 才是真值，
+     * 外部持有的那个对 LazyColumn 恒为 0，接上去就是假联动。
+     */
+    onScrollOffsetChange: ((Float) -> Unit)? = null,
     onOpen: (SessionItem) -> Unit = {},
     onNewSession: (() -> Unit)? = null,
     onSearch: (() -> Unit)? = null,
@@ -127,38 +142,40 @@ fun SessionsPage(
 
     Box(modifier.fillMaxSize().background(VadeDesign.colors.background)) {
         Column(Modifier.fillMaxSize().padding(contentPadding)) {
-            GlassTopBar(
-                title = PAGE_TITLE,
-                modifier = Modifier.padding(
-                    horizontal = VadeDesign.spacing.space12,
-                    vertical = VadeDesign.spacing.space8,
-                ),
-                actions = {
-                    GlassIconButton(
-                        onClick = { if (onSearch != null) onSearch() else searchOpen = true },
-                        size = 40.dp,
-                    ) {
-                        VadeIcon(
-                            vector = VadeIcons.Search,
-                            contentDescription = SEARCH_LABEL,
-                            size = 20.dp,
-                            tint = VadeDesign.colors.onSurface,
-                        )
-                    }
-                    GlassIconButton(
-                        onClick = newSession,
-                        enabled = !unpaired,
-                        size = 40.dp,
-                    ) {
-                        VadeIcon(
-                            vector = VadeIcons.Compose,
-                            contentDescription = NEW_SESSION_LABEL,
-                            size = 20.dp,
-                            tint = if (unpaired) VadeDesign.colors.textDisabled else VadeDesign.colors.onSurface,
-                        )
-                    }
-                },
-            )
+            if (showHeader) {
+                GlassTopBar(
+                    title = PAGE_TITLE,
+                    modifier = Modifier.padding(
+                        horizontal = VadeDesign.spacing.space12,
+                        vertical = VadeDesign.spacing.space8,
+                    ),
+                    actions = {
+                        GlassIconButton(
+                            onClick = { if (onSearch != null) onSearch() else searchOpen = true },
+                            size = 40.dp,
+                        ) {
+                            VadeIcon(
+                                vector = VadeIcons.Search,
+                                contentDescription = SEARCH_LABEL,
+                                size = 20.dp,
+                                tint = VadeDesign.colors.onSurface,
+                            )
+                        }
+                        GlassIconButton(
+                            onClick = newSession,
+                            enabled = !unpaired,
+                            size = 40.dp,
+                        ) {
+                            VadeIcon(
+                                vector = VadeIcons.Compose,
+                                contentDescription = NEW_SESSION_LABEL,
+                                size = 20.dp,
+                                tint = if (unpaired) VadeDesign.colors.textDisabled else VadeDesign.colors.onSurface,
+                            )
+                        }
+                    },
+                )
+            }
 
             ListStatusBanner(
                 state = state,
@@ -222,6 +239,7 @@ fun SessionsPage(
                     onLongPressGroup = { group, anchor ->
                         menuTarget = GroupMenuTarget(session = null, group = group, anchor = anchor)
                     },
+                    onScrollOffsetChange = onScrollOffsetChange,
                 )
             }
         }
@@ -252,8 +270,20 @@ private fun SessionsList(
     onLongPressSession: (SessionItem, SessionGroup?, IntRect) -> Unit,
     onLongPressGroup: (SessionGroup, IntRect) -> Unit,
     modifier: Modifier = Modifier,
+    onScrollOffsetChange: ((Float) -> Unit)? = null,
 ) {
+    // 列表自己的状态才是真值：外部的 ScrollState 对 LazyColumn 恒为 0。
+    val listState = rememberLazyListState()
+    if (onScrollOffsetChange != null) {
+        LaunchedEffect(listState, onScrollOffsetChange) {
+            // 显式 Float：snapshotFlow 会按表达式推断成 Int，collect 到 (Float)->Unit 上就报类型不符。
+            snapshotFlow<Float> {
+                listState.firstVisibleItemScrollOffset.toFloat() + listState.firstVisibleItemIndex * 1000f
+            }.collect(onScrollOffsetChange)
+        }
+    }
     LazyColumn(
+        state = listState,
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(
             top = VadeDesign.spacing.space4,
@@ -609,7 +639,7 @@ private fun BodyCard(
  * 都不是「没有匹配」。下一棒实现搜索时按这三个分支画，别把失败画成空结果。
  */
 @Composable
-private fun SearchEntrySheet(visible: Boolean, onDismiss: () -> Unit) {
+internal fun SearchEntrySheet(visible: Boolean, onDismiss: () -> Unit) {
     GlassSheet(
         visible = visible,
         onDismissRequest = onDismiss,
