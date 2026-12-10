@@ -1,0 +1,214 @@
+package vade.ui.pages.chat
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import vade.ui.chat.ChatState
+import vade.ui.chat.FollowThreshold
+import vade.ui.chat.rememberChatViewport
+import vade.ui.ds.tokens.VadeDesign
+
+/**
+ * 聊天页容器（第 3B 棒）。
+ *
+ * 与旧 `ChatThread` 的结构逐条对应，但只碰设计系统：
+ *  - 消息列是 `verticalScroll(reverseScrolling = true)`：offset 0 = 内容末端，最新一行从
+ *    **第一帧**起就在屏上（不依赖后续帧的「滚到底」effect）；
+ *  - composer 是**独立浮层**：贴底、左右 16/24dp、距底 16dp，消息列尾部按它的实测高度
+ *    + 24dp 让位；
+ *  - 跟随滚动的决策与胶囊在 [ScrollAnchor]；本文件只把读点接起来；
+ *  - 预览（图片）与问答卡是本页层叠的最后一层，不遮宿主的顶栏（顶栏是兄弟层）。
+ *
+ * 状态全部复用 `ChatState`：本页不持有消息、队列、草稿或上传进度，只投影。
+ *
+ * @param animate false = 冻结流式/上传 ticker（截图与测试取确定性帧）；内容仍然是真的。
+ * @param connected 会话连接可用性：false 时 composer 整体禁用（「未连接」）。
+ * @param advancedContent composer 高级参数面板的页面级内容（模型 chip 等）；null 用内置提示。
+ */
+@Composable
+fun ChatPage(
+    state: ChatState,
+    modifier: Modifier = Modifier,
+    animate: Boolean = true,
+    connected: Boolean = true,
+    advancedContent: (@Composable () -> Unit)? = null,
+) {
+    val colors = VadeDesign.colors
+    val density = LocalDensity.current
+    val nearBottomPx = with(density) { FollowThreshold.roundToPx() }
+    val viewport = rememberChatViewport(state.sessionId, nearBottomPx, state)
+
+    ChatStreamTicker(state, animate)
+    ChatUploadTicker(state, animate)
+    ChatUploadRunner(state, animate)
+
+    LaunchedEffect(state) {
+        if (!state.isRealSource) return@LaunchedEffect
+        launch { state.collectLiveEvents() }
+        state.loadHistory()
+    }
+
+    ChatFollowScrollEffects(viewport = viewport, state = state, animate = animate)
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxSize()
+            .background(colors.background)
+            .onPreviewKeyEvent { event ->
+                if (event.type == KeyEventType.KeyDown && event.key == Key.Escape && state.preview != null) {
+                    state.closePreview()
+                    true
+                } else {
+                    false
+                }
+            },
+    ) {
+        val gutter = if (maxWidth >= 600.dp) VadeDesign.spacing.space24 else VadeDesign.spacing.space16
+        val columnMax = ChatColumnMaxWidth
+
+        // 消息列：整页高、反向滚动。它是页面里唯一的滚动容器。
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(viewport.scroll, reverseScrolling = true)
+                .padding(start = gutter, end = gutter, top = VadeDesign.spacing.space16),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = columnMax)
+                    .fillMaxWidth()
+                    .onSizeChanged { viewport.messagesHeightPx = it.height },
+                verticalArrangement = Arrangement.spacedBy(ChatRowGap),
+            ) {
+                ChatPhaseRow(state)
+                state.items.forEach { item ->
+                    key(item.key) {
+                        ChatItemRow(
+                            state = state,
+                            item = item,
+                            onOpenImage = state::openPreview,
+                        )
+                    }
+                }
+                state.lastNotice?.let { notice ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
+                        ChatPill(text = notice, color = colors.textSecondary)
+                    }
+                }
+                ChatComposerTailSpacer(viewport)
+            }
+        }
+
+        // composer 浮层：高度在 padding 外侧量（含 16dp 底距），列表尾部才让得干净。
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .onSizeChanged { viewport.composerHeightPx = it.height }
+                .imePadding()
+                .padding(
+                    start = gutter,
+                    end = gutter,
+                    bottom = VadeDesign.spacing.space16,
+                ),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            ChatComposer(
+                state = state,
+                enabled = connected,
+                advancedContent = advancedContent,
+                modifier = Modifier.widthIn(max = columnMax),
+            )
+        }
+
+        ChatNewContentCapsule(viewport = viewport, follower = viewport.follower)
+
+        // 图片查看：页面级覆盖层（不是平台窗口）。
+        state.preview?.let { image ->
+            ChatImagePreview(image = image, onClose = state::closePreview)
+        }
+
+        // 问答卡：本页层叠的最后一层（预览之上）。
+        AskUserCardHost(state)
+    }
+}
+
+// --- ticker / 上传跑批 ---------------------------------------------------------
+
+/**
+ * 流式 ticker：键是 `ChatState.streamingTickerKey`（派生标量）—— 每条 delta 写 `items`
+ * 只让派生记录失效，布尔不翻转就不重启协程、不重组页面。
+ */
+@Composable
+private fun ChatStreamTicker(state: ChatState, animate: Boolean) {
+    val streaming = state.streamingTickerKey
+    LaunchedEffect(animate, streaming) {
+        if (!animate || !streaming) return@LaunchedEffect
+        while (state.isStreaming) {
+            delay(45)
+            if (!state.tick(chunk = 5)) break
+        }
+    }
+}
+
+/** 演示路径的上传进度 ticker（键 = 芯片数量，进度写入不让整页失效）。 */
+@Composable
+private fun ChatUploadTicker(state: ChatState, animate: Boolean) {
+    val chips = state.uploadTickerKey
+    LaunchedEffect(animate, chips) {
+        if (!animate) return@LaunchedEffect
+        while (state.tickUploads()) delay(160)
+    }
+}
+
+/**
+ * 真上传通道的跑批：每个「上传中」芯片恰好一个 job（`runUpload`）；芯片消失即回收。
+ * 与旧 `ComposerOverlay` 的 `snapshotFlow` 同一条逻辑，只是读的是枚举名而不是皮肤类型。
+ */
+@Composable
+private fun ChatUploadRunner(state: ChatState, animate: Boolean) {
+    val scope = rememberCoroutineScope()
+    val jobs = remember { mutableMapOf<String, Job>() }
+    LaunchedEffect(state, animate) {
+        if (!animate) return@LaunchedEffect
+        snapshotFlow { state.staged.map { it.uploadId to it.attachment.state.name } }
+            .collect { chips ->
+                chips.forEach { (id, name) ->
+                    if (id != null && name == "Uploading" && jobs[id]?.isActive != true) {
+                        jobs[id] = scope.launch { state.runUpload(id) }
+                    }
+                }
+                val live = chips.mapNotNull { it.first }.toSet()
+                jobs.keys.toList().forEach { id -> if (id !in live) jobs.remove(id) }
+            }
+    }
+}
