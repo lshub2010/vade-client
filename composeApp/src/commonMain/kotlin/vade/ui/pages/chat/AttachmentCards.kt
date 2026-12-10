@@ -193,6 +193,8 @@ internal fun UploadProgressRow(
                     text = when {
                         failed -> "上传失败 · 可重试"
                         staged.isUploaded() -> staged.uploadedDetail
+                        // 校验阶段还没开始传字节，进度永远是 0% —— 说「上传中 0%」是在骗人。
+                        staged.isValidating() -> "正在校验…"
                         else -> "上传中 ${(progress * 100f).toInt()}%"
                     },
                     style = VadeDesign.typography.micro,

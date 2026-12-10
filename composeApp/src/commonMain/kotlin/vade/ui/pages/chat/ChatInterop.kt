@@ -21,11 +21,24 @@ internal fun ChatState.approveCall(callId: String): Boolean =
 internal fun ChatState.denyCall(callId: String): Boolean =
     decideApproval(callId, vade.ui.skin.Decision.Deny)
 
-/** 上传中（进度还在走）。用枚举名比较，避免把皮肤类型拖进页面。 */
-internal fun StagedAttachment.isUploading(): Boolean = attachment.state.name == "Uploading"
+/**
+ * 上传中（进度还在走）。
+ *
+ * 这里**用类型比较而不是 `state.name == "Uploading"`**：字符串比枚举名在枚举改名时
+ * 不报编译错，只会静默变成永远 false（进度条消失、发送按钮永远不可用）。适配层本来
+ * 就是唯一允许碰这个枚举的地方，import 一行换来编译期检查是划算的。
+ */
+internal fun StagedAttachment.isUploading(): Boolean =
+    attachment.state == vade.ui.skin.AttachmentState.Uploading
+
+/** 上传校验中（尚未开始传字节）。旧代码没区分它，这里单列以免落进「既非上传中也非失败」的裂缝。 */
+internal fun StagedAttachment.isValidating(): Boolean =
+    attachment.state == vade.ui.skin.AttachmentState.Validating
 
 /** 上传失败（可原位重试）。 */
-internal fun StagedAttachment.isUploadFailed(): Boolean = attachment.state.name == "Failed"
+internal fun StagedAttachment.isUploadFailed(): Boolean =
+    attachment.state == vade.ui.skin.AttachmentState.Failed
 
 /** 上传完成（已可作为发送内容）。 */
-internal fun StagedAttachment.isUploaded(): Boolean = attachment.state.name == "Uploaded"
+internal fun StagedAttachment.isUploaded(): Boolean =
+    attachment.state == vade.ui.skin.AttachmentState.Uploaded
