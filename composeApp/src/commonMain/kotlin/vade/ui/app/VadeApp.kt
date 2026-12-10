@@ -62,7 +62,17 @@ import vade.ui.ds.tokens.VadeDesign
 import vade.ui.icon.VadeIcon
 import vade.ui.icon.VadeIcons
 import vade.ui.pages.PlaceholderPage
+import vade.ui.pages.activity.ActivityPage
+import vade.ui.pages.activity.ActivitySource
+import vade.ui.pages.activity.FakeActivitySource
+import vade.ui.pages.capabilities.CapabilitiesPage
+import vade.ui.pages.capabilities.CapabilitiesSource
+import vade.ui.pages.capabilities.FakeCapabilitiesSource
 import vade.ui.pages.chat.emptyConversation
+import vade.ui.pages.memory.FakeMemorySource
+import vade.ui.pages.memory.MemorySource
+import vade.ui.pages.profile.ProfilePage
+import vade.ui.pages.profile.VadeThemeMode
 import vade.ui.pages.sessions.FakeSessionsSource
 import vade.ui.pages.sessions.SearchEntrySheet
 import vade.ui.pages.sessions.SessionDetailPage
@@ -71,6 +81,8 @@ import vade.ui.pages.sessions.SessionItem
 import vade.ui.pages.sessions.SessionsPage
 import vade.ui.pages.sessions.SessionsSource
 import vade.ui.pages.sessions.SessionsState
+import vade.ui.pages.skills.FakeSkillsSource
+import vade.ui.pages.skills.SkillsSource
 
 /**
  * 应用外壳的组合根（第 2 棒建壳，第 4A 棒接线）。
@@ -105,8 +117,8 @@ import vade.ui.pages.sessions.SessionsState
  *
  * @param initialDest 启动时的 tab 下标（对应 [VadeAppTabs]）。
  * @param initialPanelOpen 启动时右面板是否展开（只有 ≥1200 dp 可见）。
- * @param darkTheme 是否暗色；默认跟随系统。
- * @param dynamicColor 是否启用 Monet 动态取色；默认关。
+ * @param initialThemeMode 启动时的主题模式（第 4B 棒起由本页持有，外观卡可改；默认跟随系统）。
+ * @param dynamicColor 启动时是否启用 Monet 动态取色；默认关。
  * @param navState 外部注入的导航状态（测试 / 截图用）；`null` = 内部 remember 一份。
  * @param sessionsSource 会话列表的数据缝。`null` = 组合内 `remember` 一个
  *   [FakeSessionsSource]（假数据 + 「假数据」横幅）。**必须**由 remember 持有：每次重组
@@ -116,12 +128,24 @@ import vade.ui.pages.sessions.SessionsState
 fun VadeApp(
     initialDest: Int = 0,
     initialPanelOpen: Boolean = false,
-    darkTheme: Boolean = isSystemInDarkTheme(),
+    initialThemeMode: VadeThemeMode = VadeThemeMode.FollowSystem,
     dynamicColor: Boolean = false,
     navState: AppNavState? = null,
     sessionsSource: SessionsSource? = null,
 ) {
-    VadeTheme(darkTheme = darkTheme, dynamicColor = dynamicColor) {
+    // --- 主题状态（第 4B 棒）-------------------------------------------------------
+    // 「我的 → 外观」的三个 chip 写的就是这两个状态：它们必须活在 `VadeTheme` **之上**，
+    // 否则改主题只能改到本页，改不到整个 App。默认跟随系统。
+    var themeMode by remember { mutableStateOf(initialThemeMode) }
+    var dynamicColorOn by remember { mutableStateOf(dynamicColor) }
+    val systemDark = isSystemInDarkTheme()
+    val darkTheme = when (themeMode) {
+        VadeThemeMode.FollowSystem -> systemDark
+        VadeThemeMode.Light -> false
+        VadeThemeMode.Dark -> true
+    }
+
+    VadeTheme(darkTheme = darkTheme, dynamicColor = dynamicColorOn) {
         // 内部状态永远 remember 一次（哪怕外部注入了 navState）：条件调用 remember 会让
         // 组合规则随参数漂移，这里用「先建后选」避免。
         val internalState = remember {
@@ -135,6 +159,15 @@ fun VadeApp(
         val source = sessionsSource ?: remember { FakeSessionsSource() }
         val sessionsState by source.sessions.collectAsState()
         val scope = rememberCoroutineScope()
+
+        // --- 另外三个 tab 的数据缝（第 4B 棒）-----------------------------------------
+        // 全部 remember 在组合根：切 tab 会换掉页面的组合，但数据源不跟着重建 ——
+        // 否则每次点回来都会重读一遍、把刚启停的技能 / 刚删掉的记忆洗回夹具。
+        // 真源（第 5 棒）在这里换成真实现，页面一行不用改。
+        val activitySource = remember { FakeActivitySource() }
+        val capabilitiesSource = remember { FakeCapabilitiesSource() }
+        val skillsSource = remember { FakeSkillsSource() }
+        val memorySource = remember { FakeMemorySource() }
 
         // 被选中的会话行：导航状态只记 id，行本身在列表状态里查。查不到（刷新把它读走了 /
         // 还没加载）按「没选中」画，不编一行出来。
@@ -290,6 +323,15 @@ fun VadeApp(
                                     listScroll = listScroll,
                                     detailScroll = detailScroll,
                                     source = source,
+                                    activitySource = activitySource,
+                                    capabilitiesSource = capabilitiesSource,
+                                    skillsSource = skillsSource,
+                                    memorySource = memorySource,
+                                    themeMode = themeMode,
+                                    onThemeModeChange = { themeMode = it },
+                                    dynamicColor = dynamicColorOn,
+                                    onDynamicColorChange = { dynamicColorOn = it },
+                                    systemDark = systemDark,
                                     selectedSession = selectedSession,
                                     detailChat = detailChat,
                                     onListScroll = { reportedListOffset = it },
@@ -406,6 +448,15 @@ private fun AppContent(
     listScroll: ScrollState,
     detailScroll: ScrollState,
     source: SessionsSource,
+    activitySource: ActivitySource,
+    capabilitiesSource: CapabilitiesSource,
+    skillsSource: SkillsSource,
+    memorySource: MemorySource,
+    themeMode: VadeThemeMode,
+    onThemeModeChange: (VadeThemeMode) -> Unit,
+    dynamicColor: Boolean,
+    onDynamicColorChange: (Boolean) -> Unit,
+    systemDark: Boolean,
     selectedSession: SessionItem?,
     detailChat: ChatState?,
     onListScroll: (Float) -> Unit = {},
@@ -424,6 +475,15 @@ private fun AppContent(
                     insets = insets,
                     listScroll = listScroll,
                     source = source,
+                    activitySource = activitySource,
+                    capabilitiesSource = capabilitiesSource,
+                    skillsSource = skillsSource,
+                    memorySource = memorySource,
+                    themeMode = themeMode,
+                    onThemeModeChange = onThemeModeChange,
+                    dynamicColor = dynamicColor,
+                    onDynamicColorChange = onDynamicColorChange,
+                    systemDark = systemDark,
                     onScrollOffsetChange = onListScroll,
                 )
             }
@@ -466,6 +526,15 @@ private fun AppContent(
                         insets = insets,
                         listScroll = listScroll,
                         source = source,
+                        activitySource = activitySource,
+                        capabilitiesSource = capabilitiesSource,
+                        skillsSource = skillsSource,
+                        memorySource = memorySource,
+                        themeMode = themeMode,
+                        onThemeModeChange = onThemeModeChange,
+                        dynamicColor = dynamicColor,
+                        onDynamicColorChange = onDynamicColorChange,
+                        systemDark = systemDark,
                         onScrollOffsetChange = onListScroll,
                     )
                 }
@@ -475,11 +544,21 @@ private fun AppContent(
 }
 
 /**
- * 列表区（第 4A 棒接线）。
+ * 列表 / 整页区（第 4A 棒接线，第 4B 棒补齐另外三个 tab）。
  *
- * 会话 tab = 3A 的 [SessionsPage]（它自己带状态机、分组、长按菜单、空/失败/未配对态）；
- * 其它三个 tab 先挂 [PlaceholderPage]（第 4B 棒做真页面）。页面顶栏关闭（壳顶栏统一提供），
- * `insets` 作为**内容留白**交给页面 —— 顶栏与底栏都是浮层，行能滚到它们下面。
+ * ```
+ * tab 0 → SessionsPage      （会话；3A）
+ * tab 1 → ActivityPage      （活动时间线；4B）
+ * tab 2 → CapabilitiesPage  （能力 / 模块清单；4B）
+ * tab 3 → ProfilePage       （我的；4B，技能 / 记忆 / 关于 / 绑定都是它的子页）
+ * else  → PlaceholderPage   （兜底：VadeAppTabs 之外的下标，正常到不了）
+ * ```
+ *
+ * 所有页面都关掉自己的顶栏（壳顶栏统一提供标题 / 返回 / 搜索 / 新建 / 面板开关），
+ * 并把 `insets` 作为**内容留白**消费 —— 顶栏与底栏是浮层，行能滚到它们下面。
+ *
+ * `onScrollOffsetChange` 由页面把**自己**滚动容器的真实偏移上报出来：外面传进来的
+ * `ScrollState` 对 `LazyColumn` 恒为 0，接上去就是「顶栏永远不收起」的假联动。
  */
 @Composable
 private fun ListPane(
@@ -488,10 +567,19 @@ private fun ListPane(
     insets: PaddingValues,
     listScroll: ScrollState,
     source: SessionsSource,
+    activitySource: ActivitySource,
+    capabilitiesSource: CapabilitiesSource,
+    skillsSource: SkillsSource,
+    memorySource: MemorySource,
+    themeMode: VadeThemeMode,
+    onThemeModeChange: (VadeThemeMode) -> Unit,
+    dynamicColor: Boolean,
+    onDynamicColorChange: (Boolean) -> Unit,
+    systemDark: Boolean,
     onScrollOffsetChange: ((Float) -> Unit)? = null,
 ) {
-    if (state.selectedTab == 0) {
-        SessionsPage(
+    when (state.selectedTab) {
+        0 -> SessionsPage(
             source = source,
             modifier = Modifier.fillMaxSize(),
             selectedId = state.selectedItemId,
@@ -501,15 +589,44 @@ private fun ListPane(
             onScrollOffsetChange = onScrollOffsetChange,
             onOpen = { session -> state.openDetail(session.id) },
         )
-    } else {
-        val tab = VadeAppTabs[state.selectedTab]
-        PlaceholderPage(
-            title = tab.title,
-            description = placeholderDescription(tab.id),
-            icon = tab.icon,
-            scroll = listScroll,
+
+        1 -> ActivityPage(
+            source = activitySource,
+            modifier = Modifier.fillMaxSize(),
             contentPadding = insets,
+            onScrollOffsetChange = onScrollOffsetChange,
         )
+
+        2 -> CapabilitiesPage(
+            source = capabilitiesSource,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = insets,
+            onScrollOffsetChange = onScrollOffsetChange,
+        )
+
+        3 -> ProfilePage(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = insets,
+            onScrollOffsetChange = onScrollOffsetChange,
+            themeMode = themeMode,
+            onThemeModeChange = onThemeModeChange,
+            dynamicColor = dynamicColor,
+            onDynamicColorChange = onDynamicColorChange,
+            systemDark = systemDark,
+            skillsSource = skillsSource,
+            memorySource = memorySource,
+        )
+
+        else -> {
+            val tab = VadeAppTabs[state.selectedTab]
+            PlaceholderPage(
+                title = tab.title,
+                description = placeholderDescription(tab.id),
+                icon = tab.icon,
+                scroll = listScroll,
+                contentPadding = insets,
+            )
+        }
     }
 }
 
