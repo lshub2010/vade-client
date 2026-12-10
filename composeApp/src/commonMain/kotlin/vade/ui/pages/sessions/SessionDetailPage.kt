@@ -21,6 +21,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import top.yukonga.miuix.kmp.basic.Text
+import vade.ui.chat.ChatState
 import vade.ui.ds.components.GlassButton
 import vade.ui.ds.components.GlassCard
 import vade.ui.ds.components.GlassIconButton
@@ -29,6 +30,7 @@ import vade.ui.ds.components.GlassTopBar
 import vade.ui.ds.tokens.VadeDesign
 import vade.ui.icon.VadeIcon
 import vade.ui.icon.VadeIcons
+import vade.ui.pages.chat.ChatPage
 
 /**
  * 详情页的四种状态。本棒只有**骨架**：消息渲染在 3B 棒，这里只把状态与布局占位立起来。
@@ -51,13 +53,15 @@ sealed interface SessionDetailState {
 }
 
 /**
- * 会话 · 详情页骨架（第 3A 棒）。
+ * 会话 · 详情页（第 3A 棒骨架 + 第 4A 棒接入聊天页）。
  *
- * 顶栏（返回 + 标题 + 更多）、内容区占位、底部输入框占位，外加四种状态。**不**读数据、
- * 不渲染消息、不发送 —— 那些是 3B 棒。这里唯一的「假动作」是占位气泡与输入框提示，
- * 两者都显式写明「下一棒接入」，不假装能用。
+ * 顶栏（返回 + 标题 + 更多）、内容区、底部输入框，外加四种状态。数据仍由宿主注入 ——
+ * 本页自己不读协议。**第 4A 棒**起，[Ready] 状态可以把 [chat] 交给 [ChatPage] 渲染真实的
+ * 消息流与输入框；`chat == null` 时退回 3A 的占位气泡 + 输入框占位（独立展厅 / 截图路径）。
  *
  * @param compact 单栏（手机抽屉 / 侧栏单栏）。空态文案因此不同：屏幕上没有「左侧」可指。
+ * @param chat 已打开的对话状态；非空时内容区与输入框都交给 [ChatPage]，本页不再画占位。
+ * @param showHeader `false` = 宿主外壳已有统一顶栏（`VadeApp` 用它），本页不叠第二条栏。
  * @param onBack 返回入口；`null` = 不画返回键（宿主顶栏已经有返回）。
  * @param onMore 更多入口；`null` = 不画。
  * @param onCompose 空态的唯一出口（写第一条）；`null` = 不画按钮。
@@ -70,6 +74,8 @@ fun SessionDetailPage(
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(0.dp),
     compact: Boolean = false,
+    chat: ChatState? = null,
+    showHeader: Boolean = true,
     onBack: (() -> Unit)? = null,
     onMore: (() -> Unit)? = null,
     onCompose: (() -> Unit)? = null,
@@ -79,82 +85,93 @@ fun SessionDetailPage(
     val ready = state as? SessionDetailState.Ready
     Box(modifier.fillMaxSize().background(VadeDesign.colors.background)) {
         Column(Modifier.fillMaxSize().padding(contentPadding)) {
-            GlassTopBar(
-                title = ready?.session?.title ?: DETAIL_TITLE,
-                subtitle = ready?.let { if (it.messageCount > 0) "${it.messageCount} 条消息" else null },
-                modifier = Modifier.padding(
-                    horizontal = VadeDesign.spacing.space12,
-                    vertical = VadeDesign.spacing.space8,
-                ),
-                navigationIcon = if (onBack != null) {
-                    {
-                        GlassIconButton(onClick = onBack, size = 40.dp) {
-                            VadeIcon(
-                                vector = VadeIcons.Back,
-                                contentDescription = BACK_LABEL,
-                                size = 20.dp,
-                                tint = VadeDesign.colors.onSurface,
-                            )
+            if (showHeader) {
+                GlassTopBar(
+                    title = ready?.session?.title ?: DETAIL_TITLE,
+                    subtitle = ready?.let { if (it.messageCount > 0) "${it.messageCount} 条消息" else null },
+                    modifier = Modifier.padding(
+                        horizontal = VadeDesign.spacing.space12,
+                        vertical = VadeDesign.spacing.space8,
+                    ),
+                    navigationIcon = if (onBack != null) {
+                        {
+                            GlassIconButton(onClick = onBack, size = 40.dp) {
+                                VadeIcon(
+                                    vector = VadeIcons.Back,
+                                    contentDescription = BACK_LABEL,
+                                    size = 20.dp,
+                                    tint = VadeDesign.colors.onSurface,
+                                )
+                            }
                         }
-                    }
-                } else {
-                    null
-                },
-                actions = {
-                    if (onMore != null) {
-                        GlassIconButton(onClick = onMore, size = 40.dp) {
-                            VadeIcon(
-                                vector = VadeIcons.More,
-                                contentDescription = MORE_LABEL,
-                                size = 20.dp,
-                                tint = VadeDesign.colors.onSurface,
-                            )
+                    } else {
+                        null
+                    },
+                    actions = {
+                        if (onMore != null) {
+                            GlassIconButton(onClick = onMore, size = 40.dp) {
+                                VadeIcon(
+                                    vector = VadeIcons.More,
+                                    contentDescription = MORE_LABEL,
+                                    size = 20.dp,
+                                    tint = VadeDesign.colors.onSurface,
+                                )
+                            }
                         }
-                    }
-                },
-            )
+                    },
+                )
+            }
 
             Box(Modifier.weight(1f).fillMaxWidth()) {
-                when (state) {
-                    SessionDetailState.NoSelection -> NoSelectionBody(
-                        compact = compact,
-                        onOpenList = onOpenList,
-                    )
-
-                    SessionDetailState.Loading -> LoadingBubbles()
-
-                    is SessionDetailState.Failed -> DetailMessageCard(
-                        icon = VadeIcons.Failed,
-                        title = DETAIL_FAILED_TITLE,
-                        body = "${state.message}${if (state.retryable) "" else "（这个错误重试不会变好）"}",
-                        actionLabel = if (state.retryable && onRetry != null) RETRY else null,
-                        onAction = onRetry,
-                    )
-
-                    is SessionDetailState.Ready -> if (state.messageCount == 0) {
-                        DetailMessageCard(
-                            icon = VadeIcons.Chat,
-                            title = DETAIL_EMPTY_TITLE,
-                            body = DETAIL_EMPTY_BODY,
-                            actionLabel = if (onCompose != null) COMPOSE_FIRST else null,
-                            onAction = onCompose,
+                // 已打开 + 有对话状态：整块内容区（含输入框）交给 ChatPage —— 它自己就是
+                // 一个「消息列 + 贴底 composer」的完整页面，本页只负责状态与顶栏。
+                if (chat != null && state is SessionDetailState.Ready) {
+                    ChatPage(state = chat, modifier = Modifier.fillMaxSize())
+                } else {
+                    when (state) {
+                        SessionDetailState.NoSelection -> NoSelectionBody(
+                            compact = compact,
+                            onOpenList = onOpenList,
                         )
-                    } else {
-                        TranscriptPlaceholder(count = state.messageCount)
+
+                        SessionDetailState.Loading -> LoadingBubbles()
+
+                        is SessionDetailState.Failed -> DetailMessageCard(
+                            icon = VadeIcons.Failed,
+                            title = DETAIL_FAILED_TITLE,
+                            body = "${state.message}${if (state.retryable) "" else "（这个错误重试不会变好）"}",
+                            actionLabel = if (state.retryable && onRetry != null) RETRY else null,
+                            onAction = onRetry,
+                        )
+
+                        is SessionDetailState.Ready -> if (state.messageCount == 0) {
+                            DetailMessageCard(
+                                icon = VadeIcons.Chat,
+                                title = DETAIL_EMPTY_TITLE,
+                                body = DETAIL_EMPTY_BODY,
+                                actionLabel = if (onCompose != null) COMPOSE_FIRST else null,
+                                onAction = onCompose,
+                            )
+                        } else {
+                            TranscriptPlaceholder(count = state.messageCount)
+                        }
                     }
                 }
             }
 
-            ComposerPlaceholder(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(
-                        start = VadeDesign.spacing.space16,
-                        end = VadeDesign.spacing.space16,
-                        top = VadeDesign.spacing.space8,
-                        bottom = VadeDesign.spacing.space16,
-                    ),
-            )
+            // 占位 composer 只在没有真实对话状态时出现；有 chat 时由 ChatPage 自带输入框。
+            if (chat == null && state is SessionDetailState.Ready) {
+                ComposerPlaceholder(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            start = VadeDesign.spacing.space16,
+                            end = VadeDesign.spacing.space16,
+                            top = VadeDesign.spacing.space8,
+                            bottom = VadeDesign.spacing.space16,
+                        ),
+                )
+            }
         }
     }
 }

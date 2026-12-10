@@ -25,8 +25,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -41,7 +47,9 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Text
+import vade.ui.chat.ChatState
 import vade.ui.ds.components.GlassBackdropHost
 import vade.ui.ds.components.GlassCard
 import vade.ui.ds.components.GlassIconButton
@@ -52,12 +60,30 @@ import vade.ui.ds.theme.VadeTheme
 import vade.ui.ds.tokens.VadeDesign
 import vade.ui.icon.VadeIcon
 import vade.ui.icon.VadeIcons
+import vade.ui.pages.PlaceholderPage
+import vade.ui.pages.chat.emptyConversation
+import vade.ui.pages.sessions.FakeSessionsSource
+import vade.ui.pages.sessions.SearchEntrySheet
+import vade.ui.pages.sessions.SessionDetailPage
+import vade.ui.pages.sessions.SessionDetailState
+import vade.ui.pages.sessions.SessionItem
+import vade.ui.pages.sessions.SessionsPage
+import vade.ui.pages.sessions.SessionsSource
+import vade.ui.pages.sessions.SessionsState
 
 /**
- * 应用外壳的新组合根（第 2 棒）。
+ * 应用外壳的组合根（第 2 棒建壳，第 4A 棒接线）。
  *
- * 职责**只有**壳：主题、背景捕获源、导航状态、返回栈、断点选择。数据源接入是第 3/4 棒，
- * 本棒所有页面都是占位页 —— 能编译、能跑壳、四种断点都能看，就是完成标准。
+ * 职责：主题、背景捕获源、导航状态、返回栈、断点选择，**以及把页面接到数据缝上**。
+ * 本棒接入的是 `ui/pages/` 下的新页面：
+ * ```
+ * 会话 tab  → SessionsPage          （列表；3A）
+ * 详情区    → SessionDetailPage      （状态骨架；3A）
+ *              └ ChatPage           （消息流 + 输入框；3B，3A 详情页在 Ready 时转交给它）
+ * 其它 tab  → PlaceholderPage        （第 4B 棒做真页面）
+ * ```
+ * 数据仍只有假源（`FakeSessionsSource`）：本棒**不接真 core**，目标是把「列表 → 打开 →
+ * 聊天 → 返回」这条链路在真页面上跑通。真源接线是第 5 棒。
  *
  * 结构（自上而下）：
  * ```
@@ -68,19 +94,22 @@ import vade.ui.icon.VadeIcons
  *           └ AppShell            ← 导航 + 顶栏 + 内容留白
  * ```
  *
+ * **顶栏归属**：本棒统一由壳的 `TopBarHost` 提供（标题 / 返回 / 搜索 / 新建 / 面板开关），
+ * 页面用 `showHeader = false` 不再叠第二条标题栏。页面自己的玻璃顶栏仍保留给独立展厅
+ * （`SessionsPageDemo` / 截图）——默认参数不变，只是组合根选择了另一档。
+ *
  * 为什么背景是**兄弟**而不是祖先：ds 的 `GlassBackdropHost` 把背景录进 layer，
  * 玻璃层必须画在它之上、而不是它内部；这里的 `GlassBackdropHost` 同时负责把
  * `LocalVadeBackdrop` 下发下去，所以壳里任何 `GlassSurface` 都自动拿到同一个源。
- *
- * 与旧 `App()` 的注入点对齐：`initialDest` / `initialPanelOpen` 是壳的状态起点，
- * `darkTheme` / `dynamicColor` 透传给 `VadeTheme`。真实源（`SessionSource`）、配对桥、
- * 皮肤切换这些**故意不接**——它们会随 `shell/` 的退役一起搬，不在本棒。
  *
  * @param initialDest 启动时的 tab 下标（对应 [VadeAppTabs]）。
  * @param initialPanelOpen 启动时右面板是否展开（只有 ≥1200 dp 可见）。
  * @param darkTheme 是否暗色；默认跟随系统。
  * @param dynamicColor 是否启用 Monet 动态取色；默认关。
  * @param navState 外部注入的导航状态（测试 / 截图用）；`null` = 内部 remember 一份。
+ * @param sessionsSource 会话列表的数据缝。`null` = 组合内 `remember` 一个
+ *   [FakeSessionsSource]（假数据 + 「假数据」横幅）。**必须**由 remember 持有：每次重组
+ *   新建一个实例会让 `SessionsPage` 的 `LaunchedEffect(source)` 反复首读。
  */
 @Composable
 fun VadeApp(
@@ -89,6 +118,7 @@ fun VadeApp(
     darkTheme: Boolean = isSystemInDarkTheme(),
     dynamicColor: Boolean = false,
     navState: AppNavState? = null,
+    sessionsSource: SessionsSource? = null,
 ) {
     VadeTheme(darkTheme = darkTheme, dynamicColor = dynamicColor) {
         // 内部状态永远 remember 一次（哪怕外部注入了 navState）：条件调用 remember 会让
@@ -99,6 +129,35 @@ fun VadeApp(
         val state = navState ?: internalState
         val backStack = remember { AppBackStack() }
         val backdrop = rememberLayerBackdrop()
+
+        // --- 数据缝（第 4A 棒）----------------------------------------------------------
+        val source = sessionsSource ?: remember { FakeSessionsSource() }
+        val sessionsState by source.sessions.collectAsState()
+        val scope = rememberCoroutineScope()
+
+        // 被选中的会话行：导航状态只记 id，行本身在列表状态里查。查不到（刷新把它读走了 /
+        // 还没加载）按「没选中」画，不编一行出来。
+        val selectedSession = state.selectedItemId?.let { id ->
+            (sessionsState as? SessionsState.Loaded)
+                ?.groups
+                ?.firstNotNullOfOrNull { group -> group.sessions.firstOrNull { it.id == id } }
+        }
+        // 每个被选中的会话一只 ChatState：id 变才重建，离开（id → null）就 dispose
+        // （dispose 会把草稿落盘，见 ChatState.dispose）。草稿在「退回列表再点回来」时由
+        // DraftStore 按会话 id 找回，所以这个状态不必跨页存活。
+        val detailChat = rememberSessionChat(selectedSession)
+
+        // 搜索入口：第 3A 棒留在列表页里的占位 sheet，本棒由壳顶栏打开（页面自己的顶栏关闭了）。
+        var searchOpen by remember { mutableStateOf(false) }
+
+        // 新建：先落到数据缝，再把「最新的一条本地草稿」打开。**不伪造**：源在未配对时
+        // 什么都不做，这里也就找不到草稿，界面停在原样（与 SessionsPage 的同一口径）。
+        val newSession: () -> Unit = {
+            scope.launch {
+                source.newSession()
+                newestDraft(source.sessions.value)?.let { draft -> state.openDetail(draft.id) }
+            }
+        }
 
         GlassBackdropHost(
             backdrop = backdrop,
@@ -118,6 +177,7 @@ fun VadeApp(
                 CompositionLocalProvider(LocalAppBackStack provides backStack) {
                     // 返回栈注册顺序不重要（层永远先于页面），但都必须在组合根这一层：
                     // 层 = 右面板；页面 = 详情。栈空之后 BackHost 才会把返回交还系统。
+                    // 页面内部还有自己的层（聊天页的预览 / 问答），它们在页面里登记。
                     BackLayer(enabled = panelOpen, onBack = state::closePanel)
                     BackPage(enabled = state.detailOpen, onBack = { state.back(layout) })
                     BackHost(backStack)
@@ -148,10 +208,12 @@ fun VadeApp(
                             onSelectTab = { state.selectTab(it, layout) },
                             topBar = {
                                 TopBarHost(
-                                    title = if (state.detailOpen) {
-                                        DetailTitle
-                                    } else {
-                                        VadeAppTabs[state.selectedTab].title
+                                    // 标题跟着在屏的内容走：详情打开时是会话标题（查不到就退
+                                    // 回通用标题），否则是一级 tab 名。
+                                    title = when {
+                                        state.detailOpen && selectedSession != null -> selectedSession.title
+                                        state.detailOpen -> DetailTitle
+                                        else -> VadeAppTabs[state.selectedTab].title
                                     },
                                     subtitle = layout.contentLabel,
                                     scrollOffsetPx = topBarScroll.value.toFloat(),
@@ -173,6 +235,39 @@ fun VadeApp(
                                         null
                                     },
                                     actions = {
+                                        // 会话 tab 的页面动作（页面自己的顶栏已关闭，
+                                        // 动作必须在这里有等价入口，否则「新建 / 搜索」
+                                        // 在新布局里消失）。
+                                        if (state.selectedTab == 0 && !state.detailOpen) {
+                                            GlassIconButton(
+                                                onClick = { searchOpen = true },
+                                                size = 44.dp,
+                                            ) {
+                                                VadeIcon(
+                                                    vector = VadeIcons.Search,
+                                                    contentDescription = "搜索会话",
+                                                    size = 20.dp,
+                                                    tint = VadeDesign.colors.onSurface,
+                                                )
+                                            }
+                                            val newEnabled = sessionsState !is SessionsState.Unpaired
+                                            GlassIconButton(
+                                                onClick = newSession,
+                                                enabled = newEnabled,
+                                                size = 44.dp,
+                                            ) {
+                                                VadeIcon(
+                                                    vector = VadeIcons.Compose,
+                                                    contentDescription = "新建会话",
+                                                    size = 20.dp,
+                                                    tint = if (newEnabled) {
+                                                        VadeDesign.colors.onSurface
+                                                    } else {
+                                                        VadeDesign.colors.textDisabled
+                                                    },
+                                                )
+                                            }
+                                        }
                                         PanelToggle(
                                             layout = layout,
                                             open = panelOpen,
@@ -188,11 +283,17 @@ fun VadeApp(
                                     insets = insets,
                                     listScroll = listScroll,
                                     detailScroll = detailScroll,
+                                    source = source,
+                                    selectedSession = selectedSession,
+                                    detailChat = detailChat,
                                 )
                             },
                             rightPanelOpen = panelOpen,
                             rightPanel = { RightPanelPlaceholder(onClose = state::closePanel) },
                         )
+
+                        // 列表页的搜索占位（第 3A 棒的入口，本棒由壳顶栏触发）。
+                        SearchEntrySheet(visible = searchOpen, onDismiss = { searchOpen = false })
                     }
                 }
             }
@@ -200,8 +301,43 @@ fun VadeApp(
     }
 }
 
-/** 详情页顶栏标题（多字，不做单字占位）。 */
+/** 详情页顶栏标题（选中的会话行查不到时用，多字，不做单字占位）。 */
 private const val DetailTitle: String = "会话详情"
+
+/**
+ * 某个会话行对应的聊天状态。
+ *
+ * - `null`（没选中）→ 没有状态；
+ * - 本地新建（`isDraft`）→ [emptyConversation]：空历史、不播种夹具；
+ * - 已存在的会话 → `ChatState(id)`：假源路径给夹具对话（第 3B 棒的展示口径），
+ *   真源接入（第 5 棒）时把通道换成真适配器，调用点不动。
+ *
+ * 只在 [id] 变化时重建；离开组合即 `dispose()`（取消在途回包 + 草稿落盘）。
+ */
+@Composable
+private fun rememberSessionChat(session: SessionItem?): ChatState? {
+    val id = session?.id
+    val draft = session?.isDraft == true
+    val chat = remember(id, draft) {
+        when {
+            id == null -> null
+            draft -> emptyConversation(id)
+            else -> ChatState(id)
+        }
+    }
+    DisposableEffect(chat) {
+        onDispose { chat?.dispose() }
+    }
+    return chat
+}
+
+/** 最新的一条本地新建行（按组内排序键）：新建后要打开的就是它。 */
+private fun newestDraft(state: SessionsState): SessionItem? =
+    (state as? SessionsState.Loaded)
+        ?.groups
+        ?.flatMap { it.sessions }
+        ?.filter { it.isDraft }
+        ?.maxByOrNull { it.updatedAt }
 
 /* ---------------------------------------------------------------------------- */
 /* 背景：玻璃要「透」出东西，纯色画布上的玻璃与一块半透明色块没有区别。          */
@@ -261,6 +397,9 @@ private fun AppContent(
     insets: PaddingValues,
     listScroll: ScrollState,
     detailScroll: ScrollState,
+    source: SessionsSource,
+    selectedSession: SessionItem?,
+    detailChat: ChatState?,
 ) {
     val colors = VadeDesign.colors
     // 减少动态效果在**外层**读一次：单栏淡入的时长只取决于系统设置，不取决于当前分栏。
@@ -274,15 +413,19 @@ private fun AppContent(
                     state = state,
                     insets = insets,
                     listScroll = listScroll,
+                    source = source,
                 )
             }
             Box(Modifier.width(1.dp).fillMaxHeight().background(colors.divider))
             Box(Modifier.weight(1f).fillMaxHeight()) {
-                if (state.detailOpen) {
-                    DetailPane(state = state, insets = insets, scroll = detailScroll)
-                } else {
-                    EmptyDetailPane(insets = insets)
-                }
+                // 右栏永远交给详情页：选没选会话由它的 NoSelection 状态表达
+                // （「在左侧选择一个会话」），不再另画一块外壳占位。
+                DetailPane(
+                    layout = layout,
+                    insets = insets,
+                    chat = detailChat,
+                    session = selectedSession,
+                )
             }
         }
 
@@ -299,9 +442,20 @@ private fun AppContent(
                 label = "VadePane",
             ) { open ->
                 if (open) {
-                    DetailPane(state = state, insets = insets, scroll = detailScroll)
+                    DetailPane(
+                        layout = layout,
+                        insets = insets,
+                        chat = detailChat,
+                        session = selectedSession,
+                    )
                 } else {
-                    ListPane(layout = layout, state = state, insets = insets, listScroll = listScroll)
+                    ListPane(
+                        layout = layout,
+                        state = state,
+                        insets = insets,
+                        listScroll = listScroll,
+                        source = source,
+                    )
                 }
             }
         }
@@ -309,10 +463,11 @@ private fun AppContent(
 }
 
 /**
- * 列表占位页。
+ * 列表区（第 4A 棒接线）。
  *
- * 会话 tab 的每一行都可点（`openDetail(id)` 会进返回栈），其它三个 tab 是静态占位卡。
- * `insets` 作为**内容留白**加在滚动内容上 —— 顶栏与底栏都是浮层，行能滚到它们下面。
+ * 会话 tab = 3A 的 [SessionsPage]（它自己带状态机、分组、长按菜单、空/失败/未配对态）；
+ * 其它三个 tab 先挂 [PlaceholderPage]（第 4B 棒做真页面）。页面顶栏关闭（壳顶栏统一提供），
+ * `insets` 作为**内容留白**交给页面 —— 顶栏与底栏都是浮层，行能滚到它们下面。
  */
 @Composable
 private fun ListPane(
@@ -320,173 +475,67 @@ private fun ListPane(
     state: AppNavState,
     insets: PaddingValues,
     listScroll: ScrollState,
+    source: SessionsSource,
 ) {
-    val colors = VadeDesign.colors
-    val tab = VadeAppTabs[state.selectedTab]
-    val horizontal = if (layout.twoPane) VadeDesign.spacing.space12 else VadeDesign.spacing.space20
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(listScroll)
-            .padding(insets)
-            .padding(horizontal = horizontal),
-        verticalArrangement = Arrangement.spacedBy(VadeDesign.spacing.space8),
-    ) {
-        Spacer(Modifier.height(VadeDesign.spacing.space8))
-        Text(
-            text = tab.title,
-            color = colors.onBackground,
-            style = VadeDesign.typography.display,
+    if (state.selectedTab == 0) {
+        SessionsPage(
+            source = source,
+            modifier = Modifier.fillMaxSize(),
+            selectedId = state.selectedItemId,
+            twoPane = layout.twoPane,
+            showHeader = false,
+            contentPadding = insets,
+            onOpen = { session -> state.openDetail(session.id) },
         )
-        Text(
-            text = "第 2 棒 · 应用外壳占位页（未接数据源）",
-            color = colors.textSecondary,
-            style = VadeDesign.typography.caption,
+    } else {
+        val tab = VadeAppTabs[state.selectedTab]
+        PlaceholderPage(
+            title = tab.title,
+            description = placeholderDescription(tab.id),
+            icon = tab.icon,
+            scroll = listScroll,
+            contentPadding = insets,
         )
-        Spacer(Modifier.height(VadeDesign.spacing.space8))
-
-        repeat(10) { index ->
-            val id = "demo-$index"
-            val selected = tab.id == "sessions" && state.selectedItemId == id
-            GlassCard(
-                modifier = Modifier.fillMaxWidth(),
-                onClick = if (tab.id == "sessions") {
-                    { state.openDetail(id) }
-                } else {
-                    null
-                },
-                contentPadding = PaddingValues(
-                    horizontal = VadeDesign.spacing.space16,
-                    vertical = VadeDesign.spacing.space12,
-                ),
-            ) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = if (tab.id == "sessions") {
-                                "占位会话 ${index + 1}"
-                            } else {
-                                "${tab.title}占位条目 ${index + 1}"
-                            },
-                            color = colors.onSurface,
-                            style = VadeDesign.typography.subtitle,
-                            maxLines = 1,
-                        )
-                        Text(
-                            text = "这是外壳骨架的占位内容，真实数据在第 3、4 棒接入",
-                            color = colors.textSecondary,
-                            style = VadeDesign.typography.caption,
-                            maxLines = 1,
-                        )
-                    }
-                    if (selected) {
-                        Text(
-                            text = "当前选中",
-                            color = colors.primary,
-                            style = VadeDesign.typography.micro,
-                        )
-                    }
-                }
-            }
-        }
-        Spacer(Modifier.height(VadeDesign.spacing.space24))
     }
+}
+
+/** 三个占位 tab 各说一句实话（同一句模板文案会让人以为整页加载失败）。 */
+private fun placeholderDescription(tabId: String): String = when (tabId) {
+    "activity" -> "工具调用与运行记录会汇总在这里。"
+    "capabilities" -> "已安装的能力与工具会在这里管理。"
+    "me" -> "账号、外观与连接设置会放在这里。"
+    else -> "这个页面会在后续棒次接入。"
 }
 
 /**
- * 详情占位页：标题 + 几块「消息」+ 一个贴底的输入框占位。
+ * 详情区（第 4A 棒接线）。
  *
- * 详情有**自己的**滚动状态：顶栏的收起位置属于列表的滚动，换页不该被上一页的滚动带走。
- * `insets` 同样只作用在这条内容链上（不是容器），底栏在手机单栏下仍然可见、可点。
+ * 状态由「选中了哪一行」派生：没选中 = [SessionDetailState.NoSelection]；选中 =
+ * [SessionDetailState.Ready]，并把 [chat] 一并交给详情页 —— 详情页在 Ready 态把内容区
+ * 与输入框整体转交 `ChatPage`，新会话（空历史）则由 `ChatPage` 自己画空态。
+ *
+ * **不读 `chat.items`**：那是流式每 45ms 都会写的快照列表，在这里读会让整页随每条 delta
+ * 重组。消息条数只在页面自己的顶栏出现，而本棒顶栏归壳（不显示条数），所以这里不需要它。
  */
 @Composable
 private fun DetailPane(
-    state: AppNavState,
+    layout: ShellLayout,
     insets: PaddingValues,
-    scroll: ScrollState,
+    chat: ChatState?,
+    session: SessionItem?,
 ) {
-    val colors = VadeDesign.colors
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(scroll)
-            .padding(insets)
-            .padding(horizontal = VadeDesign.spacing.space20),
-        verticalArrangement = Arrangement.spacedBy(VadeDesign.spacing.space8),
-    ) {
-        Spacer(Modifier.height(VadeDesign.spacing.space8))
-        Text(
-            text = DetailTitle,
-            color = colors.onBackground,
-            style = VadeDesign.typography.title,
-        )
-        Text(
-            text = "选中条目：${state.selectedItemId ?: "未选择"}",
-            color = colors.textSecondary,
-            style = VadeDesign.typography.caption,
-        )
-        Spacer(Modifier.height(VadeDesign.spacing.space8))
+    val detailState: SessionDetailState =
+        if (session == null) SessionDetailState.NoSelection
+        else SessionDetailState.Ready(session = session, messageCount = 0)
 
-        repeat(6) { index ->
-            GlassCard(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = "占位消息 ${index + 1}",
-                    color = colors.onSurface,
-                    style = VadeDesign.typography.subtitle,
-                )
-                Spacer(Modifier.height(VadeDesign.spacing.space4))
-                Text(
-                    text = "外壳已经把导航、返回栈与断点跑通；这一段消息是占位，不代表任何真实会话。",
-                    color = colors.textSecondary,
-                    style = VadeDesign.typography.body,
-                )
-            }
-        }
-
-        Spacer(Modifier.height(VadeDesign.spacing.space8))
-        GlassSurface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(VadeDesign.radii.xl),
-            contentPadding = PaddingValues(
-                horizontal = VadeDesign.spacing.space16,
-                vertical = VadeDesign.spacing.space12,
-            ),
-        ) {
-            Text(
-                text = "输入框占位 · 第 3 棒接真实对话",
-                color = colors.textSecondary,
-                style = VadeDesign.typography.body,
-            )
-        }
-        Spacer(Modifier.height(VadeDesign.spacing.space24))
-    }
-}
-
-/** 双栏右栏的空态：没有任何「点了没反应」的按钮，只有一句话说明列表在左边。 */
-@Composable
-private fun EmptyDetailPane(insets: PaddingValues) {
-    val colors = VadeDesign.colors
-    Box(
-        modifier = Modifier.fillMaxSize().padding(insets),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-                text = "选择一个会话",
-                color = colors.onBackground,
-                style = VadeDesign.typography.title,
-            )
-            Spacer(Modifier.height(VadeDesign.spacing.space8))
-            Text(
-                text = "列表在左侧；本页只是外壳占位",
-                color = colors.textSecondary,
-                style = VadeDesign.typography.caption,
-            )
-        }
-    }
+    SessionDetailPage(
+        state = detailState,
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = insets,
+        compact = !layout.twoPane,
+        chat = chat,
+        showHeader = false,
+    )
 }
 
 /* ---------------------------------------------------------------------------- */

@@ -96,6 +96,11 @@ fun SessionsPage(
     modifier: Modifier = Modifier,
     selectedId: String? = null,
     twoPane: Boolean = false,
+    /**
+     * 是否画本页自己的玻璃顶栏。`false` = 宿主外壳已经有统一顶栏（第 4A 棒起 `VadeApp`
+     * 用这一档：搜索 / 新建 / 返回 / 面板开关全在壳顶栏上，页面不再叠第二条标题栏）。
+     */
+    showHeader: Boolean = true,
     contentPadding: PaddingValues = PaddingValues(0.dp),
     onOpen: (SessionItem) -> Unit = {},
     onNewSession: (() -> Unit)? = null,
@@ -127,38 +132,40 @@ fun SessionsPage(
 
     Box(modifier.fillMaxSize().background(VadeDesign.colors.background)) {
         Column(Modifier.fillMaxSize().padding(contentPadding)) {
-            GlassTopBar(
-                title = PAGE_TITLE,
-                modifier = Modifier.padding(
-                    horizontal = VadeDesign.spacing.space12,
-                    vertical = VadeDesign.spacing.space8,
-                ),
-                actions = {
-                    GlassIconButton(
-                        onClick = { if (onSearch != null) onSearch() else searchOpen = true },
-                        size = 40.dp,
-                    ) {
-                        VadeIcon(
-                            vector = VadeIcons.Search,
-                            contentDescription = SEARCH_LABEL,
-                            size = 20.dp,
-                            tint = VadeDesign.colors.onSurface,
-                        )
-                    }
-                    GlassIconButton(
-                        onClick = newSession,
-                        enabled = !unpaired,
-                        size = 40.dp,
-                    ) {
-                        VadeIcon(
-                            vector = VadeIcons.Compose,
-                            contentDescription = NEW_SESSION_LABEL,
-                            size = 20.dp,
-                            tint = if (unpaired) VadeDesign.colors.textDisabled else VadeDesign.colors.onSurface,
-                        )
-                    }
-                },
-            )
+            if (showHeader) {
+                GlassTopBar(
+                    title = PAGE_TITLE,
+                    modifier = Modifier.padding(
+                        horizontal = VadeDesign.spacing.space12,
+                        vertical = VadeDesign.spacing.space8,
+                    ),
+                    actions = {
+                        GlassIconButton(
+                            onClick = { if (onSearch != null) onSearch() else searchOpen = true },
+                            size = 40.dp,
+                        ) {
+                            VadeIcon(
+                                vector = VadeIcons.Search,
+                                contentDescription = SEARCH_LABEL,
+                                size = 20.dp,
+                                tint = VadeDesign.colors.onSurface,
+                            )
+                        }
+                        GlassIconButton(
+                            onClick = newSession,
+                            enabled = !unpaired,
+                            size = 40.dp,
+                        ) {
+                            VadeIcon(
+                                vector = VadeIcons.Compose,
+                                contentDescription = NEW_SESSION_LABEL,
+                                size = 20.dp,
+                                tint = if (unpaired) VadeDesign.colors.textDisabled else VadeDesign.colors.onSurface,
+                            )
+                        }
+                    },
+                )
+            }
 
             ListStatusBanner(
                 state = state,
@@ -609,7 +616,7 @@ private fun BodyCard(
  * 都不是「没有匹配」。下一棒实现搜索时按这三个分支画，别把失败画成空结果。
  */
 @Composable
-private fun SearchEntrySheet(visible: Boolean, onDismiss: () -> Unit) {
+internal fun SearchEntrySheet(visible: Boolean, onDismiss: () -> Unit) {
     GlassSheet(
         visible = visible,
         onDismissRequest = onDismiss,
