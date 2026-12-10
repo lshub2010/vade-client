@@ -161,3 +161,52 @@ BUILD SUCCESSFUL in 7m 2s
 - **`desktopTest` 全量**（含 `IconGuardTest` 本体）：用同一份判据的脚本扫过 `pages/`（0 offender），但没跑完整测试套件；后续棒请跑一遍。
 - **UI 没有真跑起来看过**：没有截图 / 真机点击验证（主题切换、时间线展开、记忆编辑删除对话框的实际观感都只经过编译期检查）。
 - **真实 core / 管理面的行为**：假源只验证了 UI 路径，401/403/501 分支的真实触发方式未验证。
+
+
+---
+
+# 4B 补丁：记忆页撤掉编辑/删除，改接 promote / archive / restore
+
+（分支 `tmp/r4b-pages`，基于 `09d6267`；commit `6a0850a`）
+
+## 改了什么
+
+`ui/pages/memory/MemoryPage.kt`
+
+1. **删除行内编辑**：`editingId` / `editText` / `onEditTextChange` / 编辑输入框 / 保存取消按钮全部移除，`MemoryRow` 不再有 `editing` 分支。core 的 `PATCH` 是 405，编辑入口没有对应的真实动作。
+2. **「删除」→「归档」**：行内按钮文案改为「归档」（dangerous 色调）；弹层标题「归档这条记忆？」；弹层内含必填理由输入框（≤ 300 字符），理由为空时「确认归档」按钮 `enabled=false`，并就地说明「填写理由后才能归档（core 侧 reason 必填）」；确认后调 `archive(id, reason.trim())`。
+3. **新增「提升为全局」**：仅当 `layer == Session && status != Archived` 时显示；二次确认弹层「提升为全局？」，正文写明「提升后所有会话都能看到这条记忆，而且 core 没有『降回会话级』的端点」，确认后调 `promote(id)`。
+4. **新增「恢复」**：仅当 `status == Archived` 时显示，直接调 `restore(id)`，无需确认。
+5. **底部说明改成陈述现状**：「core 只支持 promote / archive / restore，本页与之对齐：会话级记忆可以提升为全局；归档必须带理由，之后随时能恢复；没有物理删除，也没有就地编辑。」
+6. **状态收敛**：删掉 `editingId` / `editText` / `deletingId` / `deleteReason`，改为 `archivingId` + `archiveReason`（归档弹层）与 `promotingId`（提升确认弹层）；三个写动作共用 `submit()` 收尾：成功重读当前筛选，异常把原因写回页面（不静默吞写失败）。
+
+`ui/pages/memory/MemorySource.kt`
+
+- 只改 KDoc：删除「本棒接口带 updateText / delete」的过时说法，改成「接口只有 promote / archive / restore」；`FakeMemorySource` 注释里的「编辑 / 删除」改为「提升 / 归档 / 恢复」。**代码未动**（三方法已在 `09d6267` 就位）。
+
+## 验证
+
+```
+$ /opt/gradle/gradle-9.6.1/bin/gradle :composeApp:compileKotlinDesktop --no-daemon --console=plain
+...
+> Task :composeApp:compileKotlinDesktop
+BUILD SUCCESSFUL in 7m 21s
+4 actionable tasks: 3 executed, 1 up-to-date
+```
+
+自查（均在本 worktree 真跑）：
+
+| 检查 | 命令 | 结果 |
+|------|------|------|
+| 旧调用点已清空 | `grep -rn "updateText\|\.delete(" ui/pages/memory/` | 空 |
+| 编辑残留 | `grep -rn "editingId\|editText\|onEditTextChange\|deleteReason\|deletingId" ui/pages/memory/` | 空 |
+| 不 import material3 / skin | `grep -rn "androidx.compose.material3\|^import vade.ui.skin"` | 空 |
+| 无字符/单汉字图标 | 正则扫 `MemoryPage.kt` 的单汉字字符串字面量 | 空（图标仍走 `VadeIcons` + `PageStatusCard`/`VadeIcon`） |
+| `build.gradle.kts` | `git status --short` | 未改（只 2 个记忆页文件） |
+
+## 未验证 / 边界
+
+- **Android / wasmJs 未编译**：只跑了任务书指定的 `compileKotlinDesktop`。
+- **UI 未真跑**：归档理由置灰、提升确认弹层的实际观感没有截图/真机点击验证，只过编译。
+- **`GlassDialog` 没有 `confirmEnabled` 参数**：为满足「理由为空时确认按钮禁用」且不改 `ds/`，归档/提升弹层改为 `title` + 自绘按钮行（`PagePrimaryButton(enabled=...)` + `PageTextButton("取消")`），未给共享对话框加参数。
+- **写动作错误路径**：假源不抛异常，`submit()` 的 catch 分支只在真源接线后才能被真实触发；未验证。
