@@ -1,0 +1,672 @@
+package vade.ui.pages.profile
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import vade.ui.app.BackPage
+import vade.ui.buildconfig.VadeBuildConfig
+import vade.ui.ds.components.GlassCard
+import vade.ui.ds.tokens.VadeDesign
+import vade.ui.icon.VadeIcon
+import vade.ui.icon.VadeIcons
+import vade.ui.pages.PageChip
+import vade.ui.pages.PageDivider
+import vade.ui.pages.PageListCard
+import vade.ui.pages.PagePill
+import vade.ui.pages.PageRow
+import vade.ui.pages.PageSectionLabel
+import vade.ui.pages.PageStatusCard
+import vade.ui.pages.PageSubpageHeader
+import vade.ui.pages.PageSwitchRow
+import vade.ui.pages.PageText
+import vade.ui.pages.PageTone
+import vade.ui.pages.memory.FakeMemorySource
+import vade.ui.pages.memory.MemoryPage
+import vade.ui.pages.memory.MemorySource
+import vade.ui.pages.skills.FakeSkillsSource
+import vade.ui.pages.skills.SkillsPage
+import vade.ui.pages.skills.SkillsSource
+
+/**
+ * 我的 · 设置页（第 4B 棒）。
+ *
+ * 与旧 `destinations/ProfileScreen.kt`（828 行，全仓最大）的对照：
+ *
+ * | 旧页功能 | 本页落点 |
+ * |----------|----------|
+ * | 账户 / 连接信息 | [AccountCard]：名称、现状、core 地址、设备、管理面状态 |
+ * | 皮肤切换（material / miuix / glass） | **删除**：新架构只剩一套设计系统，没有可选项 |
+ * | 主题（跟随系统 / 亮 / 暗） | [VadeThemeMode] 三枚 chip，写入组合根（真的换 `VadeTheme`） |
+ * | 底栏样式（停靠 / 悬浮 / 模糊） | **删除**：底栏形态由壳按断点决定，不是用户设置 |
+ * | 动态取色 | 开关（Android 12+ Monet；其余端回落默认配色） |
+ * | 默认模型选择器 | 行内说明 + 状态；选择器随真模型清单接入（不画假列表） |
+ * | 技能 / 记忆入口 | 两行入口 → 全屏子页（[SkillsPage] / [MemoryPage]），同一返回栈 |
+ * | 绑定管理面 | 行入口 → 子页（本棒只报告状态与后续路径，不收集假凭据） |
+ * | 连接 / 更换 core | 行入口 → 子页（同上） |
+ * | 关于 / 版本 / 许可 | 行入口 → 子页，版本与构建时间取自 `VadeBuildConfig` |
+ * | 设备与通知（旧页灰行） | 并入「偏好」开关组，不画灰按钮 |
+ *
+ * 子页是**同级覆盖层**而不是叠加：同一时刻只有一个 `subpage` 非空，打开另一个是替换。
+ * 每一层都登记 `BackPage`，所以 Esc / 系统返回先退子页、再退页面，不会直接退出 App。
+ *
+ * @param account 账户 / 连接信息（默认未配对）。
+ * @param themeMode 当前主题模式（状态由组合根持有，改动立刻作用于整个 App）。
+ * @param dynamicColor 当前是否启用动态取色。
+ * @param systemDark 系统当前是否暗色（只在「跟随系统」时展示，让 chip 的结论可核对）。
+ * @param skillsSource / memorySource 子页数据缝；`null` = 各自 remember 一个假源。
+ */
+@Composable
+fun ProfilePage(
+    modifier: Modifier = Modifier,
+    contentPadding: PaddingValues = PaddingValues(0.dp),
+    onScrollOffsetChange: ((Float) -> Unit)? = null,
+    account: ProfileAccount = ProfileAccount(),
+    themeMode: VadeThemeMode = VadeThemeMode.FollowSystem,
+    onThemeModeChange: (VadeThemeMode) -> Unit = {},
+    dynamicColor: Boolean = false,
+    onDynamicColorChange: (Boolean) -> Unit = {},
+    systemDark: Boolean = false,
+    skillsSource: SkillsSource? = null,
+    memorySource: MemorySource? = null,
+) {
+    val colors = VadeDesign.colors
+    // 子页的数据缝在这里 remember 一次：反复进出子页不该丢掉刚改过的启停 / 刚删掉的记忆。
+    val skills = skillsSource ?: remember { FakeSkillsSource() }
+    val memory = memorySource ?: remember { FakeMemorySource() }
+    val listState = rememberLazyListState()
+    var switches by remember { mutableStateOf(defaultProfileSwitches()) }
+    var subpage by remember { mutableStateOf<ProfileSubpage?>(null) }
+
+    if (onScrollOffsetChange != null) {
+        LaunchedEffect(listState, onScrollOffsetChange) {
+            snapshotFlow<Float> {
+                listState.firstVisibleItemScrollOffset.toFloat() + listState.firstVisibleItemIndex * 1000f
+            }.collect(onScrollOffsetChange)
+        }
+    }
+
+    Box(modifier.fillMaxSize().background(colors.background)) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                start = VadeDesign.spacing.space16,
+                end = VadeDesign.spacing.space16,
+                top = contentPadding.calculateTopPadding() + VadeDesign.spacing.space8,
+                bottom = contentPadding.calculateBottomPadding() + VadeDesign.spacing.space24,
+            ),
+            verticalArrangement = Arrangement.spacedBy(VadeDesign.spacing.space8),
+        ) {
+            item(key = "account", contentType = "account") {
+                AccountCard(
+                    account = account,
+                    onOpenAdmin = { subpage = ProfileSubpage.AdminBind },
+                    onOpenCore = { subpage = ProfileSubpage.CoreConnect },
+                )
+            }
+
+            item(key = "appearance-label", contentType = "label") {
+                PageSectionLabel(
+                    text = "外观",
+                    modifier = Modifier.padding(top = VadeDesign.spacing.space12),
+                )
+            }
+            item(key = "appearance", contentType = "appearance") {
+                AppearanceCard(
+                    themeMode = themeMode,
+                    onThemeModeChange = onThemeModeChange,
+                    dynamicColor = dynamicColor,
+                    onDynamicColorChange = onDynamicColorChange,
+                    systemDark = systemDark,
+                )
+            }
+
+            item(key = "services-label", contentType = "label") {
+                PageSectionLabel(
+                    text = "内容与服务",
+                    modifier = Modifier.padding(top = VadeDesign.spacing.space12),
+                )
+            }
+            item(key = "services", contentType = "services") {
+                PageListCard {
+                    PageRow(
+                        title = "默认模型",
+                        icon = VadeIcons.Model,
+                        subtitle = "会话未单独设置时使用；选择器随真模型清单接入（第 5 棒）。",
+                    )
+                    PageDivider()
+                    PageRow(
+                        title = "技能",
+                        icon = VadeIcons.Star,
+                        subtitle = "列表、启停与待审核提案。",
+                        onClick = { subpage = ProfileSubpage.Skills },
+                    )
+                    PageDivider()
+                    PageRow(
+                        title = "记忆",
+                        icon = VadeIcons.PageList,
+                        subtitle = "条目列表、搜索筛选、编辑与删除。",
+                        onClick = { subpage = ProfileSubpage.Memory },
+                    )
+                }
+            }
+
+            item(key = "prefs-label", contentType = "label") {
+                PageSectionLabel(
+                    text = "偏好",
+                    modifier = Modifier.padding(top = VadeDesign.spacing.space12),
+                )
+            }
+            item(key = "prefs", contentType = "prefs") {
+                PageListCard {
+                    ProfileSwitchSpecs.forEachIndexed { index, spec ->
+                        if (index > 0) PageDivider()
+                        PageSwitchRow(
+                            title = spec.title,
+                            subtitle = spec.subtitle,
+                            checked = switches[spec.id] ?: spec.default,
+                            onCheckedChange = { on -> switches = switches + (spec.id to on) },
+                        )
+                    }
+                }
+            }
+            item(key = "prefs-note", contentType = "note") {
+                PageText(
+                    text = "这几个开关目前只记在本进程内存里：新架构还没有接偏好存储（随第 5 棒），" +
+                        "重启会回到默认值。写进本地存储之前，界面不会假装它们记得住。",
+                    style = VadeDesign.typography.micro,
+                    color = colors.textDisabled,
+                )
+            }
+
+            item(key = "about-label", contentType = "label") {
+                PageSectionLabel(
+                    text = "关于",
+                    modifier = Modifier.padding(top = VadeDesign.spacing.space12),
+                )
+            }
+            item(key = "about", contentType = "about") {
+                PageListCard {
+                    PageRow(
+                        title = "关于 Vade",
+                        icon = VadeIcons.PageFile,
+                        subtitle = "版本 ${VadeBuildConfig.VERSION} · 构建时间 · 第三方许可",
+                        onClick = { subpage = ProfileSubpage.About },
+                    )
+                }
+            }
+            item(key = "version", contentType = "footer") {
+                PageText(
+                    text = "Vade 客户端 ${VadeBuildConfig.VERSION} · 版本号单一来源：gradle.properties 的 vadeVersion",
+                    modifier = Modifier.padding(top = VadeDesign.spacing.space8),
+                    style = VadeDesign.typography.micro,
+                    color = colors.textDisabled,
+                )
+            }
+        }
+
+        val current = subpage
+        if (current != null) {
+            // 子页是返回栈里的一页：Esc / 系统返回先退它，不会退出 App。
+            BackPage(enabled = true, onBack = { subpage = null })
+            // 不透明底：子页必须盖住下面的滚动列（它不是玻璃浮层，是一整页）。
+            Box(Modifier.fillMaxSize().background(colors.background)) {
+                when (current) {
+                    ProfileSubpage.Skills -> SkillsPage(
+                        source = skills,
+                        contentPadding = contentPadding,
+                        onBack = { subpage = null },
+                        onBindAdmin = { subpage = ProfileSubpage.AdminBind },
+                    )
+
+                    ProfileSubpage.Memory -> MemoryPage(
+                        source = memory,
+                        contentPadding = contentPadding,
+                        onBack = { subpage = null },
+                        onBindAdmin = { subpage = ProfileSubpage.AdminBind },
+                    )
+
+                    ProfileSubpage.AdminBind -> AdminBindSubpage(
+                        binding = account.admin,
+                        contentPadding = contentPadding,
+                        onBack = { subpage = null },
+                    )
+
+                    ProfileSubpage.CoreConnect -> CoreConnectSubpage(
+                        account = account,
+                        contentPadding = contentPadding,
+                        onBack = { subpage = null },
+                    )
+
+                    ProfileSubpage.About -> AboutSubpage(
+                        contentPadding = contentPadding,
+                        onBack = { subpage = null },
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** 「我的」下面的全屏子页。 */
+private enum class ProfileSubpage {
+    Skills,
+    Memory,
+    AdminBind,
+    CoreConnect,
+    About,
+}
+
+/**
+ * 账户卡：头像槽 + 名称 / 现状 + 连接状态药丸，下面两行（管理面 / Core）是子页入口。
+ */
+@Composable
+private fun AccountCard(
+    account: ProfileAccount,
+    onOpenAdmin: () -> Unit,
+    onOpenCore: () -> Unit,
+) {
+    val colors = VadeDesign.colors
+    GlassCard(modifier = Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(colors.primary.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                VadeIcon(
+                    vector = VadeIcons.Person,
+                    contentDescription = null,
+                    size = 24.dp,
+                    tint = colors.primary,
+                )
+            }
+            Spacer(Modifier.width(VadeDesign.spacing.space12))
+            Column(Modifier.weight(1f)) {
+                PageText(
+                    text = account.name,
+                    style = VadeDesign.typography.subtitle,
+                    color = colors.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                PageText(
+                    text = account.subtitle,
+                    modifier = Modifier.padding(top = 2.dp),
+                    style = VadeDesign.typography.caption,
+                    color = colors.textSecondary,
+                    maxLines = 3,
+                )
+            }
+            Spacer(Modifier.width(VadeDesign.spacing.space8))
+            PagePill(
+                text = if (account.connected) "已连接" else "未配对",
+                tone = if (account.connected) PageTone.Success else PageTone.Warning,
+            )
+        }
+
+        Spacer(Modifier.height(VadeDesign.spacing.space12))
+        PageDivider()
+        PageRow(
+            title = "管理面绑定",
+            icon = VadeIcons.Pending,
+            subtitle = adminBindingSubtitle(account.admin),
+            onClick = onOpenAdmin,
+        )
+        PageDivider()
+        PageRow(
+            title = "连接与更换 Core",
+            icon = VadeIcons.Refresh,
+            subtitle = account.coreLabel?.let { "已连接 $it · 点按更换" } ?: "未连接 · 点按查看",
+            onClick = onOpenCore,
+        )
+        account.deviceLabel?.let { device ->
+            PageDivider()
+            PageRow(
+                title = "设备",
+                icon = VadeIcons.Person,
+                subtitle = device,
+            )
+        }
+    }
+}
+
+/** 管理面三种状态各一句，不把「存了地址没凭据」说成「已绑定」。 */
+private fun adminBindingSubtitle(binding: AdminBinding): String = when (binding) {
+    AdminBinding.Unbound -> "未绑定 · 技能页 / 记忆页会显示未授权"
+    is AdminBinding.EndpointOnly -> "地址已保存（${binding.baseUrl}），还没有凭据 · 点按查看"
+    is AdminBinding.Bound -> {
+        val device = binding.deviceId
+        if (device.isNullOrBlank()) "已连接 ${binding.baseUrl}" else "已连接 ${binding.baseUrl} · 设备 $device"
+    }
+}
+
+/**
+ * 外观卡：主题三枚 chip + 动态取色开关 + 一句实话。
+ *
+ * 主题写入**立刻**作用于整个 App（状态在 `VadeApp` 手里）；页面不缓存副本，
+ * 所以 chip 的选中态永远等于真实生效的那一档。
+ */
+@Composable
+private fun AppearanceCard(
+    themeMode: VadeThemeMode,
+    onThemeModeChange: (VadeThemeMode) -> Unit,
+    dynamicColor: Boolean,
+    onDynamicColorChange: (Boolean) -> Unit,
+    systemDark: Boolean,
+) {
+    val colors = VadeDesign.colors
+    GlassCard(modifier = Modifier.fillMaxWidth()) {
+        PageSectionLabel(text = "主题")
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(top = VadeDesign.spacing.space8),
+            horizontalArrangement = Arrangement.spacedBy(VadeDesign.spacing.space8),
+        ) {
+            VadeThemeMode.entries.forEach { mode ->
+                PageChip(
+                    label = mode.label(),
+                    selected = themeMode == mode,
+                    onClick = { onThemeModeChange(mode) },
+                )
+            }
+        }
+        PageText(
+            text = if (themeMode == VadeThemeMode.FollowSystem) {
+                "正在跟随系统（系统当前是${if (systemDark) "暗色" else "亮色"}）；想固定一边就手选。"
+            } else {
+                "已手动固定${themeMode.label()}，覆盖系统设置。"
+            },
+            modifier = Modifier.padding(top = VadeDesign.spacing.space8),
+            style = VadeDesign.typography.micro,
+            color = colors.textSecondary,
+        )
+
+        Spacer(Modifier.height(VadeDesign.spacing.space8))
+        PageDivider()
+        PageSwitchRow(
+            title = "动态取色",
+            subtitle = "Android 12+ 跟随系统壁纸取色；桌面与 Web 没有 Monet，会回落成默认配色。",
+            checked = dynamicColor,
+            onCheckedChange = onDynamicColorChange,
+        )
+        PageText(
+            text = "新版只剩一套设计系统，皮肤与底栏样式不再是设置项：底栏形态由窗口宽度决定。",
+            modifier = Modifier.padding(top = VadeDesign.spacing.space8),
+            style = VadeDesign.typography.micro,
+            color = colors.textDisabled,
+        )
+    }
+}
+
+/**
+ * 管理面绑定的子页。
+ *
+ * **不收集假凭据**：本棒没有管理面凭据来源（数据面 cookie 不能当 Bearer 发），
+ * 所以这里只报告状态、说明两条登录的区别、并指出后续入口。填一个假 token 进去、
+ * 让用户以为「绑好了」，比明说「还没接」糟得多。
+ */
+@Composable
+private fun AdminBindSubpage(
+    binding: AdminBinding,
+    contentPadding: PaddingValues,
+    onBack: () -> Unit,
+) {
+    val colors = VadeDesign.colors
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            start = VadeDesign.spacing.space16,
+            end = VadeDesign.spacing.space16,
+            top = contentPadding.calculateTopPadding() + VadeDesign.spacing.space8,
+            bottom = contentPadding.calculateBottomPadding() + VadeDesign.spacing.space24,
+        ),
+        verticalArrangement = Arrangement.spacedBy(VadeDesign.spacing.space8),
+    ) {
+        item(key = "header") { PageSubpageHeader(title = "管理面绑定", onBack = onBack) }
+        item(key = "status") {
+            PageStatusCard(
+                icon = when (binding) {
+                    AdminBinding.Unbound -> VadeIcons.Pending
+                    is AdminBinding.EndpointOnly -> VadeIcons.Waiting
+                    is AdminBinding.Bound -> VadeIcons.Check
+                },
+                title = when (binding) {
+                    AdminBinding.Unbound -> "还没有绑定管理面"
+                    is AdminBinding.EndpointOnly -> "地址已保存，缺少凭据"
+                    is AdminBinding.Bound -> "已绑定管理面"
+                },
+                body = buildString {
+                    append(adminBindingSubtitle(binding))
+                    append("。管理面凭据（Bearer）与数据面配对是两套独立的登录，配对成功不会自动拿到管理面权限。")
+                },
+                tone = when (binding) {
+                    AdminBinding.Unbound -> PageTone.Warning
+                    is AdminBinding.EndpointOnly -> PageTone.Info
+                    is AdminBinding.Bound -> PageTone.Success
+                },
+            )
+        }
+        item(key = "detail") {
+            PageListCard {
+                PageRow(
+                    title = "地址",
+                    icon = VadeIcons.PageFile,
+                    subtitle = when (binding) {
+                        AdminBinding.Unbound -> "未保存"
+                        is AdminBinding.EndpointOnly -> binding.baseUrl
+                        is AdminBinding.Bound -> binding.baseUrl
+                    },
+                )
+                PageDivider()
+                PageRow(
+                    title = "凭据",
+                    icon = VadeIcons.Pending,
+                    subtitle = if (binding is AdminBinding.Bound) "已保存（Bearer）" else "未保存",
+                )
+                PageDivider()
+                PageRow(
+                    title = "设备标识",
+                    icon = VadeIcons.Person,
+                    subtitle = (binding as? AdminBinding.Bound)?.deviceId ?: "真源未给",
+                )
+            }
+        }
+        item(key = "note") {
+            PageText(
+                text = "绑定表单（地址 + 设备码）随真管理面接入（第 5 棒）。本页不填任何假 token：" +
+                    "一个假的「已绑定」会让技能页与记忆页在真机上稳定 401。",
+                style = VadeDesign.typography.micro,
+                color = colors.textDisabled,
+            )
+        }
+    }
+}
+
+/** 连接 / 更换 core 的子页：只报告状态，不做假的配对流程。 */
+@Composable
+private fun CoreConnectSubpage(
+    account: ProfileAccount,
+    contentPadding: PaddingValues,
+    onBack: () -> Unit,
+) {
+    val colors = VadeDesign.colors
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            start = VadeDesign.spacing.space16,
+            end = VadeDesign.spacing.space16,
+            top = contentPadding.calculateTopPadding() + VadeDesign.spacing.space8,
+            bottom = contentPadding.calculateBottomPadding() + VadeDesign.spacing.space24,
+        ),
+        verticalArrangement = Arrangement.spacedBy(VadeDesign.spacing.space8),
+    ) {
+        item(key = "header") { PageSubpageHeader(title = "连接与更换 Core", onBack = onBack) }
+        item(key = "status") {
+            PageStatusCard(
+                icon = if (account.connected) VadeIcons.Check else VadeIcons.Person,
+                title = if (account.connected) "已连接 core" else "还没有配对 core",
+                body = if (account.connected) {
+                    "当前地址：${account.coreLabel ?: "真源未报"}。更换 core 会吊销旧凭据、清空缓存的会话列表，再重连。"
+                } else {
+                    "配对流程随第 5 棒接入（真 core 的配对与凭据存储）。在那之前会话 / 活动 / 能力页都是夹具数据。"
+                },
+                tone = if (account.connected) PageTone.Success else PageTone.Warning,
+            )
+        }
+        item(key = "detail") {
+            PageListCard {
+                PageRow(
+                    title = "core 地址",
+                    icon = VadeIcons.PageFile,
+                    subtitle = account.coreLabel ?: "未连接",
+                )
+                PageDivider()
+                PageRow(
+                    title = "设备标识",
+                    icon = VadeIcons.Person,
+                    subtitle = account.deviceLabel ?: "真源未给",
+                )
+            }
+        }
+        item(key = "note") {
+            PageText(
+                text = "本棒不画「配对」按钮：没有真配对通道时，点了不会有任何结果 —— 一个假按钮比没有按钮更糟。",
+                style = VadeDesign.typography.micro,
+                color = colors.textDisabled,
+            )
+        }
+    }
+}
+
+/** 关于子页：版本 / 构建时间 / 第三方许可（许可条目逐字来自 README 的同一份清单）。 */
+@Composable
+private fun AboutSubpage(
+    contentPadding: PaddingValues,
+    onBack: () -> Unit,
+) {
+    val colors = VadeDesign.colors
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            start = VadeDesign.spacing.space16,
+            end = VadeDesign.spacing.space16,
+            top = contentPadding.calculateTopPadding() + VadeDesign.spacing.space8,
+            bottom = contentPadding.calculateBottomPadding() + VadeDesign.spacing.space24,
+        ),
+        verticalArrangement = Arrangement.spacedBy(VadeDesign.spacing.space8),
+    ) {
+        item(key = "header") { PageSubpageHeader(title = "关于", onBack = onBack) }
+        item(key = "version") {
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                PageText(
+                    text = "Vade 客户端",
+                    style = VadeDesign.typography.subtitle,
+                    color = colors.onSurface,
+                )
+                PageText(
+                    text = "版本 ${VadeBuildConfig.VERSION}",
+                    modifier = Modifier.padding(top = VadeDesign.spacing.space4),
+                    style = VadeDesign.typography.body,
+                    color = colors.onSurface,
+                )
+                PageText(
+                    text = "构建时间 ${VadeBuildConfig.BUILD_TIME}",
+                    modifier = Modifier.padding(top = 2.dp),
+                    style = VadeDesign.typography.caption,
+                    color = colors.textSecondary,
+                )
+                PageText(
+                    text = "版本号单一来源：gradle.properties 的 vadeVersion，构建时注入。",
+                    modifier = Modifier.padding(top = VadeDesign.spacing.space8),
+                    style = VadeDesign.typography.micro,
+                    color = colors.textDisabled,
+                )
+            }
+        }
+        item(key = "licenses-label") {
+            PageSectionLabel(text = "第三方许可", modifier = Modifier.padding(top = VadeDesign.spacing.space8))
+        }
+        item(key = "licenses") {
+            PageListCard {
+                vadeLicenseEntries.forEachIndexed { index, entry ->
+                    if (index > 0) PageDivider()
+                    PageRow(
+                        title = entry.name,
+                        subtitle = if (entry.adopted) {
+                            "${entry.license} · ${entry.copyright}"
+                        } else {
+                            "${entry.license} · 预留位（README 标注待定，当前未采用）"
+                        },
+                    )
+                }
+            }
+        }
+        item(key = "note") {
+            PageText(
+                text = "完整声明见仓库 README 的「第三方许可与致谢」。",
+                style = VadeDesign.typography.micro,
+                color = colors.textDisabled,
+            )
+        }
+    }
+}
+
+/** 一条许可。与 README 同源：加依赖 = 在这里加一行，同时改 README。 */
+private data class LicenseRow(
+    val name: String,
+    val license: String,
+    val copyright: String,
+    val adopted: Boolean = true,
+)
+
+private val vadeLicenseEntries: List<LicenseRow> = listOf(
+    LicenseRow(
+        name = "KernelSU",
+        license = "Apache License 2.0",
+        copyright = "Copyright (c) 2023-2026 weishu & contributors",
+    ),
+    LicenseRow(
+        name = "Miuix",
+        license = "Apache License 2.0",
+        copyright = "Miuix KMP 构件（界面基础件与模糊）",
+    ),
+    LicenseRow(
+        name = "Tabler Icons",
+        license = "MIT License",
+        copyright = "Copyright (c) 2018-2026 Tabler contributors",
+    ),
+    LicenseRow(
+        name = "HarmonyOS Sans",
+        license = "HarmonyOS Sans Fonts License Agreement",
+        copyright = "Huawei Device Co., Ltd.",
+        adopted = false,
+    ),
+)
