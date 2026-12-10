@@ -30,7 +30,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
@@ -40,9 +39,7 @@ import vade.ui.ds.tokens.VadeDesign
 import vade.ui.icon.MetaIcons
 import vade.ui.icon.VadeIcons
 import vade.ui.pages.PageChip
-import vade.ui.pages.PageDivider
 import vade.ui.pages.PageFixtureNote
-import vade.ui.pages.PageListCard
 import vade.ui.pages.PagePill
 import vade.ui.pages.PagePrimaryButton
 import vade.ui.pages.PageSectionLabel
@@ -59,14 +56,13 @@ import vade.ui.pages.PageTone
  * 与旧 `destinations/MemoryScreen.kt` 的对照：
  *  - 旧页的「层级」「状态」两排筛选 chip → 本页保留，并多了**文字搜索**
  *    （正文 / 标签 / 命名空间，大小写不敏感；见 [filterMemories]）；
- *  - 旧页的 promote / archive / restore 三动作 → 本棒换成「编辑 / 删除」两个动作
- *    （任务书要求），并由假源真实现。**注意**：真 core 没有 edit、也没有 delete
- *    端点（`PATCH` 是 405）；接真源时删除要映射为「归档 + 原因」，编辑不支持 ——
- *    页面底部的说明把这条约束写在用户看得见的地方，不让它只活在这段注释里；
+ *  - 旧页的 promote / archive / restore 三动作 → 本页同样只有这三个：
+ *    会话级、未归档的行给「提升为全局」与「归档」，已归档的行只给「恢复」；
+ *    归档沿用 core 的必填理由，弹层里空理由时确认按钮置灰、不发请求；
  *  - 旧页的加载 / 空 / 401 / 403 / 传输失败 → [MemoryState] 四态，401 给绑定入口、
  *    只有传输失败给重试；
- *  - 旧页的「归档理由」输入框（core 必填 reason）→ 本页的删除确认对话框里同样要求
- *    一个理由，为空时**不发请求**并就地说明（与 core 的 300 字符上限一致）。
+ *  - 没有就地编辑、也没有物理删除：core 的 `PATCH` 是 405，`store.py` 从不 DELETE。
+ *    页面底部的说明把这条现状写给用户，不让它只活在这段注释里。
  *
  * 作为「我的」下的全屏子页打开时传 [onBack]。
  *
@@ -93,11 +89,10 @@ fun MemoryPage(
     var status by remember { mutableStateOf<MemoryStatus?>(null) }
     val query = remember(text, layer, status) { MemoryQuery(text = text, layer = layer, status = status) }
 
-    // 编辑 / 删除的本地状态：同一时刻只允许一条（输入框是单实例，避免互相覆盖）。
-    var editingId by remember { mutableStateOf<String?>(null) }
-    var editText by remember { mutableStateOf("") }
-    var deletingId by remember { mutableStateOf<String?>(null) }
-    var deleteReason by remember { mutableStateOf("") }
+    // 写动作的本地状态：同一时刻只允许一条（弹层是单实例，避免互相覆盖）。
+    var archivingId by remember { mutableStateOf<String?>(null) }
+    var archiveReason by remember { mutableStateOf("") }
+    var promotingId by remember { mutableStateOf<String?>(null) }
     var actionError by remember { mutableStateOf<String?>(null) }
 
     // 首读 + 换筛选 / 改搜索词。搜索打字带 200ms 防抖：每个键都打一次请求是白烧流量
@@ -118,6 +113,36 @@ fun MemoryPage(
         (state as? MemoryState.Failed)?.readOnly == true
     val items = (state as? MemoryState.Loaded)?.items.orEmpty()
     val filtered = text.isNotBlank() || layer != null || status != null
+
+    /** 三个写动作共用的收尾：成功后重读当前筛选，失败把原因留在页面上（绝不静默吞掉）。 */
+    fun submit(actionLabel: String, block: suspend () -> Unit) {
+        actionError = null
+        scope.launch {
+            try {
+                block()
+                source.refresh(query)
+            } catch (t: Throwable) {
+                actionError = "$actionLabel 失败：${t.message ?: "管理面没有返回原因。"}"
+            }
+        }
+    }
+
+    fun submitArchive(id: String) {
+        val reason = archiveReason.trim()
+        if (reason.isEmpty()) return
+        archivingId = null
+        archiveReason = ""
+        submit(actionLabel = "归档") { source.archive(id, reason) }
+    }
+
+    fun submitPromote(id: String) {
+        promotingId = null
+        submit(actionLabel = "提升为全局") { source.promote(id) }
+    }
+
+    fun submitRestore(id: String) {
+        submit(actionLabel = "恢复") { source.restore(id) }
+    }
 
     Box(modifier.fillMaxSize().background(colors.background)) {
         LazyColumn(
@@ -253,44 +278,24 @@ fun MemoryPage(
                             MemoryRow(
                                 item = item,
                                 readOnly = readOnly,
-                                editing = editingId == item.id,
-                                editText = editText,
-                                onEditTextChange = { editText = it },
-                                onStartEdit = {
-                                    editingId = item.id
-                                    editText = item.text
+                                onPromote = {
                                     actionError = null
+                                    promotingId = item.id
                                 },
-                                onCancelEdit = {
-                                    editingId = null
-                                    editText = ""
-                                },
-                                onSaveEdit = {
-                                    val resolved = editText.trim()
-                                    if (resolved.isEmpty()) {
-                                        actionError = "正文不能为空：空记忆没有意义，也过不了管理面校验。"
-                                    } else {
-                                        scope.launch {
-                                            source.updateText(item.id, resolved)
-                                            editingId = null
-                                            editText = ""
-                                            source.refresh(query)
-                                        }
-                                    }
-                                },
-                                onDelete = {
-                                    deletingId = item.id
-                                    deleteReason = ""
+                                onArchive = {
                                     actionError = null
+                                    archiveReason = ""
+                                    archivingId = item.id
                                 },
+                                onRestore = { submitRestore(item.id) },
                             )
                         }
                     }
                     item(key = "tail", contentType = "tail") {
                         PageText(
-                            text = "删除与编辑在假数据上即时生效。真 core 只有 promote / archive / restore，" +
-                                "没有 edit、也没有 delete —— 接线时删除要带理由走归档，编辑这一项要撤掉，" +
-                                "不能对着不存在的端点发请求。",
+                            text = "core 只支持 promote / archive / restore，本页与之对齐：" +
+                                "会话级记忆可以提升为全局；归档必须带理由，之后随时能恢复；" +
+                                "没有物理删除，也没有就地编辑。",
                             modifier = Modifier.padding(top = VadeDesign.spacing.space8),
                             style = VadeDesign.typography.micro,
                             color = colors.textDisabled,
@@ -311,65 +316,116 @@ fun MemoryPage(
             }
         }
 
-        // 删除确认：真 core 的归档必须带非空 reason，这里同一条纪律（空理由不发请求）。
-        val target = deletingId?.let { id -> items.firstOrNull { it.id == id } }
+        // 归档确认：core 的 archive 必须带非空 reason。空理由时确认按钮置灰，
+        // 连点都点不进去 —— 不让用户发出一次注定 400 的请求。
+        val archiveTarget = archivingId?.let { id -> items.firstOrNull { it.id == id } }
         GlassDialog(
-            visible = target != null,
-            onDismissRequest = { deletingId = null },
-            title = "删除这条记忆？",
-            confirmText = "确认删除",
-            dismissText = "取消",
-            onConfirm = {
-                val id = deletingId
-                val reason = deleteReason.trim()
-                when {
-                    id == null -> Unit
-                    reason.isEmpty() -> {
-                        actionError = "删除必须填写理由（真 core 的归档会把空 reason 判为参数错误）。"
-                        deletingId = null
-                    }
-                    else -> {
-                        deletingId = null
-                        scope.launch {
-                            source.delete(id)
-                            source.refresh(query)
-                        }
-                    }
-                }
+            visible = archiveTarget != null,
+            onDismissRequest = {
+                archivingId = null
+                archiveReason = ""
             },
+            title = "归档这条记忆？",
         ) {
-            if (target != null) {
+            if (archiveTarget != null) {
                 PageText(
-                    text = target.text,
+                    text = archiveTarget.text,
                     style = VadeDesign.typography.caption,
                     color = VadeDesign.colors.textSecondary,
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.heightIn(min = VadeDesign.spacing.space8))
+                PageText(
+                    text = "归档后这条记忆不再生效，但会保留在归档里，之后可以恢复。没有物理删除。",
+                    style = VadeDesign.typography.micro,
+                    color = VadeDesign.colors.textDisabled,
+                )
+                Spacer(Modifier.heightIn(min = VadeDesign.spacing.space12))
                 Box(
                     Modifier
                         .fillMaxWidth()
-                        .padding(top = VadeDesign.spacing.space12)
                         .clip(RoundedCornerShape(VadeDesign.radii.md))
                         .background(VadeDesign.colors.surfaceElevated.copy(alpha = 0.7f))
                         .heightIn(min = 44.dp)
                         .padding(horizontal = VadeDesign.spacing.space12, vertical = VadeDesign.spacing.space8),
                 ) {
-                    if (deleteReason.isEmpty()) {
+                    if (archiveReason.isEmpty()) {
                         PageText(
-                            text = "删除理由（必填，≤ 300 字符）",
+                            text = "归档理由（必填，≤ 300 字符）",
                             style = VadeDesign.typography.body,
                             color = VadeDesign.colors.textDisabled,
                         )
                     }
                     BasicTextField(
-                        value = deleteReason,
-                        onValueChange = { deleteReason = it.take(300) },
+                        value = archiveReason,
+                        onValueChange = { archiveReason = it.take(300) },
                         modifier = Modifier.fillMaxWidth(),
                         textStyle = VadeDesign.typography.body.copy(color = VadeDesign.colors.onSurface),
                         cursorBrush = SolidColor(VadeDesign.colors.primary),
                         maxLines = 3,
+                    )
+                }
+                if (archiveReason.isBlank()) {
+                    PageText(
+                        text = "填写理由后才能归档（core 侧 reason 必填）。",
+                        modifier = Modifier.padding(top = VadeDesign.spacing.space4),
+                        style = VadeDesign.typography.micro,
+                        color = VadeDesign.colors.textDisabled,
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = VadeDesign.spacing.space20),
+                    horizontalArrangement = Arrangement.spacedBy(VadeDesign.spacing.space12, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    PageTextButton(
+                        label = "取消",
+                        onClick = {
+                            archivingId = null
+                            archiveReason = ""
+                        },
+                    )
+                    PagePrimaryButton(
+                        label = "确认归档",
+                        enabled = archiveReason.isNotBlank(),
+                        dangerous = true,
+                        onClick = { submitArchive(archiveTarget.id) },
+                    )
+                }
+            }
+        }
+
+        // 提升为全局：层级是唯一不可逆的一步（core 没有「降回会话级」），弹层说清楚影响面。
+        val promoteTarget = promotingId?.let { id -> items.firstOrNull { it.id == id } }
+        GlassDialog(
+            visible = promoteTarget != null,
+            onDismissRequest = { promotingId = null },
+            title = "提升为全局？",
+        ) {
+            if (promoteTarget != null) {
+                PageText(
+                    text = promoteTarget.text,
+                    style = VadeDesign.typography.caption,
+                    color = VadeDesign.colors.textSecondary,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.heightIn(min = VadeDesign.spacing.space8))
+                PageText(
+                    text = "提升后所有会话都能看到这条记忆，而且 core 没有「降回会话级」的端点。",
+                    style = VadeDesign.typography.micro,
+                    color = VadeDesign.colors.textDisabled,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = VadeDesign.spacing.space20),
+                    horizontalArrangement = Arrangement.spacedBy(VadeDesign.spacing.space12, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    PageTextButton(label = "取消", onClick = { promotingId = null })
+                    PagePrimaryButton(
+                        label = "确认提升",
+                        onClick = { submitPromote(promoteTarget.id) },
                     )
                 }
             }
@@ -407,22 +463,20 @@ private class FilterOption(
 )
 
 /**
- * 一条记忆：正文 + 元信息 + 标签 + 动作（编辑 / 删除）。
+ * 一条记忆：正文 + 元信息 + 标签 + 动作（提升 / 归档 / 恢复）。
  *
- * 编辑态是一条**就地**输入框（不在同一屏上叠第二层），保存 / 取消都在行内 ——
- * 用户改的是这一条，不该离开这一条。
+ * 动作按 core 真实可用的端点显示，不画做不到的入口：
+ *  - 已归档 → 只有「恢复」（restore 无需理由）；
+ *  - 会话级、未归档 → 「提升为全局」+「归档」；
+ *  - 全局、未归档 → 只有「归档」。
  */
 @Composable
 private fun MemoryRow(
     item: MemoryItem,
     readOnly: Boolean,
-    editing: Boolean,
-    editText: String,
-    onEditTextChange: (String) -> Unit,
-    onStartEdit: () -> Unit,
-    onCancelEdit: () -> Unit,
-    onSaveEdit: () -> Unit,
-    onDelete: () -> Unit,
+    onPromote: () -> Unit,
+    onArchive: () -> Unit,
+    onRestore: () -> Unit,
 ) {
     val colors = VadeDesign.colors
     Column(Modifier.fillMaxWidth().padding(vertical = VadeDesign.spacing.space4)) {
@@ -442,81 +496,52 @@ private fun MemoryRow(
             }
         }
 
-        if (editing) {
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(top = VadeDesign.spacing.space8)
-                    .clip(RoundedCornerShape(VadeDesign.radii.md))
-                    .background(colors.surfaceElevated.copy(alpha = 0.7f))
-                    .heightIn(min = 64.dp)
-                    .padding(horizontal = VadeDesign.spacing.space12, vertical = VadeDesign.spacing.space8),
-            ) {
-                if (editText.isEmpty()) {
-                    PageText(
-                        text = "记忆正文",
-                        style = VadeDesign.typography.body,
-                        color = colors.textDisabled,
-                    )
-                }
-                BasicTextField(
-                    value = editText,
-                    onValueChange = onEditTextChange,
-                    modifier = Modifier.fillMaxWidth(),
-                    textStyle = VadeDesign.typography.body.copy(color = colors.onSurface),
-                    cursorBrush = SolidColor(colors.primary),
-                    maxLines = 8,
-                )
+        PageText(
+            text = item.text.ifBlank { "（无正文）" },
+            modifier = Modifier.padding(top = VadeDesign.spacing.space8),
+            style = VadeDesign.typography.body,
+            color = colors.onSurface,
+            maxLines = 4,
+            overflow = TextOverflow.Ellipsis,
+        )
+        val meta = buildString {
+            if (item.namespace.isNotBlank()) append(item.namespace)
+            if (item.createdAt > 0L && item.createdAtLabel.isBlank()) {
+                append(if (isNotEmpty()) " · " else "")
+                append(memoryTimeLabel(item.createdAt))
             }
+        }
+        if (meta.isNotBlank()) {
+            PageText(
+                text = meta,
+                modifier = Modifier.padding(top = 2.dp),
+                style = VadeDesign.typography.micro,
+                color = colors.textSecondary,
+                maxLines = 1,
+            )
+        }
+        if (item.tags.isNotEmpty()) {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(top = VadeDesign.spacing.space8),
+                modifier = Modifier.padding(top = VadeDesign.spacing.space4),
+                horizontalArrangement = Arrangement.spacedBy(VadeDesign.spacing.space4),
+            ) {
+                item.tags.forEach { tag ->
+                    PagePill(text = tag, tone = PageTone.Info)
+                }
+            }
+        }
+        if (!readOnly) {
+            Row(
+                modifier = Modifier.padding(top = VadeDesign.spacing.space8),
                 horizontalArrangement = Arrangement.spacedBy(VadeDesign.spacing.space8),
             ) {
-                PagePrimaryButton(label = "保存", onClick = onSaveEdit)
-                PageTextButton(label = "取消", onClick = onCancelEdit)
-            }
-        } else {
-            PageText(
-                text = item.text.ifBlank { "（无正文）" },
-                modifier = Modifier.padding(top = VadeDesign.spacing.space8),
-                style = VadeDesign.typography.body,
-                color = colors.onSurface,
-                maxLines = 4,
-                overflow = TextOverflow.Ellipsis,
-            )
-            val meta = buildString {
-                if (item.namespace.isNotBlank()) append(item.namespace)
-                if (item.createdAt > 0L && item.createdAtLabel.isBlank()) {
-                    append(if (isNotEmpty()) " · " else "")
-                    append(memoryTimeLabel(item.createdAt))
-                }
-            }
-            if (meta.isNotBlank()) {
-                PageText(
-                    text = meta,
-                    modifier = Modifier.padding(top = 2.dp),
-                    style = VadeDesign.typography.micro,
-                    color = colors.textSecondary,
-                    maxLines = 1,
-                )
-            }
-            if (item.tags.isNotEmpty()) {
-                Row(
-                    modifier = Modifier.padding(top = VadeDesign.spacing.space4),
-                    horizontalArrangement = Arrangement.spacedBy(VadeDesign.spacing.space4),
-                ) {
-                    item.tags.forEach { tag ->
-                        PagePill(text = tag, tone = PageTone.Info)
+                if (item.status == MemoryStatus.Archived) {
+                    PageTextButton(label = "恢复", onClick = onRestore)
+                } else {
+                    if (item.layer == MemoryLayer.Session) {
+                        PageTextButton(label = "提升为全局", onClick = onPromote)
                     }
-                }
-            }
-            if (!readOnly) {
-                Row(
-                    modifier = Modifier.padding(top = VadeDesign.spacing.space8),
-                    horizontalArrangement = Arrangement.spacedBy(VadeDesign.spacing.space8),
-                ) {
-                    PageTextButton(label = "编辑", onClick = onStartEdit)
-                    PageTextButton(label = "删除", onClick = onDelete, dangerous = true)
+                    PageTextButton(label = "归档", onClick = onArchive, dangerous = true)
                 }
             }
         }

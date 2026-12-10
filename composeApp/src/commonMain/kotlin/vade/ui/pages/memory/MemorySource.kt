@@ -14,10 +14,10 @@ import kotlinx.coroutines.flow.asStateFlow
  * [MemoryState] 一个流，并把「检索」做成 [MemoryQuery]（文字 + 层级 + 状态）——
  * 旧页只有两个下拉式筛选，没有文字搜索。
  *
- * **一条必须写死的约束**：真 core 没有 edit 端点（`PATCH` 是 405），也没有 delete。
- * 本棒为了让「编辑 / 删除」这条交互在界面上完整可走，让 [MemorySource] 带
- * `updateText` / `delete` 两个动作，并由假源真实现；真源接线时**只能**把它们映射成
- * 「归档 + 重建」或直接禁用 —— 不得对着不存在的端点发请求。页面底部写着这条。
+ * **一条必须写死的约束**：真 core 没有 edit 端点（`PATCH` 是 405），也没有 delete
+ * （`store.py` 的注释写明「从不物理 DELETE」）。所以接口只有 promote / archive /
+ * restore 三个写动作——「删除」这个用户概念落成「归档 + 必填理由」，历史仍可
+ * restore 回来；页面不画编辑入口。
  */
 interface MemorySource {
 
@@ -191,7 +191,7 @@ enum class FakeMemoryScenario {
 }
 
 /**
- * 假数据源：让 [MemoryPage] 的「搜索 / 筛选 / 编辑 / 删除」整条链真的能跑。
+ * 假数据源：让 [MemoryPage] 的「搜索 / 筛选 / 提升 / 归档 / 恢复」整条链真的能跑。
  *
  * 所有改动只在本进程内存里；[isFake] 为 `true`。
  */
