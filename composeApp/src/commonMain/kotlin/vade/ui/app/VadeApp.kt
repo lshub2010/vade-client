@@ -29,6 +29,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -199,8 +200,13 @@ fun VadeApp(
                         val listScroll = rememberScrollState()
                         val detailScroll = rememberScrollState()
                         LaunchedEffect(state.selectedTab) { listScroll.scrollTo(0) }
+                        // 新页面（SessionsPage / ChatPage）内部各有自己的 LazyListState，
+                        // 上面两个 ScrollState 对它们恒为 0 —— 直接接上去就是「顶栏永远不收起」
+                        // 的假联动。所以改由页面把真实偏移上报到这两个 state，顶栏读上报值。
+                        var reportedListOffset by remember { mutableFloatStateOf(0f) }
+                        var reportedDetailOffset by remember { mutableFloatStateOf(0f) }
                         val topBarScroll =
-                            if (state.detailOpen && !layout.twoPane) detailScroll else listScroll
+                            if (state.detailOpen && !layout.twoPane) reportedDetailOffset else reportedListOffset
 
                         AppShell(
                             layout = layout,
@@ -216,7 +222,7 @@ fun VadeApp(
                                         else -> VadeAppTabs[state.selectedTab].title
                                     },
                                     subtitle = layout.contentLabel,
-                                    scrollOffsetPx = topBarScroll.value.toFloat(),
+                                    scrollOffsetPx = topBarScroll,
                                     navigationIcon = if (state.detailOpen) {
                                         {
                                             GlassIconButton(
@@ -286,6 +292,8 @@ fun VadeApp(
                                     source = source,
                                     selectedSession = selectedSession,
                                     detailChat = detailChat,
+                                    onListScroll = { reportedListOffset = it },
+                                    onDetailScroll = { reportedDetailOffset = it },
                                 )
                             },
                             rightPanelOpen = panelOpen,
@@ -400,6 +408,8 @@ private fun AppContent(
     source: SessionsSource,
     selectedSession: SessionItem?,
     detailChat: ChatState?,
+    onListScroll: (Float) -> Unit = {},
+    onDetailScroll: (Float) -> Unit = {},
 ) {
     val colors = VadeDesign.colors
     // 减少动态效果在**外层**读一次：单栏淡入的时长只取决于系统设置，不取决于当前分栏。
@@ -414,6 +424,7 @@ private fun AppContent(
                     insets = insets,
                     listScroll = listScroll,
                     source = source,
+                    onScrollOffsetChange = onListScroll,
                 )
             }
             Box(Modifier.width(1.dp).fillMaxHeight().background(colors.divider))
@@ -455,6 +466,7 @@ private fun AppContent(
                         insets = insets,
                         listScroll = listScroll,
                         source = source,
+                        onScrollOffsetChange = onListScroll,
                     )
                 }
             }
@@ -476,6 +488,7 @@ private fun ListPane(
     insets: PaddingValues,
     listScroll: ScrollState,
     source: SessionsSource,
+    onScrollOffsetChange: ((Float) -> Unit)? = null,
 ) {
     if (state.selectedTab == 0) {
         SessionsPage(
@@ -485,6 +498,7 @@ private fun ListPane(
             twoPane = layout.twoPane,
             showHeader = false,
             contentPadding = insets,
+            onScrollOffsetChange = onScrollOffsetChange,
             onOpen = { session -> state.openDetail(session.id) },
         )
     } else {
