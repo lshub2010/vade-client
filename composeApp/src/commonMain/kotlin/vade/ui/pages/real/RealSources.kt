@@ -16,8 +16,10 @@ import vade.ui.admin.AdminClient
 import vade.ui.admin.AdminEndpointPrefs
 import vade.ui.admin.AdminTokenStore
 import vade.ui.admin.HttpAdminApi
+import vade.ui.chat.AttachmentUploader
 import vade.ui.data.AUTO_CONNECT_TIMEOUT_MS
 import vade.ui.data.AutoConnectingSessionSource
+import vade.ui.data.BlobByteSource
 import vade.ui.data.RealSessionSource
 import vade.ui.data.RealSessionState
 import vade.ui.data.SessionSource
@@ -33,6 +35,7 @@ import vade.ui.pages.skills.SkillsSource
 import vade.ui.protocol.VadeClient
 import vade.ui.protocol.VadeErrorCodes
 import vade.ui.protocol.VadeException
+import vade.ui.protocol.platformHttpClient
 
 /**
  * 第 8 棒 · 五个页面源的**统一构造入口**：把一条真连接装成页面认识的五条数据缝。
@@ -75,6 +78,13 @@ class RealSources internal constructor(
     val session: RealSessionSource,
     private val admin: AdminApi?,
     private val scope: CoroutineScope,
+    /**
+     * 第 11 棒 · 附件字节来源。`PendingAttachment` 只带 name/mime/size，字节由 shell 读
+     * （文件选择器 / 平台 IO）。**本棒没有选择器**：默认 [NoPickerByteSource] 会让上传
+     * 在出网前明确失败（`选文件需后续棒次`），而不是编造字节。将来接选择器时，只需在
+     * 构造真源的地方传一个真实现 —— 本类以下一行都不用改。
+     */
+    private val blobBytes: BlobByteSource = NoPickerByteSource,
 ) {
 
     private val link = RealCoreLink(session)
@@ -95,6 +105,31 @@ class RealSources internal constructor(
     val memory: MemorySource = RealMemorySource(admin)
 
     /**
+     * 第 11 棒 · 附件上传的**真通道**（`/ui/blob*` 六条路由，见
+     * [RealAttachmentUploader]）。凭据来自 `ui/blob.token`（[RealSessionSource.blobToken]，
+     * 与适配器包共用同一个闸门），地址就是 `/ws` 那条监听器。
+     *
+     * 三件容易接错的事，这里一次接对：
+     *  - **base URL 不另配**：[RealAttachmentUploader.baseUrlOf] 只由 `config.tls` 决定
+     *    scheme，端口/主机一字不改 —— `/ui/blob*` 和 `/ws` 是同一个 ASGI app；
+     *  - **TLS 信任档位跟着走**：`platformHttpClient(config.allowInsecureTls)`，否则
+     *    「WS 能连、上传永远失败」会在用户确认过自签证书的 core 上稳定复现；
+     *  - **一个 app 一份 client**（lazy，[close] 关）：每次会话页重建都 new 一个
+     *    `HttpClient` 会把连接池和 keep-alive 全丢掉。
+     */
+    val uploader: AttachmentUploader get() = lazyUploader.value
+
+    private val lazyChannel = lazy {
+        KtorBlobChannel(
+            baseUrl = RealAttachmentUploader.baseUrlOf(session.config),
+            credentials = BlobCredentials { session.blobToken() },
+            http = platformHttpClient(session.config.allowInsecureTls),
+        )
+    }
+
+    private val lazyUploader = lazy { RealAttachmentUploader(blobBytes, lazyChannel.value) }
+
+    /**
      * 关掉这条真源：先停本类的观察协程，再把连接关掉。
      *
      * `disconnect()` 是 suspend，而组合销毁（`DisposableEffect.onDispose`）不是 —— 所以
@@ -104,6 +139,8 @@ class RealSources internal constructor(
      */
     fun close() {
         scope.cancel()
+        // 第 11 棒 · 上传通道的 HttpClient 归本类所有（只在真的用过上传时才建出来）。
+        if (lazyChannel.isInitialized()) lazyChannel.value.close()
         closeScope.launch {
             try {
                 session.disconnect()

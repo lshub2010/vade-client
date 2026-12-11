@@ -495,7 +495,8 @@ private fun handleAppShortcut(
  * 某个会话行对应的聊天状态。
  *
  * - `null`（没选中）→ 没有状态；
- * - 真源（[realSources] 非空）→ `ChatState(id, turns = RealChatTurnGateway(realSources.session))`：
+ * - 真源（[realSources] 非空）→ `ChatState(id, turns = RealChatTurnGateway(realSources.session),
+ *   uploader = realSources.uploader)`：
  *   读走 `RealSessionSource.chatSnapshot`（`ui/attach`），写走同一条连接上的真 RPC。**新会话
  *   也走这里** —— 真源下新建是 core 的真会话（`ui/attach(session_id = null)` 铸的 id），
  *   拿假写通道会把消息发进内存黑洞；
@@ -514,6 +515,9 @@ private fun rememberSessionChat(session: SessionItem?, realSources: RealSources?
             realSources != null -> ChatState(
                 sessionId = id,
                 turns = RealChatTurnGateway(realSources.session),
+                // 第 11 棒 · 附件走真 blob 通道（`/ui/blob*`，凭据 = `ui/blob.token`）；
+                // 字节来源仍是 shell 的缝（本棒无文件选择器，见 RealSources.uploader）。
+                uploader = realSources.uploader,
             )
             draft -> emptyConversation(id)
             else -> ChatState(id)

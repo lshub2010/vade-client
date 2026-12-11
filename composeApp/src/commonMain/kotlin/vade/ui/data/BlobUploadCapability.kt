@@ -57,6 +57,18 @@ internal const val BLOB_UPLOAD_UNSUPPORTED_MESSAGE: String =
         "（能力缺失，不是网络或服务故障）；升级 core 后可发附件。"
 
 /**
+ * `ui/blob.token` 以 `PERMISSION_DENIED` + `reason=cookie_session` 拒绝时的可见文案。
+ *
+ * core 只给**设备（Noise 配对）会话**铸上传凭据（`blob/rpc.py` §5.3 拍板 Q1），浏览器
+ * cookie 会话被刻意拒绝：它已经握着一张四道闸的环境凭据，再换一张可携带的 Bearer 是净
+ * 损失。本客户端目前只有 cookie 配对（`POST /ui/session`），所以这条拒绝会稳定命中 ——
+ * 用一句能读的话说清楚，别让 chip 上出现 core 的英文原话。
+ */
+internal const val BLOB_COOKIE_SESSION_MESSAGE: String =
+    "附件上传需要设备（Noise）配对会话：当前是浏览器 cookie 会话，" +
+        "core 不会为它铸上传凭据（ui/blob.token 拒绝 cookie_session）；完成设备配对后可用。"
+
+/**
  * token 缓存的**新鲜余量**：只在 `now < expires_at - 30s` 时复用已铸的 token，
  * 越过余量就在下一次上传前重铸 —— 不在失效边缘上传（一次上传是 begin + N parts +
  * complete 的链路，贴边的 token 中途失效会把上传切成 401）。
