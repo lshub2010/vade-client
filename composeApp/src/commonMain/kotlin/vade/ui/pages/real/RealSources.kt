@@ -130,6 +130,13 @@ class RealSources internal constructor(
          *
          * 生产形态是 `AutoConnectingSessionSource` 包住 [RealSessionSource]（它负责
          * 「首次读取才连接」的懒连接语义）；两者都能反查到同一条真连接，所以这里两种都认。
+         *
+         * **关于 `source.delegate`**：它是 `internal`，`SourceConfig` 的注释写着
+         * 「Test/diagnostic access」。这里用它而不是「在 SourceConfig 里再拆一份配置
+         * 重新构造一个 RealSessionSource」——后者会让同一个 core 出现**两条装配**，
+         * 连接参数/凭据/重连策略迟早漂移，而且第二条连接是白开的。
+         * 越界代价只有一处、且是编译期可见的（`internal` 出了模块就编不过），
+         * 比「两份装配」的运行时漂移便宜得多。
          */
         fun of(
             source: SessionSource,
