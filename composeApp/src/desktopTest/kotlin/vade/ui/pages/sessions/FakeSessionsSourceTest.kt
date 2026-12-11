@@ -41,15 +41,14 @@ class FakeSessionsSourceTest {
     }
 
     @Test
-    fun emptyScenarioIsCurrentlyIndistinguishableFromFixtures() {
-        // 已知缺陷（写进 batch-results/r6-tests.md，不在本棒修生产代码）：
-        // `FakeScenario.Empty` 与 `Fixtures` 共用同一分支，只看 `rows.isEmpty()`，
-        // 而 `rows` 永远装着 9 条夹具 —— 所以 Empty 这档现在根本到不了 Empty。
-        // 这里先钉住「它不是 Failed、也不是 Unpaired」，等修好后再改成
-        // `assertEquals(SessionsState.Empty, ...)`。
+    fun emptyScenarioReachesTheEmptyState() {
+        // 原缺陷（第 6 棒报告记录）：Empty 与 Fixtures 共用分支、只看 rows.isEmpty()，
+        // 而 rows 恒有 9 条夹具 ⇒ 选「空」实际得到 Loaded(9 行)，空态在假源上复现不出来。
+        // 父代理已把 Empty 拆成独立分支；这条断言从「钉住缺陷」改成「钉住修复」，
+        // 防止将来有人再把两档合回去。
         val source = FakeSessionsSource(FakeScenario.Empty)
         runBlocking { source.refresh() }
-        assertIs<SessionsState.Loaded>(source.sessions.value)
+        assertEquals(SessionsState.Empty, source.sessions.value)
     }
 
     @Test

@@ -226,7 +226,7 @@ class FakeMemorySource(
         val index = items.indexOfFirst { it.id == id }
         if (index < 0) return
         items[index] = items[index].copy(layer = MemoryLayer.Global)
-        _state.value = MemoryState.Loaded((_state.value as? MemoryState.Loaded)?.items.orEmpty())
+        publish()
     }
 
     override suspend fun archive(id: String, reason: String) {
@@ -235,14 +235,25 @@ class FakeMemorySource(
         val index = items.indexOfFirst { it.id == id }
         if (index < 0) return
         items[index] = items[index].copy(status = MemoryStatus.Archived)
-        _state.value = MemoryState.Loaded((_state.value as? MemoryState.Loaded)?.items.orEmpty())
+        publish()
     }
 
     override suspend fun restore(id: String) {
         val index = items.indexOfFirst { it.id == id }
         if (index < 0) return
         items[index] = items[index].copy(status = MemoryStatus.Active)
-        _state.value = MemoryState.Loaded((_state.value as? MemoryState.Loaded)?.items.orEmpty())
+        publish()
+    }
+
+    /**
+     * 把 `items` 的**当前**内容发布出去。
+     *
+     * 写动作原来写的是 `Loaded((_state.value as? Loaded)?.items.orEmpty())` —— 那是
+     * **状态里的旧列表**，不是刚改过的 `items`，所以 promote/archive/restore 之后
+     * UI 立刻看到的还是旧值，得再 refresh 一次才变。三个写动作共用这一个出口。
+     */
+    private fun publish() {
+        _state.value = MemoryState.Loaded(items.toList())
     }
 }
 

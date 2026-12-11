@@ -70,13 +70,10 @@ class FakeMemorySourceTest {
         val before = loaded(source)
         assertEquals(MemoryLayer.Session, before.byId("m2").layer)
 
-        // 已知缺陷（写进 batch-results/r6-tests.md）：三个写动作发射的是**旧快照**
-        // （`Loaded(_state.value.items)` 而不是更新后的 `items`），所以必须重读一次
-        // 才看得到新值。测试钉住的是「写已经落到源上」这个事实。
-        runBlocking {
-            source.promote("m2")
-            source.refresh(MemoryQuery())
-        }
+        // 原缺陷（第 6 棒报告记录）：三个写动作发射的是**旧快照**
+        // （`Loaded(_state.value.items)` 而不是更新后的 `items`），必须重读一次才看到新值。
+        // 父代理已改成统一走 publish()；这里**故意不 refresh**，钉住「写动作立即生效」。
+        runBlocking { source.promote("m2") }
         val after = assertIs<MemoryState.Loaded>(source.memories.value)
         assertEquals(MemoryLayer.Global, after.byId("m2").layer)
         assertEquals(MemoryStatus.Active, after.byId("m2").status, "promote 只改层级")
@@ -107,11 +104,8 @@ class FakeMemorySourceTest {
     fun archiveMovesTheItemToArchived() {
         val source = FakeMemorySource()
         loaded(source)
-        // 同 promote：写动作后要刷新一次才看到新状态（已知缺陷，见报告）。
-        runBlocking {
-            source.archive("m3", "内容已过期")
-            source.refresh(MemoryQuery())
-        }
+        // 同 promote：不 refresh，钉住「归档立即生效」。
+        runBlocking { source.archive("m3", "内容已过期") }
         assertEquals(
             MemoryStatus.Archived,
             assertIs<MemoryState.Loaded>(source.memories.value).byId("m3").status,
@@ -124,10 +118,8 @@ class FakeMemorySourceTest {
         loaded(source)
         assertEquals(MemoryStatus.Archived, assertIs<MemoryState.Loaded>(source.memories.value).byId("m6").status)
 
-        runBlocking {
-            source.restore("m6")
-            source.refresh(MemoryQuery())
-        }
+        // 同 promote/archive：不 refresh，钉住「恢复立即生效」。
+        runBlocking { source.restore("m6") }
         assertEquals(
             MemoryStatus.Active,
             assertIs<MemoryState.Loaded>(source.memories.value).byId("m6").status,

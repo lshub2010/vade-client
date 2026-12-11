@@ -303,7 +303,10 @@ class FakeSessionsSource(
 
             FakeScenario.FirstRun -> SessionsState.Unpaired(lostRealData = false)
             FakeScenario.LostRealData -> SessionsState.Unpaired(lostRealData = true)
-            FakeScenario.Empty, FakeScenario.Fixtures ->
+            // Empty 与 Fixtures 必须分开：夹具恒为 9 行，合在一起时 rows.isEmpty()
+            // 永远为假 —— 选「空」实际得到「9 行」，空态在假源上根本复现不出来。
+            FakeScenario.Empty -> SessionsState.Empty
+            FakeScenario.Fixtures ->
                 if (rows.isEmpty()) SessionsState.Empty else SessionsState.Loaded(sessionsGroups(records, rows))
         }
     }
