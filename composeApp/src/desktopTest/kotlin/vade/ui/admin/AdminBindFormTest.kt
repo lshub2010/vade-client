@@ -22,7 +22,7 @@ import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-import vade.ui.skin.Preferences
+import vade.ui.platform.Preferences
 import vade.ui.testutil.IsolatedPreferencesTest
 
 /**
@@ -792,7 +792,7 @@ class AdminBindFormTest : IsolatedPreferencesTest() {
         assertEquals("https://$uriHost", AdminEndpointPrefs.endpoint()?.baseUrl)
 
         // 三个键确实落到存储里（不是只活在返回值里）。
-        val snapshot = (Preferences.store as vade.ui.skin.InMemoryPreferenceStore).snapshot()
+        val snapshot = (Preferences.store as vade.ui.platform.InMemoryPreferenceStore).snapshot()
         assertEquals("acc_live_secret", snapshot[AdminTokenStore.KEY_ACCESS_TOKEN])
         assertEquals("https://$uriHost", snapshot[AdminTokenStore.KEY_ENDPOINT])
         assertEquals("https://$uriHost", snapshot[AdminEndpointPrefs.KEY_ADMIN_ENDPOINT])

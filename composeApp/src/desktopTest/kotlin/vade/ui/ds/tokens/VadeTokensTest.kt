@@ -8,7 +8,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import vade.ui.ds.motion.VadeMotion
-import vade.ui.skin.glass.contrastRatio
+import vade.ui.ds.tokens.contrastRatio
 
 /**
  * 设计系统令牌：亮/暗两套、4 基准间距、圆角阶梯、字号阶梯、动效与玻璃参数。

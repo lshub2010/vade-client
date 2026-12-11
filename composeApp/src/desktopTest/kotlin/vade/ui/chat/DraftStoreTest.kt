@@ -1,7 +1,6 @@
 package vade.ui.chat
 
-import vade.ui.destinations.resolveChatState
-import vade.ui.skin.InMemoryPreferenceStore
+import vade.ui.platform.InMemoryPreferenceStore
 import vade.ui.testutil.IsolatedPreferencesTest
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -83,7 +82,7 @@ class DraftStoreTest : IsolatedPreferencesTest() {
         val beforeLeaving = ChatState("s-draft-rebuild", drafts = store)
         beforeLeaving.updateDraft("先别改 gradle.properties，等我贴一下 daemon 日志。")
 
-        // 离开会话页：旧实例被丢掉，屏幕上新建一个（就是 resolveChatState 做的事）
+        // 离开会话页：旧实例被丢掉，屏幕上新建一个（就是新建一个 ChatState 做的事）
         val afterComingBack = ChatState("s-draft-rebuild", drafts = store)
 
         assertEquals(
@@ -104,13 +103,13 @@ class DraftStoreTest : IsolatedPreferencesTest() {
         assertEquals("切走再回来这条要还在", afterComingBack.draft)
     }
 
-    // ④''' 产品入口：会话页「离开再回来」重建时走的就是 resolveChatState（同一个 session.id）
+    // ④''' 产品入口：会话页「离开再回来」重建时走的就是「按 session.id 新建 ChatState」
     @Test
     fun comingBackThroughTheScreenSeamRestoresTheDraft() {
-        val beforeLeaving = resolveChatState("s-draft-seam", ChatPreset.Live, adapters = null).value
+        val beforeLeaving = ChatState("s-draft-seam", preset = ChatPreset.Live)
         beforeLeaving.updateDraft("从搜索页点回来，草稿该还在")
 
-        val afterComingBack = resolveChatState("s-draft-seam", ChatPreset.Live, adapters = null).value
+        val afterComingBack = ChatState("s-draft-seam", preset = ChatPreset.Live)
 
         assertEquals("从搜索页点回来，草稿该还在", afterComingBack.draft)
     }

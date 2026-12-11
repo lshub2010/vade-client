@@ -182,7 +182,7 @@ data class ToolCall(
     val isHighRisk: Boolean get() = risk == "high"
 
     /** `Skin.ToolCallView` (C-09 · 10). `args` is the preview — the card has one text slot. */
-    fun toView(): vade.ui.skin.ToolCallView = vade.ui.skin.ToolCallView(
+    fun toView(): ToolCallView = ToolCallView(
         id = id,
         name = name,
         args = argsPreview ?: "（本轮事件无 args_preview）",
@@ -291,11 +291,11 @@ fun formatDuration(ms: Long): String =
  * failure auto-expands, a `risk=high` approval stays expanded, success collapses unless
  * the reader opened it.
  */
-fun toolCardState(call: ToolCall, openedByUser: Boolean): vade.ui.skin.ToolCardState = when {
-    call.state == ToolRunState.PendingApproval -> vade.ui.skin.ToolCardState.PendingApproval
-    call.state == ToolRunState.Failed || call.isError -> vade.ui.skin.ToolCardState.Expanded
-    openedByUser -> vade.ui.skin.ToolCardState.Expanded
-    else -> vade.ui.skin.ToolCardState.Collapsed
+fun toolCardState(call: ToolCall, openedByUser: Boolean): ToolCardState = when {
+    call.state == ToolRunState.PendingApproval -> ToolCardState.PendingApproval
+    call.state == ToolRunState.Failed || call.isError -> ToolCardState.Expanded
+    openedByUser -> ToolCardState.Expanded
+    else -> ToolCardState.Collapsed
 }
 
 /** A tool card may be collapsed by the reader unless it is an approval (D94: 永远展开). */
@@ -330,7 +330,7 @@ fun toolMetaRows(call: ToolCall, batchSize: Int): List<ToolMeta> {
 }
 
 /** `MessageView` (C-09 · 8) + the two things the page adds on top of the model. */
-fun ChatMessage.toView(): vade.ui.skin.MessageView {
+fun ChatMessage.toView(): MessageView {
     val dynamic = when {
         isPartial -> badges + interruptedBadge()
         state == MessageState.Queued -> badges
@@ -341,7 +341,7 @@ fun ChatMessage.toView(): vade.ui.skin.MessageView {
         "已编辑".takeIf { edited },
         "旧版本".takeIf { superseded },
     )
-    return vade.ui.skin.MessageView(
+    return MessageView(
         id = id,
         text = bodyText,
         badges = dynamic + versionBadges,
@@ -349,16 +349,16 @@ fun ChatMessage.toView(): vade.ui.skin.MessageView {
     )
 }
 
-fun ChatRole.toBubbleRole(): vade.ui.skin.BubbleRole = when (this) {
-    ChatRole.User -> vade.ui.skin.BubbleRole.User
-    ChatRole.Assistant -> vade.ui.skin.BubbleRole.Assistant
-    ChatRole.System -> vade.ui.skin.BubbleRole.System
+fun ChatRole.toBubbleRole(): BubbleRole = when (this) {
+    ChatRole.User -> BubbleRole.User
+    ChatRole.Assistant -> BubbleRole.Assistant
+    ChatRole.System -> BubbleRole.System
 }
 
 /** Anything the chip needs, without dragging `AttachmentView` through the model. */
 @Immutable
 data class AttachmentLike(
-    val view: vade.ui.skin.AttachmentView,
+    val view: AttachmentView,
     /** Only images have a preview (U1-b: 纯图预览); files get `null`. */
     val image: ContentPart.Image?,
 )
@@ -368,33 +368,33 @@ const val COMPRESSED_NOTE = "已压缩，原图未保留"
 
 fun ContentPart.toAttachmentLike(): AttachmentLike = when (this) {
     is ContentPart.Image -> AttachmentLike(
-        view = vade.ui.skin.AttachmentView(
+        view = AttachmentView(
             fileId = fileId,
             fileName = name,
             mime = mime,
-            state = vade.ui.skin.AttachmentState.Uploaded,
+            state = AttachmentState.Uploaded,
             detail = "${formatBytes(size)} · $width×$height · $COMPRESSED_NOTE",
         ),
         image = this,
     )
 
     is ContentPart.File -> AttachmentLike(
-        view = vade.ui.skin.AttachmentView(
+        view = AttachmentView(
             fileId = fileId,
             fileName = name,
             mime = mime,
-            state = vade.ui.skin.AttachmentState.Uploaded,
+            state = AttachmentState.Uploaded,
             detail = formatBytes(size),
         ),
         image = null,
     )
 
     is ContentPart.Text -> AttachmentLike(
-        view = vade.ui.skin.AttachmentView(
+        view = AttachmentView(
             fileId = "text",
             fileName = "文本",
             mime = "text/plain",
-            state = vade.ui.skin.AttachmentState.Uploaded,
+            state = AttachmentState.Uploaded,
         ),
         image = null,
     )

@@ -194,33 +194,33 @@ object ChatFixtures {
     /** Fixtures the composer's 「+ 附件」 button cycles through (no picker, no bytes). */
     private val stagedFixtures = listOf(
         StagedAttachment(
-            attachment = vade.ui.skin.AttachmentView(
+            attachment = AttachmentView(
                 fileId = IMG_ID,
                 fileName = "IMG_0042.jpg",
                 mime = "image/jpeg",
-                state = vade.ui.skin.AttachmentState.Uploading,
+                state = AttachmentState.Uploading,
                 progress = 0f,
             ),
             part = screenshot,
             uploadedDetail = "1.7 MB · 2048×1536 · $COMPRESSED_NOTE",
         ),
         StagedAttachment(
-            attachment = vade.ui.skin.AttachmentView(
+            attachment = AttachmentView(
                 fileId = spec.fileId,
                 fileName = spec.name,
                 mime = spec.mime,
-                state = vade.ui.skin.AttachmentState.Uploading,
+                state = AttachmentState.Uploading,
                 progress = 0f,
             ),
             part = spec,
             uploadedDetail = "881 KB",
         ),
         StagedAttachment(
-            attachment = vade.ui.skin.AttachmentView(
+            attachment = AttachmentView(
                 fileId = "blb_01H8ZK6B2C8DE4FG",
                 fileName = "trace.txt",
                 mime = "text/plain",
-                state = vade.ui.skin.AttachmentState.Failed,
+                state = AttachmentState.Failed,
                 detail = "上传中断 · 可重试（同 sha256 不重复上传）",
             ),
             part = ContentPart.File(

@@ -24,9 +24,9 @@ import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import vade.ui.app.BottomBarDock
+import vade.ui.app.BottomBarHeight
 import vade.ui.component.insets.composerNavClearance
-import vade.ui.shell.FloatingBarPillHeight
-import vade.ui.shell.floatingBarBottomMargin
 
 class ComposerInsetsTest {
 
@@ -140,28 +140,23 @@ class ComposerInsetsTest {
         assertEquals(88.dp, composerListSpacer(64.dp)) // 64 dp height + 24 dp gap
         val minimalComposerHeight = 64.dp + 16.dp + composerNavClearance(0.dp, 48.dp)
         val spacer = composerListSpacer(minimalComposerHeight)
-        val pillStack = FloatingBarPillHeight + floatingBarBottomMargin(48.dp)
+        val pillStack = BottomBarHeight + BottomBarDock + 48.dp
         assertTrue(spacer > pillStack, "spacer=$spacer must exceed pill stack=$pillStack")
     }
 
     /**
-     * ⑤ (P1-3 shell-side numbers, pinned arithmetic only): the shell's zone is **no longer**
-     * the old `AppShell.kt` `BOTTOM_BAR_ZONE = 88.dp` constant — that fix landed, and since
-     * g-zone-split the zone is derived per bar form: `floatingBarZone` = 104 / 108 / 132 dp
-     * at inset 0 / 24 / 48, `fixedBarZone` = 65 / 89 / 113 dp (no pill term). This test still
-     * pins the *pill stack* the floating zone must cover: 64 dp + (8 dp + inset), i.e.
-     * 120 dp on 3-button nav and 96 dp on the gesture pill — each dock-pad 12 dp below the
-     * zone (`FloatingBarPillHeight + floatingBarBottomMargin(i) == floatingBarZone(i) −
-     * BOTTOM_BAR_DOCK_PAD`). The `> 88.dp` assertion below is the historical lower bound,
-     * kept as a regression: the stack must never shrink back under the constant that used to
-     * slice the last row in half.
+     * ⑤ (shell-side numbers, pinned arithmetic only): 新壳的底栏占位是
+     * `BottomBarHeight + navBottom + BottomBarDock`（`app/AppShell.kt` 的 `contentInsets`），
+     * 与旧壳「按 bar 形态分档」的公式不同 —— 这里钉住新的那一份：68 dp 玻璃条 + 12 dp 停靠
+     * 留白，两种导航样式下都比旧壳的 88 dp 常量更高（最后一行不会被胶囊盖住）。
      */
     @Test
-    fun floatingPillStackExceedsTheShell88dpZoneOnBothNavStyles() {
-        assertEquals(120.dp, FloatingBarPillHeight + floatingBarBottomMargin(48.dp))
-        assertEquals(96.dp, FloatingBarPillHeight + floatingBarBottomMargin(24.dp))
+    fun bottomBarStackExceedsTheOld88dpZoneOnBothNavStyles() {
+        assertEquals(80.dp, BottomBarHeight + BottomBarDock)
+        assertEquals(128.dp, BottomBarHeight + BottomBarDock + 48.dp)
+        assertEquals(104.dp, BottomBarHeight + BottomBarDock + 24.dp)
         assertTrue(
-            FloatingBarPillHeight + floatingBarBottomMargin(48.dp) > 88.dp,
+            BottomBarHeight + BottomBarDock + 48.dp > 88.dp,
             "88 dp zone hides the last row behind the pill on 3-button nav",
         )
     }

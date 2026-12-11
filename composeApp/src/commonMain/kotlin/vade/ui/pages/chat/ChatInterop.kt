@@ -1,7 +1,9 @@
 package vade.ui.pages.chat
 
 import kotlinx.coroutines.flow.emptyFlow
+import vade.ui.chat.AttachmentState
 import vade.ui.chat.ChatState
+import vade.ui.chat.Decision
 import vade.ui.chat.ChatTranscriptSource
 import vade.ui.chat.StagedAttachment
 
@@ -18,10 +20,10 @@ import vade.ui.chat.StagedAttachment
  * 在本目录里必须为空 —— 一个可检查的边界，而不是一句口号。
  */
 internal fun ChatState.approveCall(callId: String): Boolean =
-    decideApproval(callId, vade.ui.skin.Decision.Approve)
+    decideApproval(callId, Decision.Approve)
 
 internal fun ChatState.denyCall(callId: String): Boolean =
-    decideApproval(callId, vade.ui.skin.Decision.Deny)
+    decideApproval(callId, Decision.Deny)
 
 /**
  * 上传中（进度还在走）。
@@ -31,19 +33,19 @@ internal fun ChatState.denyCall(callId: String): Boolean =
  * 就是唯一允许碰这个枚举的地方，import 一行换来编译期检查是划算的。
  */
 internal fun StagedAttachment.isUploading(): Boolean =
-    attachment.state == vade.ui.skin.AttachmentState.Uploading
+    attachment.state == AttachmentState.Uploading
 
 /** 上传校验中（尚未开始传字节）。旧代码没区分它，这里单列以免落进「既非上传中也非失败」的裂缝。 */
 internal fun StagedAttachment.isValidating(): Boolean =
-    attachment.state == vade.ui.skin.AttachmentState.Validating
+    attachment.state == AttachmentState.Validating
 
 /** 上传失败（可原位重试）。 */
 internal fun StagedAttachment.isUploadFailed(): Boolean =
-    attachment.state == vade.ui.skin.AttachmentState.Failed
+    attachment.state == AttachmentState.Failed
 
 /** 上传完成（已可作为发送内容）。 */
 internal fun StagedAttachment.isUploaded(): Boolean =
-    attachment.state == vade.ui.skin.AttachmentState.Uploaded
+    attachment.state == AttachmentState.Uploaded
 
 /**
  * 新建会话的空态（第 4A 棒）。

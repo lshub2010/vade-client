@@ -4,7 +4,6 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
-import vade.ui.skin.AttachmentState
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse

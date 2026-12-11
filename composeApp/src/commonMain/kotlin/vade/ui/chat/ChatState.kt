@@ -7,9 +7,6 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import vade.ui.skin.AttachmentState
-import vade.ui.skin.Decision
-import vade.ui.skin.InputMode
 import vade.ui.chat.ApprovalOutcome
 import vade.ui.protocol.ApprovalDecision
 import vade.ui.protocol.ApprovalScope
@@ -1004,7 +1001,7 @@ class ChatState(
         val uploadId = "u-$uploadSeq"
         uploadRequests[uploadId] = request
         staged += StagedAttachment(
-            attachment = vade.ui.skin.AttachmentView(
+            attachment = AttachmentView(
                 fileId = uploadId,
                 fileName = request.name,
                 mime = request.mime,
@@ -1517,7 +1514,7 @@ class ChatState(
         if (opened.contains(callId)) opened.remove(callId) else opened += callId
     }
 
-    fun cardState(call: ToolCall): vade.ui.skin.ToolCardState =
+    fun cardState(call: ToolCall): ToolCardState =
         toolCardState(call, openedByUser = opened.contains(call.id))
 
     // --- inline approvals (v2 §4) ------------------------------------------------
@@ -2295,7 +2292,7 @@ enum class ChatPreset { Live, ExpandedTools, Queue, Composer, Preview, Interrupt
 /** A composer attachment: the C-09 chip view plus the part it would become on submit. */
 @androidx.compose.runtime.Immutable
 data class StagedAttachment(
-    val attachment: vade.ui.skin.AttachmentView,
+    val attachment: AttachmentView,
     val part: ContentPart,
     val uploadedDetail: String,
     /**

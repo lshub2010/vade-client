@@ -7,7 +7,7 @@ import org.khronos.webgl.ArrayBuffer
 import org.khronos.webgl.Int8Array
 import org.khronos.webgl.toByteArray
 import org.w3c.fetch.Response
-import vade.ui.skin.VadeFonts
+import vade.ui.platform.VadeFonts
 
 /**
  * Web font bootstrap: read the bundled CJK subset and install it as the typography family

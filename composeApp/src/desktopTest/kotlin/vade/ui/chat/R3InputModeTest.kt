@@ -17,7 +17,6 @@ import vade.ui.protocol.TurnStarted
 import vade.ui.protocol.TurnStartedPayload
 import vade.ui.protocol.VadeEvent
 import vade.ui.protocol.VadeUsage
-import vade.ui.skin.InputMode
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse

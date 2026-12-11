@@ -7,7 +7,6 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
-import vade.ui.skin.BtnStyle
 
 /**
  * 渲染中间层：把解析期 [PageNode] 树 + [PageEnv] 解析成 [ResolvedNode] —— props 全部

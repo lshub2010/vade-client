@@ -35,28 +35,30 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import vade.ui.ds.tokens.VadeDesign
 import vade.ui.icon.VadeIcon
 import vade.ui.icon.VadeIcons
-import vade.ui.skin.LocalSkin
 
 /**
  * Renders the [Markdown] subset with `BasicText` + `AnnotatedString`.
  *
- * Why not `Skin.MessageBubble`: that component's frozen signature takes a `String` and the
- * `material` skin draws it with one `Text`, so bold / code / links cannot survive the trip.
- * Pages may not import `material3`, so the rich path is built here from `BasicText` and the
- * **public** skin tokens (`colors` / `typography`) — exactly the same escape hatch `UiText`
- * uses. It is a page-level renderer, not a 12th C-09 component; the request for a slot on
- * `MessageBubble` is recorded in `shots/u1b/RESULT.md` · 需要 RFC.
+ * 颜色与字号全部来自 `vade.ui.ds` 的语义令牌（[VadeDesign]）：本渲染器不再认识任何皮肤
+ * 实现，正文色由调用方按语义传入（正文 / 失败红 / 灰化的旧版本），默认取设计系统的
+ * `onSurface`。代码块底色 / 链接色 / 分隔线都是设计系统的固定档位 —— 换主题时它们随
+ * [VadeDesign] 一起变，不需要渲染器自己判断亮暗。
+ *
+ * 为什么单独存在：`BasicText` + `AnnotatedString` 是这个渲染器的实现细节，页面拿到的
+ * 是一个接受 Markdown 源码的组件；解析结果按 `source` 缓存（见下），流式时不会每帧
+ * 重新 parse 全文。
  */
 @Composable
 fun MarkdownText(
     source: String,
     modifier: Modifier = Modifier,
-    color: Color = LocalSkin.current.colors.onSurface,
+    color: Color = VadeDesign.colors.onSurface,
     baseSize: Int = 15,
     /**
-     * 代码块右上角的「复制」动作（FR-8.29）。`null` = 不画按钮（旧皮肤时间线保持原样）；
+     * 代码块右上角的「复制」动作（FR-8.29）。`null` = 不画按钮；
      * 调用方负责真正写剪贴板，本渲染器只管按钮与 1.5s 的「已复制」反馈。
      */
     onCopyCode: ((String) -> Unit)? = null,
@@ -72,17 +74,17 @@ fun MarkdownText(
 fun MarkdownBlocks(
     blocks: List<MdBlock>,
     modifier: Modifier = Modifier,
-    color: Color = LocalSkin.current.colors.onSurface,
+    color: Color = VadeDesign.colors.onSurface,
     baseSize: Int = 15,
     onCopyCode: ((String) -> Unit)? = null,
 ) {
-    val skin = LocalSkin.current
+    val tokens = VadeDesign
     // 视觉规范 §4：正文 15sp / 行高 1.55。行高按正文尺寸现算，避免小字号继承大行高。
-    val body = skin.typography.body.copy(fontSize = baseSize.sp, lineHeight = (baseSize * 1.55f).sp)
+    val body = tokens.typography.body.copy(fontSize = baseSize.sp, lineHeight = (baseSize * 1.55f).sp)
     // K3 · 这三个 token 每帧都一样，取一次；`rememberRuns` 拿它们当 remember 的 key。
-    val mono = skin.typography.mono.fontFamily ?: FontFamily.Monospace
-    val codeBackground = skin.colors.surfaceVariant
-    val linkColor = skin.colors.primary
+    val mono = FontFamily.Monospace
+    val codeBackground = tokens.colors.surfaceElevated
+    val linkColor = tokens.colors.primary
     Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         blocks.forEach { block ->
             when (block) {
@@ -100,7 +102,7 @@ fun MarkdownBlocks(
                         codeBackground = codeBackground,
                         linkColor = linkColor,
                     ),
-                    style = skin.typography.title.copy(
+                    style = tokens.typography.subtitle.copy(
                         fontSize = (baseSize + (5 - block.level).coerceAtLeast(1)).sp,
                         lineHeight = (baseSize * 1.35f).sp,
                         color = color,
@@ -126,11 +128,9 @@ fun MarkdownBlocks(
                 is MdBlock.Code -> Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        // v2 §6/§10：代码块凹陷底色 + xs(12dp) 圆角 + 顶部语言标签。
-                        // 皮肤冻结色板上没有独立 sunken token，surfaceVariant 即凹陷层；
-                        // 「surfaceSunken」命名留待下一次可加可选 token 的机会。
-                        .clip(RoundedCornerShape(skin.shapes.xs))
-                        .background(skin.colors.surfaceVariant),
+                        // v2 §6/§10：代码块凹陷底色 + md(12dp) 圆角 + 顶部语言标签。
+                        .clip(RoundedCornerShape(tokens.radii.md))
+                        .background(tokens.colors.surfaceElevated),
                 ) {
                     Row(
                         modifier = Modifier
@@ -141,7 +141,7 @@ fun MarkdownBlocks(
                     ) {
                         BasicText(
                             text = block.lang.ifEmpty { "text" },
-                            style = skin.typography.caption.copy(color = skin.colors.onSurfaceVariant),
+                            style = tokens.typography.caption.copy(color = tokens.colors.textSecondary),
                         )
                         Spacer(Modifier.weight(1f))
                         if (onCopyCode != null) {
@@ -149,16 +149,20 @@ fun MarkdownBlocks(
                         } else {
                             BasicText(
                                 text = "代码",
-                                style = skin.typography.caption.copy(
-                                    color = skin.colors.onSurfaceVariant.copy(alpha = 0.7f),
+                                style = tokens.typography.caption.copy(
+                                    color = tokens.colors.textSecondary.copy(alpha = 0.7f),
                                 ),
                             )
                         }
                     }
-                    Box(Modifier.fillMaxWidth().height(1.dp).background(skin.colors.hairline))
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(tokens.colors.divider))
                     BasicText(
                         text = block.code,
-                        style = skin.typography.mono.copy(color = color),
+                        style = tokens.typography.body.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 13.sp,
+                            color = color,
+                        ),
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                     )
                 }
@@ -172,11 +176,11 @@ fun MarkdownBlocks(
  *
  * 反馈只做**文字 + 图标替换**（复制 → 已复制）1.5s，不做缩放、不做位移动画：代码块头部
  * 高度恒定，按钮换字不会推动下方代码（emil：UI 动效不推布局）。图标只走 [VadeIcon]，
- * 颜色取皮肤令牌 —— 本渲染器被三套皮肤共用。
+ * 颜色取设计系统令牌。
  */
 @Composable
 private fun CodeCopyAction(code: String, onCopy: (String) -> Unit) {
-    val skin = LocalSkin.current
+    val tokens = VadeDesign
     var copied by remember(code) { mutableStateOf(false) }
     LaunchedEffect(copied) {
         if (copied) {
@@ -184,10 +188,10 @@ private fun CodeCopyAction(code: String, onCopy: (String) -> Unit) {
             copied = false
         }
     }
-    val tint = if (copied) skin.colors.primary else skin.colors.onSurfaceVariant
+    val tint = if (copied) tokens.colors.primary else tokens.colors.textSecondary
     Row(
         modifier = Modifier
-            .clip(RoundedCornerShape(skin.shapes.pill))
+            .clip(RoundedCornerShape(tokens.radii.full))
             .clickable {
                 onCopy(code)
                 copied = true
@@ -204,7 +208,7 @@ private fun CodeCopyAction(code: String, onCopy: (String) -> Unit) {
         Spacer(Modifier.width(4.dp))
         BasicText(
             text = if (copied) "已复制" else "复制",
-            style = skin.typography.caption.copy(color = tint),
+            style = tokens.typography.caption.copy(color = tint),
         )
     }
 }
@@ -213,12 +217,12 @@ private fun CodeCopyAction(code: String, onCopy: (String) -> Unit) {
 internal const val CopyFeedbackMs: Long = 1500L
 
 /**
- * K3 · 一份 [AnnotatedString] 的缓存层：块的 runs / 颜色 / 字号 / 皮肤 token 都没变时复用
+ * K3 · 一份 [AnnotatedString] 的缓存层：块的 runs / 颜色 / 字号 / 等宽字体都没变时复用
  * 上一次构造的那一份。
  *
  * 为什么不只缓存 `parse`：`buildAnnotatedString` 也是 O(全文)（每个 run 一段 SpanStyle），
- * 流式时整列每次重组都会为**每一行**重建一遍。缓存键是这些真实输入，皮肤换主题（mono /
- * surfaceVariant / primary 变了）会自然失效，不需要手动清。
+ * 流式时整列每次重组都会为**每一行**重建一遍。缓存键是这些真实输入，换主题（mono /
+ * 代码底色 / 链接色变了）会自然失效，不需要手动清。
  */
 @Composable
 private fun rememberRuns(
@@ -233,7 +237,7 @@ private fun rememberRuns(
 }
 
 /**
- * The inline subset → `AnnotatedString`. Pure (no composition reads): the skin tokens it
+ * The inline subset → `AnnotatedString`. Pure (no composition reads): the colours it
  * needs are passed in, which is what lets [rememberRuns] cache the result.
  */
 internal fun annotated(
@@ -245,7 +249,7 @@ internal fun annotated(
     linkColor: Color,
 ): AnnotatedString = buildAnnotatedString {
     // 基色必须包住整段：助手消息没有气泡 Surface，BasicText 会回落到
-    // LocalContentColor（深色皮肤下是黑色）。链接/代码的 SpanStyle 在里层，
+    // LocalContentColor（深色主题下是黑色）。链接/代码的 SpanStyle 在里层，
     // 仍然覆盖这里的颜色。
     withStyle(SpanStyle(color = color)) {
     runs.forEach { run ->
@@ -270,47 +274,3 @@ internal fun annotated(
     }
     }
 }
-
-/** A tap target that only exists to prove the link colour/underline; nothing is opened. */
-@Composable
-fun MarkdownLinkHint(text: String, onClick: () -> Unit = {}) {
-    val skin = LocalSkin.current
-    Box(Modifier.clickable { onClick() }) {
-        BasicText(
-            text = text,
-            style = skin.typography.caption.copy(
-                color = skin.colors.primary,
-                textDecoration = TextDecoration.Underline,
-            ),
-        )
-    }
-}
-
-/** Vertical breathing room between thread rows; keeps `ChatThread` readable. */
-@Composable
-fun RowSpacer(height: Int = 12) {
-    Spacer(Modifier.height(height.dp))
-    Spacer(Modifier.width(0.dp))
-}
-
-/** Small pill used for 「排队中 #1」 / 「已停止 · 已生成 N 字」 — page-level, not C-09. */
-@Composable
-fun StatusPill(text: String, tone: Tone = Tone.Neutral) {
-    val skin = LocalSkin.current
-    val fg = when (tone) {
-        Tone.Neutral -> skin.colors.onSurfaceVariant
-        Tone.Accent -> skin.colors.primary
-        Tone.Danger -> skin.colors.error
-    }
-    Row(
-        modifier = Modifier
-            .clip(RoundedCornerShape(skin.shapes.pill))
-            .background(fg.copy(alpha = 0.10f))
-            .padding(horizontal = 8.dp, vertical = 3.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        BasicText(text = text, style = skin.typography.caption.copy(color = fg))
-    }
-}
-
-enum class Tone { Neutral, Accent, Danger }

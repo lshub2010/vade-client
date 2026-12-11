@@ -58,10 +58,16 @@ class CommonMainPlatformGuardTest {
      */
     @Test
     fun themeOverrideDefaultsToFollowSystem() {
-        val src = File("src/commonMain/kotlin/vade/ui/skin/ThemeMode.kt").readText()
+        // 第 7 棒删掉了 skin/ThemeMode.kt，主题状态搬到 VadeApp + VadeThemeMode。
+        // 断言不变：默认值必须是「跟随系统」。
+        val app = File("src/commonMain/kotlin/vade/ui/app/VadeApp.kt").readText()
         assertTrue(
-            src.contains("var override by mutableStateOf(ThemeMode.FollowSystem)"),
-            "手动覆盖的默认值必须保持「跟随系统」——这是本批的需求默认态",
+            app.contains("initialThemeMode: VadeThemeMode = VadeThemeMode.FollowSystem"),
+            "VadeApp 的主题默认值必须保持「跟随系统」——这是需求默认态",
+        )
+        assertTrue(
+            app.contains("VadeThemeMode.FollowSystem -> systemDark"),
+            "FollowSystem 分支必须真的读系统深色状态",
         )
     }
 

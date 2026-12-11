@@ -6,8 +6,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import vade.ui.skin.PreferenceStore
-import vade.ui.skin.Preferences
+import vade.ui.platform.PreferenceStore
+import vade.ui.platform.Preferences
 import kotlin.concurrent.Volatile
 
 /**
