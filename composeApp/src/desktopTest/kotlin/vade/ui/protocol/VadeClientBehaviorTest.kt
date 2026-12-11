@@ -51,6 +51,25 @@ class VadeClientBehaviorTest {
 
     // ------------------------------------------------------------ request/response matching
 
+    /**
+     * 一直取帧直到拿到 [method] 为止（最多 [max] 帧）。
+     *
+     * `FakeTransport.awaitSent()` 拿的是队首，而 attach/detach 之间可能有残留帧
+     * （keepalive、重连时的 re-attach）。断言「下一帧就是 X」在慢机器上绿、
+     * 在快机器上红——CI 实测撞到过。
+     */
+    private suspend fun awaitSentMethod(
+        transport: FakeTransport,
+        method: String,
+        max: Int = 10,
+    ): String {
+        repeat(max) {
+            val frame = transport.awaitSent()
+            if (requestOf(frame).first == method) return frame
+        }
+        error("等了 $max 帧都没等到 $method")
+    }
+
     @Test
     fun concurrentRequestsAreMatchedByIdNotByOrder() {
         val factory = FakeTransportFactory()
@@ -715,7 +734,10 @@ class VadeClientBehaviorTest {
             assertEquals(5L, client.lastSeq, "tracked session 的水位先到 5，detach 才能证明它被清掉")
 
             val detach = async { client.detach(DetachParams("s1")) }
-            val detachFrame = transport.awaitSent()
+            // 不能直接 `awaitSent()` 拿队首：attach 之后队列里可能还有残留帧
+            // （keepalive / 重连时的 re-attach），CI 上就撞到过 expected ui/detach
+            // 实际拿到 ui/attach。按方法名找到目标帧才是稳的。
+            val detachFrame = awaitSentMethod(transport, "ui/detach")
             assertEquals("ui/detach", requestOf(detachFrame).first)
             assertEquals("""{"session_id":"s1"}""", requestOf(detachFrame).second)
             transport.push(responseFrame(idOf(detachFrame), """{"ok":true}"""))
