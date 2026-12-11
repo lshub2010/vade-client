@@ -1583,6 +1583,16 @@ class ChatState(
     /** The elapsed label rendered next to a resolved outcome; null while pending. */
     fun approvalDecidedLabel(callId: String): String? = approvalDecidedAt[callId]
 
+    /**
+     * FR-8.53 · 审批卡的**截止时刻**（unix ms，来自 `turn.approval_required.expires_at`）；
+     * `null` = 夹具 / 历史回放卡片（没有服务端审批请求，也就没有服务端截止时刻）。
+     *
+     * 卡片的倒计时进度条读这一个值：真源卡片按 core 给的窗口走，夹具卡片由页面自己
+     * 起一个 60s 本地窗口（**只影响显示**，不写任何状态）。到点之后 [approvalOutcome]
+     * 会读成 [ApprovalOutcome.TimedOut]（fail-closed），所以倒计时结束与灰化同一条真相。
+     */
+    fun approvalDeadlineMs(callId: String): Long? = approvalExpiresAt[callId]
+
     /** `⏷` detail expansion — tool name / batch / started-at rows under the args preview. */
     fun approvalDetailOpen(callId: String): Boolean = callId in approvalDetailRows
 

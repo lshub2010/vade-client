@@ -94,14 +94,30 @@ fun ProfilePage(
     systemDark: Boolean = false,
     skillsSource: SkillsSource? = null,
     memorySource: MemorySource? = null,
+    /** FR-8.70 · 通知四开关的读写器；`null` = 进程内后端（独立预览用，重启会忘）。 */
+    notificationPrefs: NotificationPrefs? = null,
+    /**
+     * 顶栏「技能提案」徽标点进来时 +1：>0 时本页直接展开技能子页。
+     * 用递增的请求号而不是布尔，是为了「已经停在技能页时再点一次徽标」也能再次生效。
+     */
+    openSkillsRequest: Int = 0,
 ) {
     val colors = VadeDesign.colors
     // 子页的数据缝在这里 remember 一次：反复进出子页不该丢掉刚改过的启停 / 刚删掉的记忆。
     val skills = skillsSource ?: remember { FakeSkillsSource() }
     val memory = memorySource ?: remember { FakeMemorySource() }
+    val notifications = notificationPrefs ?: remember {
+        NotificationPrefs(InMemoryPreferenceBackend())
+    }
     val listState = rememberLazyListState()
     var switches by remember { mutableStateOf(defaultProfileSwitches()) }
+    var notificationSwitches by remember(notifications) { mutableStateOf(notifications.snapshot()) }
     var subpage by remember { mutableStateOf<ProfileSubpage?>(null) }
+
+    // 顶栏徽标 → 技能子页：请求号变化才动作，首帧 0 不动作。
+    LaunchedEffect(openSkillsRequest) {
+        if (openSkillsRequest > 0) subpage = ProfileSubpage.Skills
+    }
 
     if (onScrollOffsetChange != null) {
         LaunchedEffect(listState, onScrollOffsetChange) {
@@ -177,6 +193,39 @@ fun ProfilePage(
                 }
             }
 
+            item(key = "notify-label", contentType = "label") {
+                PageSectionLabel(
+                    text = "通知",
+                    modifier = Modifier.padding(top = VadeDesign.spacing.space12),
+                )
+            }
+            item(key = "notify", contentType = "notify") {
+                PageListCard {
+                    NotificationSpecs.forEachIndexed { index, spec ->
+                        if (index > 0) PageDivider()
+                        PageSwitchRow(
+                            title = spec.title,
+                            subtitle = spec.subtitle,
+                            checked = notificationSwitches[spec.kind] ?: spec.default,
+                            onCheckedChange = { on ->
+                                notifications.setEnabled(spec.kind, on)
+                                notificationSwitches = notificationSwitches + (spec.kind to on)
+                            },
+                        )
+                    }
+                }
+            }
+            item(key = "notify-note", contentType = "note") {
+                PageText(
+                    text = "这四个开关写进本地偏好（桌面 java.util.prefs / Android " +
+                        "SharedPreferences / Web localStorage），重启后仍然生效；读不到存储时" +
+                        "按默认值显示。提醒的投递通道还没接（真推送随真源接入），现在它们" +
+                        "只决定「要不要提醒」，不假装已经会弹通知。",
+                    style = VadeDesign.typography.micro,
+                    color = colors.textDisabled,
+                )
+            }
+
             item(key = "prefs-label", contentType = "label") {
                 PageSectionLabel(
                     text = "偏好",
@@ -198,8 +247,9 @@ fun ProfilePage(
             }
             item(key = "prefs-note", contentType = "note") {
                 PageText(
-                    text = "这几个开关目前只记在本进程内存里：新架构还没有接偏好存储（随第 5 棒），" +
-                        "重启会回到默认值。写进本地存储之前，界面不会假装它们记得住。",
+                    text = "「偏好」这几项是会话体验开关，目前只记在本进程内存里（还没有对应的" +
+                        "行为接线），重启会回到默认值。写进本地存储之前，界面不会假装它们记得住；" +
+                        "上面「通知」那一组则已经落在本地偏好里。",
                     style = VadeDesign.typography.micro,
                     color = colors.textDisabled,
                 )

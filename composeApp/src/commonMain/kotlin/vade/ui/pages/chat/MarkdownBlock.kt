@@ -13,6 +13,9 @@ import vade.ui.ds.tokens.VadeDesign
  *
  * 颜色由调用方按语义传（正文 / 失败红 / 灰化的旧版本），默认取设计系统的 `onSurface`。
  * 代码块 / 链接的次要色仍来自旧渲染器的皮肤令牌（那是被复用组件内部的事，本页不碰皮肤）。
+ *
+ * @param onCopyCode 代码块右上角的复制动作（FR-8.29）。`null` = 不画按钮；调用方通常传
+ *   `LocalClipboardManager.setText` 的薄封装，本层只转交。
  */
 @Composable
 fun MarkdownBlock(
@@ -20,11 +23,13 @@ fun MarkdownBlock(
     modifier: Modifier = Modifier,
     color: Color = VadeDesign.colors.onSurface,
     baseSize: Int = 15,
+    onCopyCode: ((String) -> Unit)? = null,
 ) {
     vade.ui.chat.MarkdownText(
         source = source,
         modifier = modifier,
         color = color,
         baseSize = baseSize,
+        onCopyCode = onCopyCode,
     )
 }

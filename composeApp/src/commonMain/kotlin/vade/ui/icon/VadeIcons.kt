@@ -49,6 +49,7 @@ import com.composables.icons.tabler.outline.ChevronDown
 import com.composables.icons.tabler.outline.ChevronLeft
 import com.composables.icons.tabler.outline.ChevronRight
 import com.composables.icons.tabler.outline.Circle
+import com.composables.icons.tabler.outline.Copy
 import com.composables.icons.tabler.outline.Dots
 import com.composables.icons.tabler.outline.Folder
 import com.composables.icons.tabler.outline.Ban
@@ -62,6 +63,7 @@ import com.composables.icons.tabler.outline.Palette
 import com.composables.icons.tabler.outline.Paperclip
 import com.composables.icons.tabler.outline.Pin
 import com.composables.icons.tabler.outline.PlayerPlay
+import com.composables.icons.tabler.outline.Quote
 import com.composables.icons.tabler.outline.Refresh
 import com.composables.icons.tabler.outline.Search
 import com.composables.icons.tabler.outline.Sparkles
@@ -210,6 +212,12 @@ object VadeIcons {
 
     /** 语音输入（D97 麦克风按钮——material/miuix 输入条的 `◍`/`◉` 字符占位的正身）。 */
     val Mic: ImageVector = Tabler.Outline.Microphone
+
+    /** 复制（消息长按菜单 / 代码块右上角）—— 替代「⧉」「▣」一类字符占位。 */
+    val Copy: ImageVector = Tabler.Outline.Copy
+
+    /** 引用回复（消息长按菜单）—— 引用块的语义图标。 */
+    val Quote: ImageVector = Tabler.Outline.Quote
 
     /** 中性占位圆：导航项图标缺省时的矢量兜底（替代 `"•"` 字符兜底，v2 §3）。 */
     val Circle: ImageVector = Tabler.Outline.Circle

@@ -14,9 +14,12 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -34,6 +37,7 @@ import kotlinx.coroutines.launch
 import vade.ui.app.BackLayer
 import vade.ui.chat.ChatState
 import vade.ui.chat.FollowThreshold
+import vade.ui.chat.isApprovalCard
 import vade.ui.chat.rememberChatViewport
 import vade.ui.ds.tokens.VadeDesign
 
@@ -66,6 +70,27 @@ fun ChatPage(
     val density = LocalDensity.current
     val nearBottomPx = with(density) { FollowThreshold.roundToPx() }
     val viewport = rememberChatViewport(state.sessionId, nearBottomPx, state)
+
+    // FR-8.30 · 引用回复：引用块**就是草稿正文的第一段**（`> 摘要`），不另存一份"待发送引用"。
+    // 这样发送路径（`ChatState.submit`，签名只吃草稿与附件）一行不用改，用户也能在输入框里
+    // 看见、编辑、甚至删掉这段引用 —— 屏幕上有什么，发出去的就是什么。
+    var quoted by remember(state.sessionId) { mutableStateOf<String?>(null) }
+    val applyQuote: (String) -> Unit = { text ->
+        val prefix = quotePrefix(text)
+        if (prefix.isEmpty()) {
+            quoted = null
+        } else {
+            state.updateDraft(prefix + state.draft)
+            quoted = prefix
+        }
+    }
+    val clearQuote: () -> Unit = {
+        val prefix = quoted
+        if (prefix != null && state.draft.startsWith(prefix)) {
+            state.updateDraft(state.draft.removePrefix(prefix))
+        }
+        quoted = null
+    }
 
     ChatStreamTicker(state, animate)
     ChatUploadTicker(state, animate)
@@ -111,13 +136,22 @@ fun ChatPage(
                 verticalArrangement = Arrangement.spacedBy(ChatRowGap),
             ) {
                 ChatPhaseRow(state)
-                state.items.forEach { item ->
-                    key(item.key) {
-                        ChatItemRow(
-                            state = state,
-                            item = item,
-                            onOpenImage = state::openPreview,
-                        )
+                // FR-8.52 · 连续工具卡先在**渲染层**折成组（`items` 一行不动）。
+                val nodes = buildChatRowNodes(state.items) { call ->
+                    isApprovalCard(call, state.approvalOutcome(call.id))
+                }
+                nodes.forEach { node ->
+                    key(node.key) {
+                        when (node) {
+                            is ChatRowNode.Item -> ChatItemRow(
+                                state = state,
+                                item = node.item,
+                                onOpenImage = state::openPreview,
+                                onQuote = applyQuote,
+                            )
+
+                            is ChatRowNode.ToolGroup -> ToolGroupRow(state = state, group = node)
+                        }
                     }
                 }
                 state.lastNotice?.let { notice ->
@@ -147,6 +181,8 @@ fun ChatPage(
                 state = state,
                 enabled = connected,
                 advancedContent = advancedContent,
+                quoted = quoted,
+                onClearQuote = clearQuote,
                 modifier = Modifier.widthIn(max = columnMax),
             )
         }
@@ -238,4 +274,35 @@ private fun ChatUploadRunner(state: ChatState, animate: Boolean) {
                 jobs.keys.toList().forEach { id -> if (id !in live) jobs.remove(id) }
             }
     }
+}
+
+/**
+ * FR-8.30 · 引用块前缀：`> 摘要` + 一个空行。
+ *
+ * 摘要取被引用消息的**前两行非空文本**、压成一行、最多 60 字（多出来的用三个 ASCII 句点收尾；
+ * 不用单个 `…` 字形 —— 它在字符图标词表里，守卫会把它当成"字符当图标"）。
+ * 为什么是「一行摘要」而不是整段原文：引用是**指代**，不是复制；整段复制会让草稿比
+ * 新消息还长，也会把上一次的长回答整份再发一遍给 core。
+ *
+ * 返回空串 = 被引用的消息没有可读正文（纯附件 / 空行），调用方应视为「这次引用无效」。
+ */
+internal fun quotePrefix(
+    text: String,
+    maxLines: Int = 2,
+    maxChars: Int = 60,
+): String {
+    val snippet = text.lineSequence()
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .take(maxLines)
+        .joinToString(" ")
+    if (snippet.isEmpty()) return ""
+    val clipped = if (snippet.length > maxChars) {
+        // 省略号用三个 ASCII 句点而不是单个 U+2026：`…` 在字符图标词表里，单独成一个
+        // 字符串字面量会被 `IconGuardTest` 判成「字符当图标」（守卫不区分用途）。
+        snippet.take(maxChars).trimEnd() + "..."
+    } else {
+        snippet
+    }
+    return "> $clipped\n\n"
 }

@@ -25,6 +25,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
@@ -37,7 +38,9 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import vade.ui.app.TrackTextInputFocus
 import vade.ui.chat.ChatFixtures
 import vade.ui.chat.ChatState
 import vade.ui.ds.components.GlassSurface
@@ -70,10 +73,22 @@ fun ChatComposer(
     enabled: Boolean = true,
     advancedContent: (@Composable () -> Unit)? = null,
     onHeightChanged: ((Int) -> Unit)? = null,
+    /**
+     * FR-8.30 · 当前草稿里那一段引用块的前缀（`> 摘要\n\n`）；`null` = 没有引用。
+     * 传进来只为**显示引用条**：引用本身就写在 [ChatState.draft] 里，所以提交路径不吃引用参数。
+     */
+    quoted: String? = null,
+    /** 引用条的关闭按钮：由宿主把草稿里的那段前缀删掉（页面持有前缀，输入框不猜）。 */
+    onClearQuote: () -> Unit = {},
 ) {
     val colors = VadeDesign.colors
     var advanced by remember(state.sessionId) { mutableStateOf(false) }
+    var inputFocused by remember(state.sessionId) { mutableStateOf(false) }
     val panelShape = RoundedCornerShape(VadeDesign.radii.xl)
+
+    // 全局快捷键（⌘/Ctrl+N、⌘/Ctrl+1..4 …）在输入框聚焦时必须让路：焦点在文字里，
+    // 这些组合键属于输入法 / 文本编辑。注册表由组合根读，见 `vade.ui.app.InputFocus`。
+    TrackTextInputFocus(inputFocused)
 
     Column(
         modifier = modifier
@@ -89,6 +104,11 @@ fun ChatComposer(
         verticalArrangement = Arrangement.spacedBy(VadeDesign.spacing.space8),
     ) {
         // 行形态 11 · 队列条：每条排队回合一行，取消按钮逐个生效。
+        // FR-8.30 · 引用条只在**草稿里还留着那段引用**时画：用户手动删掉引用文字后，
+        // 条子跟着消失（读草稿在 composer 内部，不让整页每次敲键都重组）。
+        if (quoted != null && state.draft.startsWith(quoted)) {
+            QuoteBar(quoted = quoted, onClear = onClearQuote)
+        }
         if (state.queue.isNotEmpty()) {
             Column(
                 modifier = Modifier
@@ -188,6 +208,7 @@ fun ChatComposer(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 24.dp, max = 132.dp)
+                                    .onFocusChanged { inputFocused = it.isFocused }
                                     .onPreviewKeyEvent { event ->
                                         handleComposerKey(event, state, enabled)
                                     },
@@ -239,6 +260,65 @@ fun ChatComposer(
                 onSend = { if (state.isStreaming) state.stop() else state.submit() },
             )
         }
+    }
+}
+
+/**
+ * 引用条（FR-8.30）：贴着输入框上沿的一行，说明「这次发送带着一段引用」。
+ *
+ * 它不是「待发送的隐藏参数」：引用块已经以 `> 摘要` 的形式写进草稿，输入框里看得见、
+ * 删得掉。所以这一行的职责只有两个 —— **告诉用户它为什么出现在草稿开头**、以及
+ * 提供一个一次删掉整段引用的出口。
+ */
+@Composable
+private fun QuoteBar(quoted: String, onClear: () -> Unit) {
+    val colors = VadeDesign.colors
+    val preview = quoted.trim().removePrefix(">").trim().replace('\n', ' ')
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(VadeDesign.radii.md))
+            .background(colors.primary.copy(alpha = 0.08f))
+            .padding(
+                start = VadeDesign.spacing.space8,
+                end = 4.dp,
+                top = 2.dp,
+                bottom = 2.dp,
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        VadeIcon(
+            vector = VadeIcons.Quote,
+            contentDescription = null,
+            size = 14.dp,
+            tint = colors.primary,
+        )
+        Spacer(Modifier.width(VadeDesign.spacing.space8))
+        Column(Modifier.weight(1f)) {
+            DsText(
+                text = "引用这条消息",
+                style = VadeDesign.typography.micro.copy(fontWeight = FontWeight.Medium),
+                color = colors.primary,
+                maxLines = 1,
+            )
+            if (preview.isNotEmpty()) {
+                DsText(
+                    text = preview,
+                    style = VadeDesign.typography.micro,
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        ChatIconAction(
+            vector = VadeIcons.Close,
+            contentDescription = "取消引用",
+            onClick = onClear,
+            size = 32.dp,
+            iconSize = 14.dp,
+            tint = colors.textSecondary,
+        )
     }
 }
 

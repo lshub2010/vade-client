@@ -1,5 +1,7 @@
 package vade.ui.pages.chat
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -8,6 +10,8 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -29,6 +33,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -39,11 +44,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
@@ -51,11 +60,16 @@ import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import vade.ui.app.TrackTextInputFocus
 import vade.ui.chat.ApprovalOutcome
 import vade.ui.chat.ChatItem
 import vade.ui.chat.ChatMessage
@@ -77,6 +91,7 @@ import vade.ui.chat.toolMetaRows
 import vade.ui.ds.components.GlassButton
 import vade.ui.ds.components.GlassSurface
 import vade.ui.ds.motion.VadeMotion
+import vade.ui.ds.motion.pressScale
 import vade.ui.ds.motion.rememberReducedMotion
 import vade.ui.ds.tokens.VadeDesign
 import vade.ui.icon.VadeIcon
@@ -94,9 +109,10 @@ internal fun ChatItemRow(
     state: ChatState,
     item: ChatItem,
     onOpenImage: (ContentPart.Image) -> Unit,
+    onQuote: (String) -> Unit = {},
 ) {
     when (item) {
-        is ChatItem.Message -> MessageRow(state, item.message, onOpenImage)
+        is ChatItem.Message -> MessageRow(state, item.message, onOpenImage, onQuote)
         is ChatItem.Tool -> {
             val call = item.call
             if (isApprovalCard(call, state.approvalOutcome(call.id))) {
@@ -115,27 +131,36 @@ internal fun MessageRow(
     state: ChatState,
     message: ChatMessage,
     onOpenImage: (ContentPart.Image) -> Unit,
+    onQuote: (String) -> Unit = {},
 ) {
     when {
         message.role == ChatRole.System -> SystemMessageRow(message)
         message.role == ChatRole.User && state.editingId == message.id -> EditMessageRow(state)
-        message.role == ChatRole.User -> UserMessageRow(state, message, onOpenImage)
+        message.role == ChatRole.User -> UserMessageRow(state, message, onOpenImage, onQuote)
         message.state == MessageState.Failed -> ErrorMessageRow(state, message)
         message.isStreaming && message.bodyText.isBlank() -> ThinkingRow()
         message.isStreaming -> StreamingMessageRow(message)
-        else -> AssistantMessageRow(state, message)
+        else -> AssistantMessageRow(state, message, onQuote)
     }
 }
 
-/** 行形态 1 · 用户消息：右对齐气泡（正文 + 附件在上方）。 */
+/**
+ * 行形态 1 · 用户消息：右对齐气泡（正文 + 附件在上方）。
+ *
+ * 长按气泡 = 复制 / 引用（FR-8.29 / FR-8.30）：菜单就在气泡下方展开，不做浮层弹窗
+ * （浮层要自己算避让与关闭手势，还会盖住下一条消息）。
+ */
 @Composable
 internal fun UserMessageRow(
     state: ChatState,
     message: ChatMessage,
     onOpenImage: (ContentPart.Image) -> Unit,
+    onQuote: (String) -> Unit = {},
 ) {
     val colors = VadeDesign.colors
     val position = state.queuePosition(message.id)
+    val menu = remember(message.id) { MessageMenuState() }
+    val interaction = remember { MutableInteractionSource() }
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.End,
@@ -175,10 +200,19 @@ internal fun UserMessageRow(
                     .clip(RoundedCornerShape(VadeDesign.radii.lg))
                     .background(colors.primary.copy(alpha = 0.12f))
                     .border(1.dp, colors.primary.copy(alpha = 0.18f), RoundedCornerShape(VadeDesign.radii.lg))
+                    .combinedClickable(
+                        interactionSource = interaction,
+                        indication = null,
+                        onLongClick = { menu.open = !menu.open },
+                        onClick = {},
+                    )
                     .padding(horizontal = VadeDesign.spacing.space12, vertical = VadeDesign.spacing.space8),
             ) {
                 MarkdownBlock(source = message.bodyText, color = colors.onSurface)
             }
+        }
+        if (menu.open) {
+            MessageActionsRow(text = message.bodyText, menu = menu, onQuote = onQuote)
         }
         MessageBadgesRow(message)
         if (message.isStreaming) {
@@ -191,21 +225,97 @@ internal fun UserMessageRow(
     }
 }
 
-/** 行形态 2 · 助手消息：左对齐、无气泡、Markdown（旧页面唯一带富文本的地方）。 */
+/**
+ * 行形态 2 · 助手消息：左对齐、无气泡、Markdown（旧页面唯一带富文本的地方）。
+ *
+ * FR-8.45 · 长消息折叠：正文超过 [LongMessageChars] 字或 [CollapsedLines] 行时先折到
+ * 24 行 + 底部渐隐 + 「展开全文」；展开后同一条路径可收起。折叠的**高度**用
+ * `heightIn(max)` 夹住（Markdown 是一列 `BasicText`，没有「maxLines」可以直接设），
+ * 渐隐遮罩盖在被裁掉的最后一段上，告诉读者「下面还有」。
+ *
+ * 展开 / 收起是 200ms 的 `animateContentSize`（强 ease-out）；减少动态效果时 0ms，
+ * 内容直接换高度。不做「高度插值 + 位移」双动画：位移只会让下面几行一起抖。
+ *
+ * 长按 = 复制 / 引用（FR-8.29 / FR-8.30）；代码块右上角另有自己的复制按钮。
+ */
 @Composable
-internal fun AssistantMessageRow(state: ChatState, message: ChatMessage) {
+internal fun AssistantMessageRow(
+    state: ChatState,
+    message: ChatMessage,
+    onQuote: (String) -> Unit = {},
+) {
     val colors = VadeDesign.colors
     val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboardManager.current
+    val reduced = rememberReducedMotion()
+    val menu = remember(message.id) { MessageMenuState() }
+    val interaction = remember { MutableInteractionSource() }
+    val long = remember(message.bodyText) { isLongMessage(message.bodyText) }
+    var expanded by remember(message.id) { mutableStateOf(false) }
+    // 24 行 × 15sp × 1.55 行高 —— 与 MarkdownBlocks 的 baseSize 行高同一算式。
+    val collapsedMax = with(LocalDensity.current) { (CollapsedLines * BodyLineHeightSp).sp.toDp() }
+    val fill = if (message.superseded) colors.textSecondary else colors.onSurface
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .alpha(if (message.superseded) 0.55f else 1f),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        MarkdownBlock(
-            source = message.bodyText,
-            color = if (message.superseded) colors.textSecondary else colors.onSurface,
-        )
+        Box(Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .animateContentSize(
+                        animationSpec = tween(
+                            durationMillis = if (reduced) 0 else VadeMotion.StandardMs,
+                            easing = VadeMotion.Enter,
+                        ),
+                    )
+                    .then(
+                        if (long && !expanded) {
+                            Modifier.heightIn(max = collapsedMax).clipToBounds()
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .combinedClickable(
+                        interactionSource = interaction,
+                        indication = null,
+                        onLongClick = { menu.open = !menu.open },
+                        onClick = {},
+                    ),
+            ) {
+                MarkdownBlock(
+                    source = message.bodyText,
+                    color = fill,
+                    onCopyCode = { code -> clipboard.setText(AnnotatedString(code)) },
+                )
+            }
+            if (long && !expanded) {
+                // 渐隐遮罩：从透明到页面底色，宽度与消息列一致（助手行没有气泡）。
+                Box(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(CollapseFadeHeight)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(colors.background.copy(alpha = 0f), colors.background),
+                            ),
+                        ),
+                )
+            }
+        }
+        if (long) {
+            CollapseToggle(
+                expanded = expanded,
+                onClick = { expanded = !expanded },
+            )
+        }
+        if (menu.open) {
+            MessageActionsRow(text = message.bodyText, menu = menu, onQuote = onQuote)
+        }
         MessageBadgesRow(message)
         if (state.canRegenerate(message.id)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -223,6 +333,143 @@ internal fun AssistantMessageRow(state: ChatState, message: ChatMessage) {
                 )
             }
         }
+    }
+}
+
+/** 折叠判据：超过 4000 字或 24 行（FR-8.45）。 */
+internal fun isLongMessage(body: String): Boolean =
+    body.length > LongMessageChars || body.count { it == '\n' } + 1 > CollapsedLines
+
+/** 折叠阈值（字数）。 */
+internal const val LongMessageChars: Int = 4000
+
+/** 折叠阈值（行数），也是折叠态展示的行数。 */
+internal const val CollapsedLines: Int = 24
+
+/** 正文行高（15sp × 1.55，与 `MarkdownBlocks` 的 `baseSize * 1.55f` 同一算式）。 */
+private const val BodyLineHeightSp: Float = 15f * 1.55f
+
+/** 底部渐隐遮罩的高度。 */
+private val CollapseFadeHeight = 56.dp
+
+/** 「展开全文 / 收起」：文字 + 一枚 120ms 旋转的箭头，不做按钮底色（它不是主操作）。 */
+@Composable
+private fun CollapseToggle(expanded: Boolean, onClick: () -> Unit) {
+    val colors = VadeDesign.colors
+    val reduced = rememberReducedMotion()
+    val interaction = remember { MutableInteractionSource() }
+    val angle by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = VadeMotion.tween(durationMs = if (reduced) 0 else VadeMotion.FastMs),
+        label = "collapseChevron",
+    )
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(VadeDesign.radii.full))
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .pressScale(interaction)
+            .padding(horizontal = VadeDesign.spacing.space8, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        DsText(
+            text = if (expanded) "收起" else "展开全文",
+            style = VadeDesign.typography.micro.copy(fontWeight = FontWeight.Medium),
+            color = colors.primary,
+        )
+        Spacer(Modifier.width(4.dp))
+        VadeIcon(
+            vector = VadeIcons.ChevronDown,
+            contentDescription = null,
+            size = 14.dp,
+            tint = colors.primary,
+            modifier = Modifier.graphicsLayer { rotationZ = angle },
+        )
+    }
+}
+
+/**
+ * 消息长按菜单的本地状态：`open` 控制展开，`copied` 驱动 1.5s 的「已复制」反馈。
+ *
+ * 用 `@Stable` 类而不是两个 `remember { mutableStateOf(..) }`：两个布尔在同一行里
+ * 分别 remember 会在 `message.id` 变化时各自失效，语义容易漂。
+ */
+@Stable
+private class MessageMenuState {
+    var open by mutableStateOf(false)
+    var copied by mutableStateOf(false)
+}
+
+/** 「已复制」反馈驻留时长（FR-8.29：1.5s）。 */
+private const val CopyToastMs: Long = 1500L
+
+/**
+ * 复制 / 引用两枚动作（长按后出现在消息下方）。
+ *
+ * 复制走 `LocalClipboardManager`（Compose 自带，三端都有实现），成功后本行文字换成
+ * 「已复制」1.5s —— 用文字而不是 toast：桌面端没有系统 toast，Web 上也不该弹窗。
+ */
+@Composable
+private fun MessageActionsRow(
+    text: String,
+    menu: MessageMenuState,
+    onQuote: (String) -> Unit,
+) {
+    val colors = VadeDesign.colors
+    val clipboard = LocalClipboardManager.current
+    LaunchedEffect(menu.copied) {
+        if (menu.copied) {
+            delay(CopyToastMs)
+            menu.copied = false
+        }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(VadeDesign.spacing.space8)) {
+        MessageMenuAction(
+            vector = if (menu.copied) VadeIcons.Check else VadeIcons.Copy,
+            label = if (menu.copied) "已复制" else "复制",
+            tint = if (menu.copied) colors.success else colors.textSecondary,
+            onClick = {
+                clipboard.setText(AnnotatedString(text))
+                menu.copied = true
+            },
+        )
+        MessageMenuAction(
+            vector = VadeIcons.Quote,
+            label = "引用",
+            tint = colors.textSecondary,
+            onClick = {
+                onQuote(text)
+                menu.open = false
+            },
+        )
+    }
+}
+
+/** 一枚菜单动作：32dp 高、胶囊底、无 ripple、按压 0.97。 */
+@Composable
+private fun MessageMenuAction(
+    vector: ImageVector,
+    label: String,
+    tint: Color,
+    onClick: () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    Row(
+        modifier = Modifier
+            .heightIn(min = 32.dp)
+            .clip(RoundedCornerShape(VadeDesign.radii.full))
+            .background(VadeDesign.colors.surfaceElevated.copy(alpha = 0.7f))
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .pressScale(interaction)
+            .padding(horizontal = VadeDesign.spacing.space12, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        VadeIcon(vector = vector, contentDescription = null, size = 14.dp, tint = tint)
+        Spacer(Modifier.width(VadeDesign.spacing.space4))
+        DsText(
+            text = label,
+            style = VadeDesign.typography.micro.copy(fontWeight = FontWeight.Medium),
+            color = tint,
+        )
     }
 }
 
@@ -659,7 +906,28 @@ private fun argsHint(call: ToolCall): String = buildString {
 @Composable
 internal fun ApprovalCardRow(state: ChatState, call: ToolCall) {
     val colors = VadeDesign.colors
-    val outcome = state.approvalOutcome(call.id)
+    val recorded = state.approvalOutcome(call.id)
+    // FR-8.53 · 倒计时读**服务端**的 expires_at；夹具 / 回放卡片没有这个字段，就起一个
+    // 本地 60s 窗口（只影响显示，不写任何状态、不发任何帧）。
+    val localDeadline = remember(call.id) { state.nowMs() + ApprovalWindowMs }
+    val expiresAt = state.approvalDeadlineMs(call.id) ?: localDeadline
+    var now by remember(call.id) { mutableStateOf(state.nowMs()) }
+    LaunchedEffect(call.id, recorded, expiresAt) {
+        if (recorded != ApprovalOutcome.Pending) return@LaunchedEffect
+        while (true) {
+            now = state.nowMs()
+            if (now >= expiresAt) break
+            delay(ApprovalTickMs)
+        }
+    }
+    val remaining = (expiresAt - now).coerceAtLeast(0L)
+    // 到点 = 超时（与 `ChatState.approvalOutcome` 的 fail-closed 读时投影同一条真相）：
+    // 真源卡片本来就会读成 TimedOut；本地窗口到点时这里补上同一个显示结论。
+    val outcome = if (recorded == ApprovalOutcome.Pending && remaining == 0L) {
+        ApprovalOutcome.TimedOut
+    } else {
+        recorded
+    }
     val statusColor = when (outcome) {
         ApprovalOutcome.Pending -> colors.warning
         ApprovalOutcome.Allowed -> colors.success
@@ -676,6 +944,7 @@ internal fun ApprovalCardRow(state: ChatState, call: ToolCall) {
         modifier = Modifier
             .fillMaxWidth()
             .height(IntrinsicSize.Min)
+            .alpha(if (outcome == ApprovalOutcome.TimedOut) 0.55f else 1f)
             .clip(shape)
             .background(colors.surface)
             .border(1.dp, colors.divider, shape),
@@ -704,6 +973,13 @@ internal fun ApprovalCardRow(state: ChatState, call: ToolCall) {
                 Spacer(Modifier.weight(1f))
                 if (outcome == ApprovalOutcome.Pending) {
                     DsText(
+                        text = approvalCountdownLabel(remaining),
+                        style = VadeDesign.typography.micro,
+                        color = if (remaining <= ApprovalWarnMs) colors.warning else colors.textSecondary,
+                        maxLines = 1,
+                    )
+                    Spacer(Modifier.width(VadeDesign.spacing.space8))
+                    DsText(
                         text = call.name,
                         style = VadeDesign.typography.micro,
                         color = colors.textSecondary,
@@ -712,7 +988,7 @@ internal fun ApprovalCardRow(state: ChatState, call: ToolCall) {
                 } else {
                     Column(horizontalAlignment = Alignment.End) {
                         DsText(
-                            text = outcome.label,
+                            text = if (outcome == ApprovalOutcome.TimedOut) "已自动拒绝" else outcome.label,
                             style = VadeDesign.typography.micro.copy(fontWeight = FontWeight.SemiBold),
                             color = animatedColor,
                         )
@@ -725,6 +1001,9 @@ internal fun ApprovalCardRow(state: ChatState, call: ToolCall) {
                         }
                     }
                 }
+            }
+            if (outcome == ApprovalOutcome.Pending) {
+                ApprovalCountdownBar(remainingMs = remaining, totalMs = ApprovalWindowMs)
             }
             Box(
                 modifier = Modifier
@@ -782,6 +1061,64 @@ internal fun ApprovalCardRow(state: ChatState, call: ToolCall) {
     }
 }
 
+/** 审批窗口 60s（FR-8.53）：夹具卡片的本地窗口，也是进度条的分母。 */
+private const val ApprovalWindowMs: Long = 60_000L
+
+/** 剩余不足 10s 时进度条转 warning。 */
+private const val ApprovalWarnMs: Long = 10_000L
+
+/** 倒计时读数刷新间隔（只影响读数，不驱动任何状态迁移）。 */
+private const val ApprovalTickMs: Long = 250L
+
+/** 「剩余 Ns」——向上取整，最后一秒显示 1s 而不是 0s。 */
+internal fun approvalCountdownLabel(remainingMs: Long): String {
+    val seconds = ((remainingMs + 999L) / 1000L).coerceAtLeast(0L)
+    return "剩余 ${seconds}s"
+}
+
+/**
+ * 审批倒计时进度条：一条 3dp 的底槽 + 按时长收缩的实心条。
+ *
+ * 条宽从 1 线性收到 0（`LinearEasing`，250ms 追上 250ms 的读数）——倒计时不是「缓动」，
+ * 它必须匀速，否则用户读到的剩余时间与条长不一致。颜色在剩余 10s 时转 warning
+ * （200ms 标准过渡，与卡片状态色同一条曲线）。reduced-motion 下不做宽度插值，
+ * 直接跳到下一次读数（颜色仍切换：**颜色不是运动**）。
+ */
+@Composable
+private fun ApprovalCountdownBar(remainingMs: Long, totalMs: Long) {
+    val colors = VadeDesign.colors
+    val reduced = rememberReducedMotion()
+    val warning = remainingMs <= ApprovalWarnMs
+    val fraction = (remainingMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
+    val animatedFraction by animateFloatAsState(
+        targetValue = fraction,
+        animationSpec = tween(
+            durationMillis = if (reduced) 0 else ApprovalTickMs.toInt(),
+            easing = LinearEasing,
+        ),
+        label = "approvalCountdown",
+    )
+    val barColor by androidx.compose.animation.animateColorAsState(
+        targetValue = if (warning) colors.warning else colors.primary,
+        animationSpec = tween(VadeMotion.StandardMs, easing = VadeMotion.Enter),
+        label = "approvalCountdownColor",
+    )
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(3.dp)
+            .clip(RoundedCornerShape(VadeDesign.radii.full))
+            .background(colors.divider),
+    ) {
+        Box(
+            Modifier
+                .fillMaxWidth(animatedFraction)
+                .height(3.dp)
+                .background(barColor),
+        )
+    }
+}
+
 @Composable
 private fun RiskBadge(risk: String) {
     val color = when (risk) {
@@ -799,6 +1136,8 @@ internal fun EditMessageRow(state: ChatState) {
     val colors = VadeDesign.colors
     val scope = rememberCoroutineScope()
     val focusRequester = remember { FocusRequester() }
+    var inputFocused by remember { mutableStateOf(false) }
+    TrackTextInputFocus(inputFocused)
     LaunchedEffect(state.editingId) { runCatching { focusRequester.requestFocus() } }
     Column(
         modifier = Modifier
@@ -835,6 +1174,7 @@ internal fun EditMessageRow(state: ChatState) {
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 44.dp)
+                .onFocusChanged { inputFocused = it.isFocused }
                 .focusRequester(focusRequester),
         )
         Row(verticalAlignment = Alignment.CenterVertically) {

@@ -30,6 +30,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -42,7 +43,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
@@ -71,6 +77,7 @@ import vade.ui.pages.capabilities.FakeCapabilitiesSource
 import vade.ui.pages.chat.emptyConversation
 import vade.ui.pages.memory.FakeMemorySource
 import vade.ui.pages.memory.MemorySource
+import vade.ui.pages.profile.NotificationPrefs
 import vade.ui.pages.profile.ProfilePage
 import vade.ui.pages.profile.VadeThemeMode
 import vade.ui.pages.sessions.FakeSessionsSource
@@ -184,6 +191,12 @@ fun VadeApp(
         // 搜索入口：第 3A 棒留在列表页里的占位 sheet，本棒由壳顶栏打开（页面自己的顶栏关闭了）。
         var searchOpen by remember { mutableStateOf(false) }
 
+        // FR-8.74 · 侧栏开合（`⌘/Ctrl + \`）与「顶栏徽标 → 技能子页」的请求号。
+        var navRailVisible by remember { mutableStateOf(true) }
+        var openSkillsRequest by remember { mutableIntStateOf(0) }
+        // FR-8.70 · 通知四开关的读写器：一只 App 一只（切 tab 不重建，设置不会互相覆盖）。
+        val notificationPrefs = rememberNotificationPrefs()
+
         // 新建：先落到数据缝，再把「最新的一条本地草稿」打开。**不伪造**：源在未配对时
         // 什么都不做，这里也就找不到草稿，界面停在原样（与 SessionsPage 的同一口径）。
         val newSession: () -> Unit = {
@@ -220,9 +233,26 @@ fun VadeApp(
                         Modifier
                             .fillMaxSize()
                             .onPreviewKeyEvent { event ->
-                                event.type == KeyEventType.KeyDown &&
-                                    event.key == Key.Escape &&
-                                    backStack.dispatch()
+                                if (event.type != KeyEventType.KeyDown) {
+                                    return@onPreviewKeyEvent false
+                                }
+                                when {
+                                    // Esc = 返回（桌面 / Web 的系统返回形态）。焦点放在根节点上，
+                                    // 预览阶段先于子节点收到按键，所以即使某个子节点后来拿了焦点，
+                                    // Esc 仍然先落到返回栈（旧壳 `handleShellKeys` 的同一条规则）。
+                                    event.key == Key.Escape -> backStack.dispatch()
+                                    // FR-8.74 · 输入框聚焦时全局快捷键一律让路（⌘/Ctrl+Enter 由
+                                    // composer 自己处理，不走这里）。焦点在文字里时，这些组合键
+                                    // 属于输入法与文本编辑。
+                                    InputFocus.isTextInputFocused -> false
+                                    else -> handleAppShortcut(
+                                        event = event,
+                                        state = state,
+                                        layout = layout,
+                                        onNewSession = newSession,
+                                        onToggleRail = { navRailVisible = !navRailVisible },
+                                    )
+                                }
                             }
                             .focusRequester(rootFocus)
                             .focusable(),
@@ -307,6 +337,15 @@ fun VadeApp(
                                                 )
                                             }
                                         }
+                                        // FR-8.74 · 技能提案徽标：数量为 0 时组件自己返回，不留空位。
+                                        // 点击 = 切到「我的」并打开技能子页（不是装饰性数字）。
+                                        SkillProposalBadge(
+                                            source = skillsSource,
+                                            onClick = {
+                                                state.selectTab(3, layout)
+                                                openSkillsRequest += 1
+                                            },
+                                        )
                                         PanelToggle(
                                             layout = layout,
                                             open = panelOpen,
@@ -327,6 +366,8 @@ fun VadeApp(
                                     capabilitiesSource = capabilitiesSource,
                                     skillsSource = skillsSource,
                                     memorySource = memorySource,
+                                    notificationPrefs = notificationPrefs,
+                                    openSkillsRequest = openSkillsRequest,
                                     themeMode = themeMode,
                                     onThemeModeChange = { themeMode = it },
                                     dynamicColor = dynamicColorOn,
@@ -340,6 +381,7 @@ fun VadeApp(
                             },
                             rightPanelOpen = panelOpen,
                             rightPanel = { RightPanelPlaceholder(onClose = state::closePanel) },
+                            navRailVisible = navRailVisible,
                         )
 
                         // 列表页的搜索占位（第 3A 棒的入口，本棒由壳顶栏触发）。
@@ -353,6 +395,83 @@ fun VadeApp(
 
 /** 详情页顶栏标题（选中的会话行查不到时用，多字，不做单字占位）。 */
 private const val DetailTitle: String = "会话详情"
+
+/**
+ * FR-8.74 · 桌面快捷键（`⌘` 与 `Ctrl` 等价，一条代码路径）。
+ *
+ * | 组合 | 动作 |
+ * |------|------|
+ * | `⌘/Ctrl + N` | 新建会话（与顶栏「新建」同一入口） |
+ * | `⌘/Ctrl + 1..4` | 切到第 1..4 个一级 tab |
+ * | `⌘/Ctrl + B` | 开合右面板（只有宽档位有面板时可见） |
+ * | `⌘/Ctrl + ,` | 打开设置 = 切到「我的」tab |
+ * | `⌘/Ctrl + \` | 开合侧栏（窄档位是底栏，没有侧栏，等于 no-op） |
+ *
+ * 三条纪律：
+ *  - **预览阶段消费**（返回 `true`）：否则页面里的控件会再吃一次同一个键；
+ *  - **只认 KeyDown**：KeyUp 也消费会让「按一次触发两次」的错觉；
+ *  - **带 Shift/Alt 的组合不认**：那是另一族快捷键，本棒没有它们的语义。
+ *
+ * 输入框聚焦时的让路不在这里做（调用点先看 [InputFocus]），因为「焦点在文字里」是
+ * 组合根的判断，不是快捷键表的判断。`⌘/Ctrl + Enter` 也不在这张表里 —— 它属于
+ * composer 的发送契约（`handleComposerKey`）。
+ *
+ * @return 是否消费了这个按键。
+ */
+private fun handleAppShortcut(
+    event: KeyEvent,
+    state: AppNavState,
+    layout: ShellLayout,
+    onNewSession: () -> Unit,
+    onToggleRail: () -> Unit,
+): Boolean {
+    val primary = event.isMetaPressed || event.isCtrlPressed
+    if (!primary || event.isAltPressed || event.isShiftPressed) return false
+    return when (event.key) {
+        Key.N -> {
+            onNewSession()
+            true
+        }
+
+        Key.One -> {
+            state.selectTab(0, layout)
+            true
+        }
+
+        Key.Two -> {
+            state.selectTab(1, layout)
+            true
+        }
+
+        Key.Three -> {
+            state.selectTab(2, layout)
+            true
+        }
+
+        Key.Four -> {
+            state.selectTab(3, layout)
+            true
+        }
+
+        Key.B -> {
+            state.togglePanel()
+            true
+        }
+
+        // `⌘,` 是 macOS 的「设置」；这里设置就是「我的」这一页（设置是它的子页集合）。
+        Key.Comma -> {
+            state.selectTab(3, layout)
+            true
+        }
+
+        Key.Backslash -> {
+            onToggleRail()
+            true
+        }
+
+        else -> false
+    }
+}
 
 /**
  * 某个会话行对应的聊天状态。
@@ -452,6 +571,8 @@ private fun AppContent(
     capabilitiesSource: CapabilitiesSource,
     skillsSource: SkillsSource,
     memorySource: MemorySource,
+    notificationPrefs: NotificationPrefs? = null,
+    openSkillsRequest: Int = 0,
     themeMode: VadeThemeMode,
     onThemeModeChange: (VadeThemeMode) -> Unit,
     dynamicColor: Boolean,
@@ -479,6 +600,8 @@ private fun AppContent(
                     capabilitiesSource = capabilitiesSource,
                     skillsSource = skillsSource,
                     memorySource = memorySource,
+                    notificationPrefs = notificationPrefs,
+                    openSkillsRequest = openSkillsRequest,
                     themeMode = themeMode,
                     onThemeModeChange = onThemeModeChange,
                     dynamicColor = dynamicColor,
@@ -530,6 +653,8 @@ private fun AppContent(
                         capabilitiesSource = capabilitiesSource,
                         skillsSource = skillsSource,
                         memorySource = memorySource,
+                        notificationPrefs = notificationPrefs,
+                        openSkillsRequest = openSkillsRequest,
                         themeMode = themeMode,
                         onThemeModeChange = onThemeModeChange,
                         dynamicColor = dynamicColor,
@@ -571,6 +696,8 @@ private fun ListPane(
     capabilitiesSource: CapabilitiesSource,
     skillsSource: SkillsSource,
     memorySource: MemorySource,
+    notificationPrefs: NotificationPrefs? = null,
+    openSkillsRequest: Int = 0,
     themeMode: VadeThemeMode,
     onThemeModeChange: (VadeThemeMode) -> Unit,
     dynamicColor: Boolean,
@@ -615,6 +742,8 @@ private fun ListPane(
             systemDark = systemDark,
             skillsSource = skillsSource,
             memorySource = memorySource,
+            notificationPrefs = notificationPrefs,
+            openSkillsRequest = openSkillsRequest,
         )
 
         else -> {
