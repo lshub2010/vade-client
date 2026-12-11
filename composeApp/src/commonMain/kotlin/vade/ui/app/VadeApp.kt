@@ -80,6 +80,7 @@ import vade.ui.pages.memory.MemorySource
 import vade.ui.pages.profile.NotificationPrefs
 import vade.ui.pages.profile.ProfilePage
 import vade.ui.pages.profile.VadeThemeMode
+import vade.ui.pages.real.RealChatTurnGateway
 import vade.ui.pages.real.RealSources
 import vade.ui.pages.sessions.FakeSessionsSource
 import vade.ui.pages.sessions.SearchEntrySheet
@@ -202,7 +203,8 @@ fun VadeApp(
         // 每个被选中的会话一只 ChatState：id 变才重建，离开（id → null）就 dispose
         // （dispose 会把草稿落盘，见 ChatState.dispose）。草稿在「退回列表再点回来」时由
         // DraftStore 按会话 id 找回，所以这个状态不必跨页存活。
-        val detailChat = rememberSessionChat(selectedSession)
+        // 第 9 棒：真源时把聊天通道换成真 gateway（同一条连接，见 RealChatTurnGateway）。
+        val detailChat = rememberSessionChat(selectedSession, realSources)
 
         // 搜索入口：第 3A 棒留在列表页里的占位 sheet，本棒由壳顶栏打开（页面自己的顶栏关闭了）。
         var searchOpen by remember { mutableStateOf(false) }
@@ -493,19 +495,26 @@ private fun handleAppShortcut(
  * 某个会话行对应的聊天状态。
  *
  * - `null`（没选中）→ 没有状态；
- * - 本地新建（`isDraft`）→ [emptyConversation]：空历史、不播种夹具；
- * - 已存在的会话 → `ChatState(id)`：假源路径给夹具对话（第 3B 棒的展示口径），
- *   真源接入（第 5 棒）时把通道换成真适配器，调用点不动。
+ * - 真源（[realSources] 非空）→ `ChatState(id, turns = RealChatTurnGateway(realSources.session))`：
+ *   读走 `RealSessionSource.chatSnapshot`（`ui/attach`），写走同一条连接上的真 RPC。**新会话
+ *   也走这里** —— 真源下新建是 core 的真会话（`ui/attach(session_id = null)` 铸的 id），
+ *   拿假写通道会把消息发进内存黑洞；
+ * - 假源 + 本地新建（`isDraft`）→ [emptyConversation]：空历史、不播种夹具；
+ * - 假源 + 已存在的会话 → `ChatState(id)`：夹具对话（第 3B 棒的展示口径）。
  *
- * 只在 [id] 变化时重建；离开组合即 `dispose()`（取消在途回包 + 草稿落盘）。
+ * 只在 [id] / 真源实例变化时重建；离开组合即 `dispose()`（取消在途回包 + 草稿落盘）。
  */
 @Composable
-private fun rememberSessionChat(session: SessionItem?): ChatState? {
+private fun rememberSessionChat(session: SessionItem?, realSources: RealSources?): ChatState? {
     val id = session?.id
     val draft = session?.isDraft == true
-    val chat = remember(id, draft) {
+    val chat = remember(id, draft, realSources) {
         when {
             id == null -> null
+            realSources != null -> ChatState(
+                sessionId = id,
+                turns = RealChatTurnGateway(realSources.session),
+            )
             draft -> emptyConversation(id)
             else -> ChatState(id)
         }
