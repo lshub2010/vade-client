@@ -49,6 +49,7 @@ import vade.ui.protocol.VadeJson
 import vade.ui.protocol.VadeTransportFactory
 import vade.ui.protocol.arr
 import vade.ui.protocol.lng
+import vade.ui.protocol.strStrict
 import vade.ui.protocol.ContentPart as ProtocolContentPart
 
 /**
@@ -186,6 +187,20 @@ class RealSessionSource(
     private var _adapters: AdapterProvider? by mutableStateOf<AdapterProvider?>(null)
 
     /**
+     * 第 11 棒 · 本次连接的 `ui/blob.token` **唯一铸发点**。
+     *
+     * 之前这个闸门只活在 `RealAdapters(...)` 的构造参数里，于是「谁铸 token」有两份潜在
+     * 答案：适配器包一个、要上传的页面一个。现在它是本类的字段，[RealAdapters] 与
+     * [blobToken] 拿的是**同一个实例** —— token 的 30 s 新鲜窗口、单飞、`不支持` 粘住
+     * 三条语义只实现一次。
+     *
+     * 随连接生灭（`connect()` 建、`disconnect()` 清）：core 换了/重连了就是新客户端，
+     * 旧结论（尤其是「老 core 没有这个方法」）不能跨连接粘着。
+     */
+    @Volatile
+    private var _blobGate: BlobUploadGate? = null
+
+    /**
      * A5 · 活动页读取窄口：**恒非空、对象身份恒定**（每次调用才去取当前 client，见
      * [ActivitySeams]）。未连接时读取以 `UNAVAILABLE` 明确失败 —— 于是顶栏/活动页在
      * 真源下永远不会退回夹具数字（A3）。
@@ -257,6 +272,10 @@ class RealSessionSource(
             // registry（声明 + 在线态），顺序反了就只能拿到 null 再补一个 setter。
             val modules = ModulesLoader(WireModuleCatalogSource { created.uiModulesRaw() }, s)
             _moduleCatalog = modules
+            // 第 11 棒 · 闸门先建：适配器包与 [blobToken] 共用同一个 `ui/blob.token` 结论，
+            // 于是「这次 core 支不支持附件」全仓只有一个答案（见 [_blobGate] 的 KDoc）。
+            val blobGate = BlobUploadGate { created.blobTokenProbe() }
+            _blobGate = blobGate
             // Same lifetime as the client: the adapters ARE the client, just behind the
             // five narrow seams (see AdapterProvider).
             _adapters = RealAdapters(
@@ -281,7 +300,7 @@ class RealSessionSource(
                 // 附件上传的能力闸门：`ui/blob.token` 探测（RFC-0004 §4.5，DRAFT-blob-token）。
                 // 今天的 core 未注册该方法 → 上传降级成「该 core 不支持附件上传」的可见提示，
                 // 而不是 UNAVAILABLE 故障 chip；core 实装后同一条闸门放行并交出 token。
-                blobGate = BlobUploadGate { created.blobTokenProbe() },
+                blobGate = blobGate,
             )
             // Both collectors must be SUBSCRIBED before connect() — client.events is a
             // hot SharedFlow without replay, and late subscribers miss early events
@@ -343,6 +362,8 @@ class RealSessionSource(
         _client = null
         // The closed client cannot be revived, so its adapters go with it.
         _adapters = null
+        // 第 11 棒 · 凭据闸门也随连接作废：下一个 client 要重新问一次 `ui/blob.token`。
+        _blobGate = null
         (_moduleCatalog as? ModulesLoader)?.dispose()
         _moduleCatalog = null
         // 先摘 tee（raw 调用不得再指向死连接），再关自建的工厂。
@@ -503,6 +524,46 @@ class RealSessionSource(
     /** `session/usage.get` — the D102 usage panel. */
     suspend fun usage(sessionId: String): SessionUsageGetResult =
         attachedClient().sessionUsageGet(SessionUsageGetParams(sessionId = sessionId))
+
+    /**
+     * 第 11 棒 · 附件上传的**设备 Bearer**（`ui/blob.token`，RFC-0016 §4）。
+     *
+     * 这是 `/ui/blob*` 数据面 HTTP 的唯一合法凭据来源（cookie 那条四道闸只给浏览器；
+     * `ui/blob.token` 自己也会拒掉 cookie 会话）。走 [_blobGate]：结论单飞、`expires_at`
+     * 前 30 s 内零帧复用、越过余量重铸 —— 连续传多个附件只铸一次 token。
+     *
+     *  - 老 core 没有这个方法 → `UNSUPPORTED` + 「该 core 不支持附件上传」的原文
+     *    （可见提示，不是故障）；
+     *  - 真故障（TIMEOUT / UNAVAILABLE / PERMISSION_DENIED / …）→ [VadeException]
+     *    原样穿透，可重试；
+     *  - 未连接 → `UNAVAILABLE`（没有 client 就没有 `ui/blob.token` 的会话）。
+     */
+    suspend fun blobToken(): String {
+        val gate = _blobGate
+            ?: throw VadeException(VadeErrorCodes.UNAVAILABLE, "source is disconnected (ui/blob.token)")
+        val support = try {
+            gate.ensureProbed()
+        } catch (denied: VadeException) {
+            // core 只给设备会话铸凭据；本客户端目前只有 cookie 配对（见常量 KDoc）。
+            if (denied.code == VadeErrorCodes.PERMISSION_DENIED && denied.reason == "cookie_session") {
+                throw VadeException(denied.code, BLOB_COOKIE_SESSION_MESSAGE + "（原因：" + denied.message.orEmpty() + "）")
+            }
+            throw denied
+        }
+        if (support is BlobUploadSupport.Unsupported) {
+            throw VadeException(VadeErrorCodes.UNSUPPORTED, BLOB_UPLOAD_UNSUPPORTED_MESSAGE)
+        }
+        gate.token?.let { return it }
+        // `gate.token` 只在回包带 `expires_at` 且仍在余量内时交付（fail-safe，见
+        // BlobUploadCapability）；缺 `expires_at` 的 core 会让每次上传都重铸 —— 这里
+        // 从刚拿到的回包里直接取，别让「能探测、不能用」成为一堵隐形的墙。
+        val reply = (support as? BlobUploadSupport.Available)?.reply
+        return reply?.strStrict("token")?.takeIf { it.isNotBlank() }
+            ?: throw VadeException(
+                VadeErrorCodes.PROTOCOL_MISMATCH,
+                "ui/blob.token reply carries no usable token",
+            )
+    }
 
     // ------------------------------------------------------------------ internals
 
