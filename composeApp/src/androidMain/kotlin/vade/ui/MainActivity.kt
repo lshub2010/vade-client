@@ -20,6 +20,7 @@ import vade.ui.component.insets.LocalOverlayInsets
 import vade.ui.component.insets.rememberRawOverlayInsets
 import vade.ui.data.AndroidSourceEnv
 import vade.ui.ds.tokens.VadeColors
+import vade.ui.pages.real.rememberRealSources
 
 /**
  * Android entry point — same `VadeApp()` as desktop and wasm; only the host container differs.
@@ -70,7 +71,9 @@ class MainActivity : ComponentActivity() {
             }
             CompositionLocalProvider(LocalOverlayInsets provides overlayInsets) {
                 Box(Modifier.fillMaxSize().background(canvas)) {
-                    VadeApp()
+                    // 第 8 棒 · 真 core 的五个页面源。remember 在组合里只建一次；没有真源
+                    // 配置（默认启动 / 未配对）时返回 null，VadeApp 走假源路径。
+                    VadeApp(realSources = rememberRealSources())
                 }
             }
         }

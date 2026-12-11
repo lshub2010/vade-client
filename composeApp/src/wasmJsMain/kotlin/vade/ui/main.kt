@@ -13,6 +13,7 @@ import org.w3c.dom.HTMLElement
 import org.w3c.dom.NodeList
 import org.w3c.dom.events.Event
 import vade.ui.app.VadeApp
+import vade.ui.pages.real.rememberRealSources
 import vade.ui.platform.VadeFonts
 
 /**
@@ -45,7 +46,9 @@ fun main() {
             // 读 generation：字体若晚到，整棵树被重建，因为 CMP 不会仅凭字形字节到齐
             // 就自己重绘（见 VadeFonts 的 KDoc）。
             key(VadeFonts.generation) {
-                VadeApp()
+                // 第 8 棒 · 真 core 的五个页面源（`?source=real&host=…&port=…` 或已配对）。
+                // remember 在组合里只建一次；没有真源配置时返回 null，VadeApp 走假源路径。
+                VadeApp(realSources = rememberRealSources())
             }
         }
         // c7-wasm：canvas 建好之后立刻把键盘焦点交给它、并放开双指缩放

@@ -80,6 +80,7 @@ import vade.ui.pages.memory.MemorySource
 import vade.ui.pages.profile.NotificationPrefs
 import vade.ui.pages.profile.ProfilePage
 import vade.ui.pages.profile.VadeThemeMode
+import vade.ui.pages.real.RealSources
 import vade.ui.pages.sessions.FakeSessionsSource
 import vade.ui.pages.sessions.SearchEntrySheet
 import vade.ui.pages.sessions.SessionDetailPage
@@ -130,6 +131,14 @@ import vade.ui.pages.skills.SkillsSource
  * @param sessionsSource 会话列表的数据缝。`null` = 组合内 `remember` 一个
  *   [FakeSessionsSource]（假数据 + 「假数据」横幅）。**必须**由 remember 持有：每次重组
  *   新建一个实例会让 `SessionsPage` 的 `LaunchedEffect(source)` 反复首读。
+ * @param realSources 真 core 的五个页面源（第 8 棒）。`null` = 保持第 7 棒的样子：五个 tab
+ *   全部用假源（展厅 / 截图 / 单测走这条）。非 `null` 时**五个** tab 一起换真源 —— 只换
+ *   一半会得到「会话是真的、技能是假的」，那比全假更难分辨。三端入口用
+ *   [vade.ui.pages.real.rememberRealSources] 传它：那个函数只在组合期建一次，并在销毁时
+ *   关连接。
+ *
+ * 注入的 [sessionsSource] 优先于 [realSources]（测试 / 展厅要能固定住一份源）；两者都没有
+ * 才是夹具。
  */
 @Composable
 fun VadeApp(
@@ -139,6 +148,7 @@ fun VadeApp(
     dynamicColor: Boolean = false,
     navState: AppNavState? = null,
     sessionsSource: SessionsSource? = null,
+    realSources: RealSources? = null,
 ) {
     // --- 主题状态（第 4B 棒）-------------------------------------------------------
     // 「我的 → 外观」的三个 chip 写的就是这两个状态：它们必须活在 `VadeTheme` **之上**，
@@ -162,19 +172,25 @@ fun VadeApp(
         val backStack = remember { AppBackStack() }
         val backdrop = rememberLayerBackdrop()
 
-        // --- 数据缝（第 4A 棒）----------------------------------------------------------
-        val source = sessionsSource ?: remember { FakeSessionsSource() }
+        // --- 数据缝（第 4A 棒；第 8 棒加真源）------------------------------------------
+        // 这一行被 `EntrySourceRememberPinTest` 逐字钉住：源必须 remember 一次，否则每次
+        // 重组都会新建一个、把 `SessionsPage` 的 LaunchedEffect 反复触发。
+        val fixtureSource = sessionsSource ?: remember { FakeSessionsSource() }
+        // 真源优先于夹具，但显式注入的 sessionsSource 优先于真源（测试 / 展厅要固定住一份源）。
+        val source: SessionsSource = sessionsSource ?: realSources?.sessions ?: fixtureSource
         val sessionsState by source.sessions.collectAsState()
         val scope = rememberCoroutineScope()
 
-        // --- 另外三个 tab 的数据缝（第 4B 棒）-----------------------------------------
+        // --- 另外三个 tab 的数据缝（第 4B 棒；第 8 棒可换真源）-------------------------
         // 全部 remember 在组合根：切 tab 会换掉页面的组合，但数据源不跟着重建 ——
         // 否则每次点回来都会重读一遍、把刚启停的技能 / 刚删掉的记忆洗回夹具。
-        // 真源（第 5 棒）在这里换成真实现，页面一行不用改。
-        val activitySource = remember { FakeActivitySource() }
-        val capabilitiesSource = remember { FakeCapabilitiesSource() }
-        val skillsSource = remember { FakeSkillsSource() }
-        val memorySource = remember { FakeMemorySource() }
+        // 第 8 棒：`realSources` 非空时换成真实现，页面一行不用改；为 `null`（默认 / 展厅 /
+        // 单测）时逐字节保持第 7 棒的假源。key 用 `realSources`：它一变就整体换一套源，
+        // 不变则实例身份恒定（页面的 `remember(source)` / `LaunchedEffect(source)` 才不会重复首读）。
+        val activitySource = remember(realSources) { realSources?.activity ?: FakeActivitySource() }
+        val capabilitiesSource = remember(realSources) { realSources?.capabilities ?: FakeCapabilitiesSource() }
+        val skillsSource = remember(realSources) { realSources?.skills ?: FakeSkillsSource() }
+        val memorySource = remember(realSources) { realSources?.memory ?: FakeMemorySource() }
 
         // 被选中的会话行：导航状态只记 id，行本身在列表状态里查。查不到（刷新把它读走了 /
         // 还没加载）按「没选中」画，不编一行出来。
