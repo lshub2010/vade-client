@@ -9,6 +9,7 @@ import vade.ui.app.VadeApp
 import vade.ui.app.VadeAppTabs
 import vade.ui.icon.IconGallery
 import vade.ui.pages.profile.VadeThemeMode
+import vade.ui.pages.real.rememberRealSources
 import kotlin.system.exitProcess
 
 /**
@@ -73,6 +74,10 @@ fun main(args: Array<String>) {
                     initialDest = dest,
                     initialPanelOpen = panelOpen,
                     initialThemeMode = if (dark) VadeThemeMode.Dark else VadeThemeMode.FollowSystem,
+                    // 第 8 棒 · 真 core 的五个页面源。组合期只建一次（内部是 remember +
+                    // DisposableEffect：销毁时关连接）。没有真源配置时返回 null，VadeApp
+                    // 保持第 7 棒的假源路径（展厅 / 截图逐字节不变）。
+                    realSources = rememberRealSources(),
                 )
             }
         }
