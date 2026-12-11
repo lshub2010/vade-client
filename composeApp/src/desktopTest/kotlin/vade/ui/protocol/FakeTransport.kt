@@ -70,8 +70,12 @@ class FakeTransportFactory(
     private val failFirstN: Int = 0,
 ) : VadeTransportFactory {
 
-    val transports = mutableListOf<FakeTransport>()
-    val connectAttempts = mutableListOf<Int>()
+    // CopyOnWriteArrayList：这两个列表在协程里被写、在 `waitUntil` 里被遍历。
+    // 普通 ArrayList 会在「边写边读」时抛 ConcurrentModificationException ——
+    // CI 上实测撞到过（RealChatTurnGatewayTest.everyCallRunsOnTheSingleConnection…）。
+    // 读多写少、元素量小，写时复制正好。
+    val transports: MutableList<FakeTransport> = java.util.concurrent.CopyOnWriteArrayList()
+    val connectAttempts: MutableList<Int> = java.util.concurrent.CopyOnWriteArrayList()
 
     /** Gate a specific attempt until the test releases it (connect attempt N = 1-based). */
     val attemptGates = mutableMapOf<Int, CompletableDeferred<Unit>>()

@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Text
+import vade.ui.data.RealSessionState
 import vade.ui.chat.ChatState
 import vade.ui.ds.components.GlassBackdropHost
 import vade.ui.ds.components.GlassCard
@@ -181,6 +182,19 @@ fun VadeApp(
         val source: SessionsSource = sessionsSource ?: realSources?.sessions ?: fixtureSource
         val sessionsState by source.sessions.collectAsState()
         val scope = rememberCoroutineScope()
+
+        // 第 12 棒 · 会话连接可用性：真源订阅 `RealSessionState`，夹具路径恒为 true。
+        //
+        // 为什么只认 `Connected`：`Connecting` 时发出去会挂在队列里、`Failed` 时直接
+        // UNAVAILABLE —— 两种都是「现在按发送不会有结果」，那就别让用户按。
+        // 假源没有连接概念，恒 true，行为逐字节不变。
+        val connected: Boolean = if (realSources == null) {
+            true
+        } else {
+            val link = realSources.session
+            val state by link.connectionState.collectAsState()
+            state is RealSessionState.Connected
+        }
 
         // --- 另外三个 tab 的数据缝（第 4B 棒；第 8 棒可换真源）-------------------------
         // 全部 remember 在组合根：切 tab 会换掉页面的组合，但数据源不跟着重建 ——
@@ -375,6 +389,7 @@ fun VadeApp(
                             content = { insets ->
                                 AppContent(
                                     layout = layout,
+                                    connected = connected,
                                     state = state,
                                     insets = insets,
                                     listScroll = listScroll,
@@ -591,6 +606,8 @@ private fun VadeBackground() {
 @Composable
 private fun AppContent(
     layout: ShellLayout,
+    /** 第 12 棒 · 会话连接可用性（真源订阅 RealSessionState；夹具路径恒 true）。 */
+    connected: Boolean,
     state: AppNavState,
     insets: PaddingValues,
     listScroll: ScrollState,
@@ -648,6 +665,7 @@ private fun AppContent(
                     insets = insets,
                     chat = detailChat,
                     session = selectedSession,
+                    connected = connected,
                 )
             }
         }
@@ -670,6 +688,7 @@ private fun AppContent(
                         insets = insets,
                         chat = detailChat,
                         session = selectedSession,
+                        connected = connected,
                     )
                 } else {
                     ListPane(
@@ -812,6 +831,7 @@ private fun DetailPane(
     insets: PaddingValues,
     chat: ChatState?,
     session: SessionItem?,
+    connected: Boolean = true,
 ) {
     val detailState: SessionDetailState =
         if (session == null) SessionDetailState.NoSelection
@@ -823,6 +843,7 @@ private fun DetailPane(
         contentPadding = insets,
         compact = !layout.twoPane,
         chat = chat,
+        connected = connected,
         showHeader = false,
     )
 }

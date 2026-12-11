@@ -75,6 +75,13 @@ fun SessionDetailPage(
     contentPadding: PaddingValues = PaddingValues(0.dp),
     compact: Boolean = false,
     chat: ChatState? = null,
+    /**
+     * 会话连接是否可用（真源：`RealSessionState.Connected`）。`false` 时 composer 整体禁用，
+     * 文案是「未连接，暂时不能发送」。
+     *
+     * 默认 `true`：假源 / 展厅 / 旧调用点没有连接概念，保持它们原本的行为不变。
+     */
+    connected: Boolean = true,
     showHeader: Boolean = true,
     onBack: (() -> Unit)? = null,
     onMore: (() -> Unit)? = null,
@@ -126,7 +133,11 @@ fun SessionDetailPage(
                 // 已打开 + 有对话状态：整块内容区（含输入框）交给 ChatPage —— 它自己就是
                 // 一个「消息列 + 贴底 composer」的完整页面，本页只负责状态与顶栏。
                 if (chat != null && state is SessionDetailState.Ready) {
-                    ChatPage(state = chat, modifier = Modifier.fillMaxSize())
+                    ChatPage(
+                        state = chat,
+                        modifier = Modifier.fillMaxSize(),
+                        connected = connected,
+                    )
                 } else {
                     when (state) {
                         SessionDetailState.NoSelection -> NoSelectionBody(
