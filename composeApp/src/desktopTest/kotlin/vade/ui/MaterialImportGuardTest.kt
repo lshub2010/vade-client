@@ -48,4 +48,33 @@ class MaterialImportGuardTest {
                 "a thirteenth needs an RFC, not an edit",
         )
     }
+
+    /**
+     * The new UI (`ds/` + `app/` + `pages/`) is built on the design-system tokens
+     * (`VadeDesign`) and miuix primitives — never on `material3`. The old guard above
+     * only watches the legacy `destinations/` / `shell/` packages, so a fresh
+     * `import androidx.compose.material3.*` in the new tree would have slipped through.
+     *
+     * Matches import statements only (not comments): `pages/chat/ChatText.kt` documents
+     * the rule by naming the package in prose, and a raw `contains` would flag it.
+     */
+    @Test
+    fun newUiPackagesDoNotImportMaterial3() {
+        val root = File(moduleDir(), "src/commonMain/kotlin/vade/ui")
+        val material3Import = Regex("""(?m)^\s*import\s+androidx\.compose\.material3\b""")
+        val offenders = mutableListOf<String>()
+        for (dir in listOf("ds", "app", "pages")) {
+            val packageDir = File(root, dir)
+            assertTrue(packageDir.isDirectory, "missing ${packageDir.path} — run from ui/composeApp")
+            packageDir.walkTopDown().filter { it.extension == "kt" }.forEach { file ->
+                if (material3Import.containsMatchIn(file.readText())) {
+                    offenders += "${file.relativeTo(root).path} imports androidx.compose.material3"
+                }
+            }
+        }
+        assertTrue(
+            offenders.isEmpty(),
+            "new UI must use VadeDesign tokens + miuix primitives, never material3: $offenders",
+        )
+    }
 }
