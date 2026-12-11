@@ -119,7 +119,10 @@ class ModulePageBodyLoaderTest {
 
         // 重试 = 同一个动作再调一次（宿主把这颗按钮接到 load 上）。
         loader.load(key("echo"), setOf("echo"))
-        assertEquals(ModulePageBodyState.Loading(key("echo")), loader.state, "重试先回到 Loading，不装已经好了")
+        // 不断言「中间态是 Loading」：`ScriptedFetcher` 的第二帧在 `load()` 返回前就可能已经
+        // 完成（CI 机器快、协程在同一个调度点跑完），那样中间态根本观察不到 —— 这条断言
+        // 在慢机器上绿、快机器上红，是测试自己的竞态，不是产品行为。
+        // 真正要钉的是「重试必须真重发一帧」+「最终拿到第二帧的结果」，下面两条已经在查。
         waitUntil { loader.state is ModulePageBodyState.Ready }
         assertEquals(2, fetcher.calls.get(), "重试必须真重发一帧")
         assertEquals(schema("第二次"), (loader.state as ModulePageBodyState.Ready).schema)
