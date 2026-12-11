@@ -76,6 +76,8 @@ val BottomBarDock: Dp = 12.dp
  * @param content 内容槽；收到的是**内容留白**（顶栏区 + 底栏区），不是容器内边距。
  * @param rightPanelOpen 右面板是否展开（只有 `layout.hasRightPanel` 时才有效）。
  * @param rightPanel 右面板槽；`null` = 本页不提供面板。
+ * @param navRailVisible FR-8.74 · 侧栏是否显示（`⌘/Ctrl + \` 切换）。只对 `showsRail` 的档位
+ *   有意义：底栏档位没有侧栏可切，调用方传什么都不会改变几何。
  */
 @Composable
 fun AppShell(
@@ -86,6 +88,7 @@ fun AppShell(
     content: @Composable (PaddingValues) -> Unit,
     rightPanelOpen: Boolean = false,
     rightPanel: (@Composable () -> Unit)? = null,
+    navRailVisible: Boolean = true,
 ) {
     val colors = VadeDesign.colors
     val panelWidth = if (layout.hasRightPanel && rightPanelOpen && rightPanel != null) {
@@ -93,6 +96,10 @@ fun AppShell(
     } else {
         0.dp
     }
+    // 侧栏收起时它占的宽度必须真的归零：内容与顶栏都按这个值让位，否则「收起」只收走了
+    // 图形，左边还留着一条 88dp 的空洞。
+    val railVisible = layout.showsRail && navRailVisible
+    val railWidth = if (railVisible) layout.railWidth else 0.dp
 
     // 系统 inset 直接读 WindowInsets：三端一致（desktop/wasm 为 0），不需要额外参数。
     // 注意这里读的是**未被消费**的窗口级 inset；玻璃栏自己再 `navigationBarsPadding()`
@@ -106,7 +113,7 @@ fun AppShell(
 
     Box(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxSize()) {
-            if (layout.showsRail) {
+            if (railVisible) {
                 VadeNavRail(
                     width = layout.railWidth,
                     selectedTab = selectedTab,
@@ -132,7 +139,7 @@ fun AppShell(
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
                 .padding(
-                    start = layout.railWidth + VadeDesign.spacing.space12,
+                    start = railWidth + VadeDesign.spacing.space12,
                     end = panelWidth + VadeDesign.spacing.space12,
                     top = TopBarGap,
                 ),

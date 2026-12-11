@@ -15,7 +15,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -30,6 +34,9 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+import vade.ui.icon.VadeIcon
+import vade.ui.icon.VadeIcons
 import vade.ui.skin.LocalSkin
 
 /**
@@ -48,12 +55,17 @@ fun MarkdownText(
     modifier: Modifier = Modifier,
     color: Color = LocalSkin.current.colors.onSurface,
     baseSize: Int = 15,
+    /**
+     * 代码块右上角的「复制」动作（FR-8.29）。`null` = 不画按钮（旧皮肤时间线保持原样）；
+     * 调用方负责真正写剪贴板，本渲染器只管按钮与 1.5s 的「已复制」反馈。
+     */
+    onCopyCode: ((String) -> Unit)? = null,
 ) {
     // K3 · 解析结果按正文缓存。流式时整列每帧都会重组（一个 delta 就换一次 `items`），
     // 没有这一层的话**每一行**每次重组都把全文重新 parse 一遍 —— O(全文) × 行数 × 帧率，
     // 这正是「流式抖动」的算法根因。source 没变就复用同一份 blocks。
     val blocks = remember(source) { Markdown.parse(source) }
-    MarkdownBlocks(blocks, modifier, color, baseSize)
+    MarkdownBlocks(blocks, modifier, color, baseSize, onCopyCode)
 }
 
 @Composable
@@ -62,6 +74,7 @@ fun MarkdownBlocks(
     modifier: Modifier = Modifier,
     color: Color = LocalSkin.current.colors.onSurface,
     baseSize: Int = 15,
+    onCopyCode: ((String) -> Unit)? = null,
 ) {
     val skin = LocalSkin.current
     // 视觉规范 §4：正文 15sp / 行高 1.55。行高按正文尺寸现算，避免小字号继承大行高。
@@ -131,10 +144,16 @@ fun MarkdownBlocks(
                             style = skin.typography.caption.copy(color = skin.colors.onSurfaceVariant),
                         )
                         Spacer(Modifier.weight(1f))
-                        BasicText(
-                            text = "代码",
-                            style = skin.typography.caption.copy(color = skin.colors.onSurfaceVariant.copy(alpha = 0.7f)),
-                        )
+                        if (onCopyCode != null) {
+                            CodeCopyAction(code = block.code, onCopy = onCopyCode)
+                        } else {
+                            BasicText(
+                                text = "代码",
+                                style = skin.typography.caption.copy(
+                                    color = skin.colors.onSurfaceVariant.copy(alpha = 0.7f),
+                                ),
+                            )
+                        }
                     }
                     Box(Modifier.fillMaxWidth().height(1.dp).background(skin.colors.hairline))
                     BasicText(
@@ -147,6 +166,51 @@ fun MarkdownBlocks(
         }
     }
 }
+
+/**
+ * 代码块右上角的复制动作（FR-8.29）。
+ *
+ * 反馈只做**文字 + 图标替换**（复制 → 已复制）1.5s，不做缩放、不做位移动画：代码块头部
+ * 高度恒定，按钮换字不会推动下方代码（emil：UI 动效不推布局）。图标只走 [VadeIcon]，
+ * 颜色取皮肤令牌 —— 本渲染器被三套皮肤共用。
+ */
+@Composable
+private fun CodeCopyAction(code: String, onCopy: (String) -> Unit) {
+    val skin = LocalSkin.current
+    var copied by remember(code) { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(CopyFeedbackMs)
+            copied = false
+        }
+    }
+    val tint = if (copied) skin.colors.primary else skin.colors.onSurfaceVariant
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(skin.shapes.pill))
+            .clickable {
+                onCopy(code)
+                copied = true
+            }
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        VadeIcon(
+            vector = if (copied) VadeIcons.Check else VadeIcons.Copy,
+            contentDescription = if (copied) "已复制" else "复制这段代码",
+            size = 13.dp,
+            tint = tint,
+        )
+        Spacer(Modifier.width(4.dp))
+        BasicText(
+            text = if (copied) "已复制" else "复制",
+            style = skin.typography.caption.copy(color = tint),
+        )
+    }
+}
+
+/** 「已复制」反馈的驻留时长（FR-8.29：1.5s）。 */
+internal const val CopyFeedbackMs: Long = 1500L
 
 /**
  * K3 · 一份 [AnnotatedString] 的缓存层：块的 runs / 颜色 / 字号 / 皮肤 token 都没变时复用
