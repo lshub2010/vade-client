@@ -89,8 +89,15 @@ jobs:
   android:
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    # Non-blocking until SDK 37 is generally available on the runner image.
-    continue-on-error: true
+    # 2026-12-11 · 去掉 continue-on-error。
+    #
+    # 它当初的理由是「SDK 37 在 runner 镜像上还不普遍可用」——现在不成立了：
+    # 下面那步自己 `sdkmanager --channel=3` 装 platforms;android-37.2，最近 5 轮
+    # main 的 android job 全部成功构建出 APK。
+    #
+    # 留着它的唯一效果是「Android 编译挂了 CI 还是绿的」，而这正是重构后最该防的事：
+    # Android 是三端里唯一没有本地编译验证的一端（本机无 Android SDK），
+    # CI 是它唯一的防线。
     steps:
       - uses: actions/checkout@v4
         with:
