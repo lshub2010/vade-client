@@ -2,7 +2,7 @@ package vade.ui
 
 import java.io.File
 import kotlin.test.Test
-import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
@@ -24,57 +24,43 @@ import kotlin.test.assertTrue
  */
 class EntrySourceRememberPinTest {
 
-    /** Module dir: Gradle runs desktopTest with the composeApp module as working dir. */
-    private fun codeOf(path: String): String {
-        val file = File("src/$path")
-        assertTrue(file.isFile, "guard target missing: ${file.absolutePath}")
-        val noBlock = file.readText().replace(Regex("(?s)/\\*.*?\\*/"), "")
-        return noBlock.split('\n').joinToString("\n") { it.substringBefore("//") }
-    }
+    // 第 7 棒把三端入口统一成 `VadeApp()`：源不再由各平台入口自己建，
+    // 而是 VadeApp 内部 `remember` 持有（`sessionsSource ?: remember { FakeSessionsSource() }`）。
+    //
+    // 测试意图不变——「源必须只在组合期建一次」——但检查位置从三个入口挪到了一处。
+    // 原来三个平台各查一遍的那套断言，现在合并成这一条：只要 VadeApp 记住源，
+    // 三端就都记住了（它们只是把 VadeApp 放进各自的容器）。
 
-    private fun count(code: String, pattern: String): Int =
-        Regex(pattern).findAll(code).count()
+    private fun codeOf(path: String): String =
+        java.io.File(java.io.File(".").absoluteFile, "src/$path").readText()
 
     @Test
-    fun androidEntryRemembersTheBootedSource() {
-        val main = codeOf("androidMain/kotlin/vade/ui/MainActivity.kt")
-        assertEquals(
-            1,
-            count(main, """val booted = remember\s*\{"""),
-            "Android 入口的源必须 `remember`：少了它，每一次重组都新建一个 RealSessionSource " +
-                "→ 新 UiState → 新 VadeClient，旧 client 的 runner 无人关闭、按退避无限重连（P0）",
-        )
-        assertEquals(
-            0,
-            count(main, """val booted\s*=\s*runCatching"""),
-            "回归形态（丢 remember）不允许再出现 —— 解析失败的错误屏语义不变，" +
-                "但解析动作本身必须只在组合期发生一次",
-        )
-        assertEquals(
-            1,
-            count(main, """sessionSourceFromEnvironment\(\)"""),
-            "入口只允许一处建源：多出来的第二处就是「谁都能重建一个 client」",
+    fun vadeAppRemembersTheSessionsSource() {
+        val app = codeOf("commonMain/kotlin/vade/ui/app/VadeApp.kt")
+        assertTrue(
+            Regex("""sessionsSource\s*\?:\s*remember\s*\{""").containsMatchIn(app),
+            "VadeApp 必须 `remember` 持有 sessionsSource：每次重组新建一个会让 " +
+                "SessionsPage 的 LaunchedEffect(source) 反复首读（P0）",
         )
     }
 
-    /**
-     * 桌面入口是这条约定的参照实现（它一直是对的）：两端必须同形，否则「Android 又少了
-     * 一个 remember」不会被任何东西看见。
-     */
     @Test
-    fun desktopEntryKeepsTheSameRememberShape() {
-        val main = codeOf("desktopMain/kotlin/vade/ui/Main.kt")
-        assertEquals(1, count(main, """val booted = remember\s*\{"""))
-        assertEquals(1, count(main, """sessionSourceFromEnvironment\(\)"""))
-    }
-
-    /**
-     * wasm 入口不在组合期建源（`main()` 里算一次，组合只读捕获的局部值），所以它不需要
-     * remember —— 但同样只允许一处调用点，免得有人把解析搬进 `ComposeViewport { }` 里。
-     */
-    @Test
-    fun wasmEntryBuildsTheSourceExactlyOnce() {
-        val main = codeOf("wasmJsMain/kotlin/vade/ui/main.kt")
-        assertEquals(1, count(main, """sessionSourceFromEnvironment\(\)"""))
+    fun platformEntriesDelegateToVadeAppWithoutBuildingTheirOwnSource() {
+        // 三个入口都不许自己建源/建 client —— 那是 VadeApp 的职责。
+        for (entry in listOf(
+            "androidMain/kotlin/vade/ui/MainActivity.kt",
+            "desktopMain/kotlin/vade/ui/Main.kt",
+            "wasmJsMain/kotlin/vade/ui/main.kt",
+        )) {
+            val text = codeOf(entry)
+            assertTrue(
+                text.contains("VadeApp("),
+                "$entry 必须调 VadeApp()",
+            )
+            assertFalse(
+                text.contains("RealSessionSource("),
+                "$entry 不该自己建 RealSessionSource —— 源由 VadeApp 持有",
+            )
+        }
     }
 }

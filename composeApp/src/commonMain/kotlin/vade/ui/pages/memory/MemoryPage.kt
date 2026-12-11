@@ -34,6 +34,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import vade.ui.admin.adminUnauthorizedText
 import vade.ui.ds.components.GlassDialog
 import vade.ui.ds.tokens.VadeDesign
 import vade.ui.icon.MetaIcons
@@ -216,9 +217,9 @@ fun MemoryPage(
                     PageStatusCard(
                         icon = MetaIcons["lock"] ?: VadeIcons.Pending,
                         title = "未授权",
+                        // 同 SkillsPage：共享文案，不各抄一份。
                         body = buildString {
-                            append("记忆走的是管理面凭据（Bearer），与数据面配对是两套登录。")
-                            append(if (onBindAdmin != null) "点下面的按钮去绑定管理面。" else "先回到「我的」→「绑定管理面」。")
+                            append(adminUnauthorizedText(hasBindEntry = onBindAdmin != null))
                             if (current.detail.isNotBlank()) append("（管理面原话：${current.detail}）")
                         },
                         tone = PageTone.Warning,

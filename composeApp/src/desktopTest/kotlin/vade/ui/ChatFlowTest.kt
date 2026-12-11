@@ -20,16 +20,16 @@ import vade.ui.chat.ToolRunState
 import vade.ui.chat.bodyText
 import vade.ui.chat.formatBytes
 import vade.ui.chat.formatDuration
-import vade.ui.chat.handleComposerKeys
+import vade.ui.pages.chat.handleComposerKey
 import vade.ui.chat.isApprovalCard
 import vade.ui.chat.textProjection
 import vade.ui.chat.toolCardCollapsible
 import vade.ui.chat.toolCardState
 import vade.ui.chat.toolMetaRows
 import vade.ui.chat.toAttachmentLike
-import vade.ui.skin.Decision
-import vade.ui.skin.InputMode
-import vade.ui.skin.ToolCardState
+import vade.ui.chat.Decision
+import vade.ui.chat.InputMode
+import vade.ui.chat.ToolCardState
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -350,11 +350,11 @@ class ChatFlowTest {
     fun stagedAttachmentProgressIsDrivenByTicksNotHardCoded() {
         val chat = state(ChatPreset.Composer)
         assertEquals(2, chat.staged.size, "the composer preset stages two attachments")
-        assertTrue(chat.staged.all { it.attachment.state == vade.ui.skin.AttachmentState.Uploading })
+        assertTrue(chat.staged.all { it.attachment.state == vade.ui.chat.AttachmentState.Uploading })
         var guard = 0
         while (chat.tickUploads() && guard++ < 20) Unit
         assertTrue(
-            chat.staged.take(2).all { it.attachment.state == vade.ui.skin.AttachmentState.Uploaded },
+            chat.staged.take(2).all { it.attachment.state == vade.ui.chat.AttachmentState.Uploaded },
             "progress reaches 1.0 and flips the state",
         )
         chat.removeStaged(chat.staged.first().attachment.fileId)
@@ -395,9 +395,9 @@ class ChatFlowTest {
         val rows = chat.items.size
         chat.updateDraft("用 ⌘Enter 发出去")
 
-        assertFalse(handleComposerKeys(keyDown(Key.Enter), chat), "plain Enter must reach the field (newline)")
+        assertFalse(handleComposerKey(keyDown(Key.Enter), chat, enabled = true), "plain Enter must reach the field (newline)")
         assertEquals(rows, chat.items.size, "plain Enter did not send")
-        assertTrue(handleComposerKeys(keyDown(Key.Enter, ctrl = true), chat), "Ctrl+Enter sends")
+        assertTrue(handleComposerKey(keyDown(Key.Enter, ctrl = true), chat, enabled = true), "Ctrl+Enter sends")
         assertEquals(rows + 2, chat.items.size, "user bubble + streaming reply")
         assertEquals("", chat.draft)
     }
@@ -409,7 +409,7 @@ class ChatFlowTest {
         chat.stop()
         val rows = chat.items.size
         assertTrue(
-            handleComposerKeys(keyDown(Key.NumPadEnter, meta = true), chat),
+            handleComposerKey(keyDown(Key.NumPadEnter, meta = true), chat, enabled = true),
             "consumed so the shortcut never inserts a stray newline",
         )
         assertEquals(rows, chat.items.size, "an empty composer sends nothing")
@@ -422,8 +422,8 @@ class ChatFlowTest {
         chat.stop()
         chat.updateDraft("x")
         val up = KeyEvent(key = Key.Enter, type = KeyEventType.KeyUp, isCtrlPressed = true)
-        assertFalse(handleComposerKeys(up, chat))
-        assertFalse(handleComposerKeys(keyDown(Key.A), chat))
+        assertFalse(handleComposerKey(up, chat, enabled = true))
+        assertFalse(handleComposerKey(keyDown(Key.A), chat, enabled = true))
     }
 
     // --- inline approval (v2 §4) ------------------------------------------------

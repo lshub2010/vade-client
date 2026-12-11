@@ -55,7 +55,7 @@
  */
 package vade.ui.admin
 
-import vade.ui.skin.Preferences
+import vade.ui.platform.Preferences
 
 /**
  * 一条已保存的绑定凭据。

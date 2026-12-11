@@ -4,13 +4,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import vade.ui.pages.profile.NotificationPrefs
 import vade.ui.pages.profile.PreferenceBackend
-import vade.ui.skin.Preferences
+import vade.ui.platform.Preferences
 
 /**
  * FR-8.70 · 把**现有的**三端偏好存储接给「我的 → 通知」四个开关。
  *
  * 依赖方向是单向的：`pages/profile` 只认自己的 `PreferenceBackend` 窄口，不认识
- * `vade.ui.skin`；这一个文件是页面层与存储层之间唯一的接缝（和 `AppearancePrefs`
+ * `vade.ui.platform`；这一个文件是页面层与存储层之间唯一的接缝（和 `AppearancePrefs`
  * 一样是「键与编解码集中一处」的纪律，只是这次键在页面包里，编解码在后端实现里）。
  *
  * 三端实现都**不会抛**：桌面 `java.util.prefs`、Android SharedPreferences（未 install

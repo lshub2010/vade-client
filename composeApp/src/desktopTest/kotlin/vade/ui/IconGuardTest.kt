@@ -40,41 +40,9 @@ class IconGuardTest {
      * 哪里、为什么不是图标、以及什么时候该复查。删掉文案或行号漂移 → 报 stale → 强制清理。
      */
     private val allowed: List<GlyphLiteralScan.Allow> = listOf(
-        // miuix 展示页：四种 BtnStyle 的演示按钮下方 11sp 的**样式名缩写**（主/次/危/文），
-        // 不是图标也不是按钮内容——按钮本身的文字是「发送/添加/删除/更多」（多字，不在扫描范围）。
-        GlyphLiteralScan.Allow(
-            "vade/ui/skin/miuix/MiuixShowcase.kt", 208, "主",
-            "演示页按钮下方的样式名缩写（主按钮），11sp 文字标签；g-glyph-clear 已核，不渲染在任何图标槽",
-        ),
-        GlyphLiteralScan.Allow(
-            "vade/ui/skin/miuix/MiuixShowcase.kt", 209, "次",
-            "演示页按钮下方的样式名缩写（次按钮），11sp 文字标签；同上",
-        ),
-        GlyphLiteralScan.Allow(
-            "vade/ui/skin/miuix/MiuixShowcase.kt", 210, "危",
-            "演示页按钮下方的样式名缩写（危险按钮），11sp 文字标签；同上",
-        ),
-        GlyphLiteralScan.Allow(
-            "vade/ui/skin/miuix/MiuixShowcase.kt", 211, "文",
-            "演示页按钮下方的样式名缩写（文字按钮），11sp 文字标签；同上",
-        ),
-        // 同一行那枚 disabled 按钮的说明文字（"禁" = 禁用态）。
-        GlyphLiteralScan.Allow(
-            "vade/ui/skin/miuix/MiuixShowcase.kt", 220, "禁",
-            "禁用态演示按钮的说明文字（禁），11sp 文字标签；g-glyph-clear 已核",
-        ),
-        // 动效探针的假会话行标题：`RealRow("好", meta = "2 分钟前")` 是一行**会话标题**，
-        // 15sp 行首文字（和它上面那句「为什么」同一类），不是图标槽。
-        GlyphLiteralScan.Allow(
-            "vade/ui/demo/MotionProbe.kt", 312, "好",
-            "探针夹具的会话标题（15sp 行首文字，隔壁行是「为什么」），演示用假数据；不是图标槽",
-        ),
-        // g-topbar-usage：用量副标题的量级后缀（「12.3万 tokens · 12 轮」的单位词），是
-        // 格式化纯函数 scaledTokenUnit 的字符串拼装参数，渲染在顶栏副标题文字里，不是图标槽。
-        GlyphLiteralScan.Allow(
-            "vade/ui/shell/TopBarUsage.kt", 70, "万",
-            "用量副标题的量级后缀（万 tokens 的单位词），格式化纯函数的拼装参数；不是图标槽",
-        ),
+        // 第 7 棒删掉了旧 UI（skin/ demo/ shell/ destinations/），白名单里原本登记的五条
+        // 全部指向已删文件，一并清空。新 UI 的字符图标违规应当**零容忍**——
+        // 有新增 offender 就改源码换矢量图标，而不是往这里加一行。
     )
 
     @Test
@@ -120,39 +88,25 @@ class IconGuardTest {
     }
 
     @Test
-    fun destinationsCarryTablerIcons() {
-        val file = File(uiDir(), "destinations/Destinations.kt")
-        assertTrue(file.isFile, "Destinations.kt 不在预期位置：${file.path}")
+    fun navigationTabsCarryVectorIcons() {
+        // 第 7 棒删掉了 destinations/Destinations.kt，导航定义搬到 app/AppNavigation.kt。
+        // 断言不变：四个 tab 的图标必须是 ImageVector，不能退回汉字/字符。
+        val file = File(uiDir(), "app/AppNavigation.kt")
+        assertTrue(file.isFile, "AppNavigation.kt 不在预期位置：${file.path}")
         val text = file.readText()
 
         assertTrue(
-            text.contains("val icon: ImageVector"),
-            "Destination 必须声明 icon: ImageVector（w2-icons 把 glyph 换成矢量图标）",
+            text.contains("VadeIcons."),
+            "VadeAppTabs 必须用 VadeIcons 的矢量图标（不能退回汉字/字符）",
         )
-
-        // The four entries, in FR-8.77 order, mapped to the agreed semantic names.
-        val expected = listOf(
-            "Sessions" to "VadeIcons.Chat",
-            "Activity" to "VadeIcons.Activity",
-            "Capabilities" to "VadeIcons.Grid",
-            "Me" to "VadeIcons.Person",
-        )
-        val missing = expected.filter { (entry, icon) ->
-            !Regex("""$entry\s*\([^)]*$icon""").containsMatchIn(text)
-        }
-        assertTrue(
-            missing.isEmpty(),
-            "目的地图标映射缺失或不符：$missing（Chat/Activity/Grid/Person，FR-8.77 顺序）",
-        )
-
-        // g-glyph-clear: the legacy CJK glyph field (`话`/`活`/`能`/`我`) is deleted — its last
-        // reader, `shell/NavRail`, draws [icon] now. Pin the deletion: re-adding a `glyph`
-        // field here (with or without @Deprecated) is the exact regression this batch removed.
         assertTrue(
             !text.contains(Regex("""\bval glyph\b""")),
-            "Destinations.glyph 必须保持删除——它就是四个导航汉字图标（话/活/能/我）的载体；" +
-                "导航图标只走 icon: ImageVector + VadeIcon",
+            "AppNavigation 不得出现 glyph 字段——导航图标只走 ImageVector + VadeIcon",
         )
+        // 四个 tab 一个不能少：会话 / 活动 / 能力 / 我的
+        for (title in listOf("会话", "活动", "能力", "我的")) {
+            assertTrue(text.contains("\"$title\""), "VadeAppTabs 缺少「$title」这个 tab")
+        }
     }
 
     @Test

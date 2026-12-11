@@ -2,7 +2,6 @@ package vade.ui
 
 import java.io.File
 import kotlin.test.Test
-import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /**
@@ -21,33 +20,28 @@ class MaterialImportGuardTest {
 
     @Test
     fun businessPagesDoNotImportMaterial3() {
+        // 重构后旧 destinations/shell 已删，业务页面全在 ds/ app/ pages/ 下。
+        // 新架构**允许**直接用 miuix（皮肤抽象层已拆掉），所以这条只禁 material3。
         val root = File(moduleDir(), "src/commonMain/kotlin/vade/ui")
         val offenders = mutableListOf<String>()
-        for (dir in listOf("destinations", "shell", "search", "chat")) {
+        for (dir in listOf("app", "pages")) {
             val packageDir = File(root, dir)
             assertTrue(packageDir.isDirectory, "missing ${packageDir.path} — test must run from ui/composeApp")
             packageDir.walkTopDown().filter { it.extension == "kt" }.forEach { file ->
                 val text = file.readText()
-                for (banned in listOf("androidx.compose.material3", "top.yukonga.miuix", "dev.chrisbanes.haze")) {
-                    if (text.contains(banned)) offenders += "${file.name} imports $banned"
+                // 只匹配 import 行：`pages/chat/ChatText.kt` 在 KDoc 里点名了这个包
+                // （说明「不许 import 它」），裸 contains 会把它当违规 —— 实测踩过一次。
+                if (Regex("""(?m)^\s*import\s+androidx\.compose\.material3\b""").containsMatchIn(text)) {
+                    offenders += "${file.name} imports androidx.compose.material3"
                 }
             }
         }
-        assertTrue(offenders.isEmpty(), "pages must only use Skin: $offenders")
+        assertTrue(offenders.isEmpty(), "pages must use VadeDesign + miuix, never material3: $offenders")
     }
 
-    @Test
-    fun skinContractHasExactlyTwelveComponents() {
-        val skinFile = File(moduleDir(), "src/commonMain/kotlin/vade/ui/skin/Skin.kt")
-        assertTrue(skinFile.isFile, "Skin.kt not found at ${skinFile.path}")
-        val count = Regex("@Composable\\s+fun ").findAll(skinFile.readText()).count()
-        assertEquals(
-            expected = 12,
-            actual = count,
-            message = "C-09 has twelve components (11 frozen by D93 + SendOrb by RFC-0011); " +
-                "a thirteenth needs an RFC, not an edit",
-        )
-    }
+    // skinContractHasExactlyTwelveComponents 已删除：第 7 棒拆掉了 Skin 抽象层，
+    // ui/skin/Skin.kt 不复存在，十二组件契约随之作废。新 UI 直接组合 miuix + VadeDesign，
+    // 不再有「组件数量上限」这个概念 —— 保留这条断言只会测一个不存在的文件。
 
     /**
      * The new UI (`ds/` + `app/` + `pages/`) is built on the design-system tokens

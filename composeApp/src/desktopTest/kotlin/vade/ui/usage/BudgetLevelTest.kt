@@ -4,7 +4,7 @@ import androidx.compose.ui.graphics.Color
 import vade.ui.protocol.BudgetState
 import vade.ui.protocol.BudgetUsage
 import vade.ui.protocol.UsageBudgetPayload
-import vade.ui.skin.SkinColors
+import vade.ui.ds.tokens.VadeColors
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -15,24 +15,28 @@ import kotlin.test.assertTrue
 
 /**
  * C-Activity · budget bar decisions: the 79% / 80% / 100% / 超限 tier table, contract
- * state precedence, the skin-token colour mapping, `enforce=block` surfacing and the
+ * state precedence, the design-token colour mapping, `enforce=block` surfacing and the
  * `usage.budget` notification banner.
  */
 class BudgetLevelTest {
 
     /** Every status token a distinct sentinel — the mapping must name the RIGHT token. */
-    private val colors = SkinColors(
-        primary = Color(0xFF000001),
-        onPrimary = Color(0xFF000002),
+    private val colors = VadeColors(
+        background = Color(0xFF000000),
         surface = Color(0xFF000003),
-        surfaceVariant = Color(0xFF000004),
-        onSurface = Color(0xFF000005),
-        onSurfaceVariant = Color(0xFF000006),
-        outline = Color(0xFF000007),
-        error = Color(0xFF000008),
-        onError = Color(0xFF000009),
-        warning = Color(0xFF00000A),
+        surfaceElevated = Color(0xFF000004),
+        primary = Color(0xFF000001),
+        secondary = Color(0xFF00000C),
+        danger = Color(0xFF000008),
         success = Color(0xFF00000B),
+        warning = Color(0xFF00000A),
+        onBackground = Color(0xFF000005),
+        onSurface = Color(0xFF000005),
+        onPrimary = Color(0xFF000002),
+        onDanger = Color(0xFF000009),
+        textSecondary = Color(0xFF000006),
+        textDisabled = Color(0xFF00000D),
+        divider = Color(0xFF000007),
     )
 
     // ---------------------------------------------- ② 79% / 80% / 100% / 超限 四档
@@ -70,17 +74,17 @@ class BudgetLevelTest {
     // ---------------------------------------------- ② 四档颜色
 
     @Test
-    fun tierColorsResolveFromTheRightSkinTokens() {
+    fun tierColorsResolveFromTheRightDesignTokens() {
         assertEquals(colors.primary, budgetColor(BudgetLevel.NORMAL, colors), "<80% 用强调色")
         assertEquals(colors.warning, budgetColor(BudgetLevel.WARNING, colors), "≥80% 用警告色")
-        assertEquals(colors.error, budgetColor(BudgetLevel.CRITICAL, colors), "达上限用危险色")
-        assertEquals(colors.error, budgetColor(BudgetLevel.EXCEEDED, colors), "超限用危险色")
-        assertEquals(colors.onSurfaceVariant, budgetColor(BudgetLevel.NONE, colors))
+        assertEquals(colors.danger, budgetColor(BudgetLevel.CRITICAL, colors), "达上限用危险色")
+        assertEquals(colors.danger, budgetColor(BudgetLevel.EXCEEDED, colors), "超限用危险色")
+        assertEquals(colors.textSecondary, budgetColor(BudgetLevel.NONE, colors))
         // Guard the sentinel itself: the four tiers really exercise three distinct hues
         // (CRITICAL/EXCEEDED deliberately share danger — the visual language bans a
         // fourth invented status colour; the tier is told by the「已超限」label).
         assertNotEquals(colors.primary, colors.warning)
-        assertNotEquals(colors.warning, colors.error)
+        assertNotEquals(colors.warning, colors.danger)
     }
 
     @Test

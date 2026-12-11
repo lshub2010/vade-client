@@ -8,7 +8,6 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
-import vade.ui.skin.BtnStyle
 
 /**
  * C-19 渲染期校验器（fail-closed，§7.2/§7.3）：把 `ui/page.get` 返回的原始节点树解析成

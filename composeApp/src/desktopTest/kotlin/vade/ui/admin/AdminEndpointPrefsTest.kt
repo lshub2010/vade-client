@@ -14,8 +14,8 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
-import vade.ui.skin.InMemoryPreferenceStore
-import vade.ui.skin.Preferences
+import vade.ui.platform.InMemoryPreferenceStore
+import vade.ui.platform.Preferences
 import vade.ui.testutil.IsolatedPreferencesTest
 
 /**

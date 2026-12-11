@@ -1,7 +1,6 @@
 package vade.ui.module
 
 import kotlinx.serialization.json.JsonObject
-import vade.ui.skin.BtnStyle
 
 /**
  * C-19 (RFC-0009) 模块页面的**类型化模型** — 服务端 `manifest.ui.pages[]` / `ui/page.get`
@@ -266,3 +265,12 @@ sealed interface ComponentProps {
         val state: ChipNodeState,
     ) : ComponentProps
 }
+
+/**
+ * 按钮意图（主 / 次 / 危险 / 纯文字）。
+ *
+ * 原先是皮肤契约 `vade.ui.skin.BtnStyle` 的一部分；皮肤层删除后，它只剩「模块页解析出来的
+ * 按钮该按哪种意图画」这一个职责，落在模块页自己的模型文件里。渲染侧
+ * （`ds/components/GlassButton`）按同一套语义取色，不需要知道它从哪来。
+ */
+enum class BtnStyle { Primary, Secondary, Danger, Text }

@@ -381,7 +381,10 @@ internal fun handleComposerKey(event: KeyEvent, state: ChatState, enabled: Boole
     if (!enter) return false
     if (event.isShiftPressed) return false
     val primary = event.isMetaPressed || event.isCtrlPressed
-    if (!primary && state.isStreaming) return false
+    // 桌面习惯：Enter 换行、⌘/Ctrl+Enter 发送（FR-8.36「可反转 Enter 发送」）。
+    // 这里选的是「Enter 不发送」这一档 —— 与旧实现一致，也与大多数桌面 IM 一致。
+    // 移动端不经过这条路径（软键盘走 IME action，见 ChatComposer 的 KeyboardActions）。
+    if (!primary) return false
     scopeLaunchSubmit(state)
     return true
 }

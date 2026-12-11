@@ -28,6 +28,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Switch
+import vade.ui.admin.adminUnauthorizedText
 import vade.ui.ds.tokens.VadeDesign
 import vade.ui.icon.MetaIcons
 import vade.ui.icon.VadeIcon
@@ -138,9 +139,10 @@ fun SkillsPage(
                 PageStatusCard(
                     icon = MetaIcons["lock"] ?: VadeIcons.Pending,
                     title = "未授权",
+                    // 走共享文案：两个子页各抄一份必然漂移（旧 destinations/ 时代就漂过，
+                    // 重构后又漂了一次）。hasBindEntry 必须与「这一帧真的画了按钮」同一个判据。
                     body = buildString {
-                        append("管理面凭据是独立的一套登录（Bearer），配对数据面拿不到它。")
-                        append(if (onBindAdmin != null) "点下面的按钮去绑定管理面。" else "先回到「我的」→「绑定管理面」完成绑定。")
+                        append(adminUnauthorizedText(hasBindEntry = onBindAdmin != null))
                         if (current.detail.isNotBlank()) append("（管理面原话：${current.detail}）")
                     },
                     tone = PageTone.Warning,

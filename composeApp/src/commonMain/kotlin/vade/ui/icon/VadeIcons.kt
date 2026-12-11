@@ -225,10 +225,9 @@ object VadeIcons {
     /**
      * Nav destination id → vector（FR-8.77 的四个一级目的地）。
      *
-     * C-09 冻结的 [vade.ui.skin.NavItem] 没有 icon 槽，导航渲染器只能按 id 映射；
-     * 字符串与 `vade.ui.destinations.Destination.id` 逐字对应（skin 层不得反向 import
-     * destinations 包，所以映射落在这里）。未知 id 返回 `null`，调用方落回中性
-     * [Circle] —— 绝不落回字符 glyph。
+     * 导航项只有 id 没有 icon 槽（`AppTab` 自带图标，这里是给「按 id 找图」的调用方
+     * 用的同一张表）。字符串与 `app/AppNavigation.kt` 的 `VadeAppTabs` 逐字对应；
+     * 未知 id 返回 `null`，调用方落回中性 [Circle] —— 绝不落回字符 glyph。
      */
     fun navIconOrNull(id: String): ImageVector? = when (id) {
         "sessions" -> Chat

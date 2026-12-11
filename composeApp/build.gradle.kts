@@ -26,8 +26,13 @@ plugins {
 // skipped locally: the property is set only by the CI workflow).
 //
 // B10 · `vade.src.root` 被读的那一个目录。见下面 `inputs.dir(...)`：它必须进任务输入。
+// 重构后未授权文案从 destinations/ 搬到了 pages/ 下（旧目录已删）。
+// 这里声明的是**被那条测试真读的**两个页面所在目录：
+//   pages/skills/SkillsPage.kt · pages/memory/MemoryPage.kt
+// 声明到 pages/ 一级而不是各自子目录，是因为两者分属两个目录、且这一层文件数不多，
+// 换两个 dir 声明换不来多少缓存命中，反而多两处要跟着搬家。
 val vadeUnauthorizedTextSources =
-    layout.projectDirectory.dir("src/commonMain/kotlin/vade/ui/destinations")
+    layout.projectDirectory.dir("src/commonMain/kotlin/vade/ui/pages")
 
 tasks.withType<Test>().configureEach {
     if (providers.gradleProperty("vade.excludeModulePageE2E").orNull == "true") {

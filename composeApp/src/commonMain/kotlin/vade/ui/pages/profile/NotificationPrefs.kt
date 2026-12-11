@@ -8,10 +8,10 @@ import androidx.compose.runtime.Immutable
  * 四类提醒各一个开关：审批待处理、任务完成、技能提案、失败/中断 —— 这是客户端**真正
  * 会产生提醒**的四个来源（别的一律不在设置里出现，避免「开关很多、管用的没几个」）。
  *
- * 持久化走**现有的偏好存储窄口**（`vade.ui.skin.Preferences` 的三端实现：桌面
- * `java.util.prefs`、Android SharedPreferences、Web localStorage）。但 pages 层不允许
- * import `vade.ui.skin`（C-09 纪律），所以这里只声明自己的 [PreferenceBackend] 窄口，
- * 由 `vade.ui.app` 的实现把三端存储接进来（见 `SkinPreferenceBackend`）。
+ * 持久化走**现有的偏好存储窄口**（`vade.ui.platform.Preferences` 的三端实现：桌面
+ * `java.util.prefs`、Android SharedPreferences、Web localStorage）。页面层只声明自己的
+ * [PreferenceBackend] 窄口，由 `vade.ui.app` 的实现把三端存储接进来
+ * （见 `SkinPreferenceBackend`）。
  *
  * 存储只放稳定短标识（`on` / `off`），不放文案：文案会改，键不会。读不到 / 读到不认识
  * 的值一律回落到 [NotificationSpec.default] —— 绝不猜一个"近似"的值。
@@ -67,7 +67,7 @@ val NotificationSpecs: List<NotificationSpec> = listOf(
 /**
  * 偏好存储的窄口：只回答「某个键的字符串值」。
  *
- * 与 `vade.ui.skin.PreferenceStore` 同形但**不同一接口**：pages 层不认识皮肤包，
+ * 与 `vade.ui.platform.PreferenceStore` 同形但**不同一接口**：页面层不直接依赖存储实现，
  * 接入由 `vade.ui.app` 做（`SkinPreferenceBackend`）。测试用 [InMemoryPreferenceBackend]。
  */
 interface PreferenceBackend {

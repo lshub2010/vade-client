@@ -1,6 +1,6 @@
 package vade.ui.admin
 
-import vade.ui.skin.Preferences
+import vade.ui.platform.Preferences
 
 /**
  * B6 · 管理面（`/admin/api`）地址的**唯一表示**。

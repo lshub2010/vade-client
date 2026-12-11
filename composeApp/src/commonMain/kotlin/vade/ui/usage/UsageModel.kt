@@ -11,7 +11,7 @@ import vade.ui.protocol.ModelUsage
 import vade.ui.protocol.SessionUsageGetResult
 import vade.ui.protocol.UsageBudgetPayload
 import vade.ui.protocol.VadeUsage
-import vade.ui.skin.SkinColors
+import vade.ui.ds.tokens.VadeColors
 import kotlin.math.roundToInt
 
 /**
@@ -124,14 +124,17 @@ fun budgetLevel(state: BudgetState?, used: Long, limit: Long, ratio: Double?): B
 }
 
 /**
- * Fill colour per level, resolved from public skin tokens. [BudgetLevel.NONE] maps to
- * the muted ink because nothing is drawn with it (track-only).
+ * Fill colour per level, resolved from the design-system palette. [BudgetLevel.NONE] maps
+ * to the muted ink because nothing is drawn with it (track-only).
+ *
+ * 原签名收的是旧皮肤令牌 `SkinColors`；皮肤层删除后改为 `VadeColors`，四档语义
+ * （强调 / 警告 / 危险 / 静音）一一对应，颜色本身的取值由设计系统决定。
  */
-fun budgetColor(level: BudgetLevel, colors: SkinColors): Color = when (level) {
-    BudgetLevel.NONE -> colors.onSurfaceVariant
+fun budgetColor(level: BudgetLevel, colors: VadeColors): Color = when (level) {
+    BudgetLevel.NONE -> colors.textSecondary
     BudgetLevel.NORMAL -> colors.primary
     BudgetLevel.WARNING -> colors.warning
-    BudgetLevel.CRITICAL, BudgetLevel.EXCEEDED -> colors.error
+    BudgetLevel.CRITICAL, BudgetLevel.EXCEEDED -> colors.danger
 }
 
 /** 0..1 progress fraction for the bar; `null` input (state=off) draws no bar. */

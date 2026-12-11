@@ -2,9 +2,9 @@ package vade.ui.testutil
 
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
-import vade.ui.skin.InMemoryPreferenceStore
-import vade.ui.skin.PreferenceStore
-import vade.ui.skin.Preferences
+import vade.ui.platform.InMemoryPreferenceStore
+import vade.ui.platform.PreferenceStore
+import vade.ui.platform.Preferences
 
 /**
  * P1-3 · 桌面测试一律跑在内存偏好上。
@@ -18,7 +18,7 @@ import vade.ui.skin.Preferences
  * 再把进入测试时看到的实现还回去（同一个 JVM 里的其它类不受影响）。断言「真的写了哪几对
  * 键值」用 `(Preferences.store as InMemoryPreferenceStore).snapshot()`，不读回真机。
  *
- * 限制：对象级初值（[vade.ui.skin.ThemeController] 的 `init` 里恢复主题）发生在类加载时，
+ * 限制：对象级初值（[vade.ui.platform.ThemeController] 的 `init` 里恢复主题）发生在类加载时，
  * 早于 @BeforeTest —— 需要确定性主题基线的测试自己显式赋值 `ThemeController.override`。
  */
 abstract class IsolatedPreferencesTest {
