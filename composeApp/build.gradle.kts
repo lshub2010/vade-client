@@ -157,7 +157,7 @@ kotlin {
             // compose.foundation 1.12.0，与升级后的 1.13.0 二进制不兼容（Compose 在
             // 小版本间偶有 ABI 变动）；0.9.5-rc05 是唯一声明 1.13.0 的版本。
             // rc 是当前可获得的最新；0.9.5 正式版出来后应替换并复跑全量。
-            implementation("top.yukonga.miuix.kmp:miuix-ui:0.9.5-rc05")
+            implementation("top.yukonga.miuix.kmp:miuix-ui:0.9.5-rc06")
             // w2-bottombar 的 miuix-blur（`rememberLayerBackdrop` / `Modifier.layerBackdrop` /
             // `drawBackdrop`）**已删除**：它的像素来源是挂在整窗内容 Row 上的捕获节点，
             // `LayerBackdropNode.draw` 每帧无条件 `DrawScope.record` 一次全屏 —— 空转帧、
