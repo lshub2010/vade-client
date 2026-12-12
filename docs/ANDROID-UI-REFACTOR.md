@@ -311,7 +311,185 @@ backdrop:2.0.2
 | JDK | 21.0.13.1 |
 | Gradle | 9.6.1（`/opt/gradle/gradle-9.6.1/bin/gradle`） |
 
-### 第 6 轮（待补充）
+### 第 6 轮（2026-12-12）
+
+> 「要求前端覆盖所有功能。底栏使用液态玻璃组件，整体都是 MIUIX，参考组件库的组件示例，不要自己写。顶栏要求高斯模糊，从屏幕顶端向下模糊递减，顶栏占满宽度的。会话中输入框也是悬浮液态玻璃，组件库都有示例的」
+
+| # | 约束 | 性质 |
+|---|---|---|
+| R6-1 | **前端覆盖所有功能** —— 不留占位、不留缺口 | 硬 |
+| R6-2 | **底栏 = 液态玻璃组件** | 硬 |
+| R6-3 | **整体都是 Miuix** —— 全局组件用 Miuix | 硬 |
+| R6-4 | **参考组件库的组件示例，不要自己写** —— 能用官方示例就不要自造 | 硬 |
+| R6-5 | **顶栏 = 高斯模糊，从屏幕顶端向下模糊递减，占满宽度** | 硬 |
+| R6-6 | **会话输入框 = 悬浮液态玻璃** | 硬 |
+
+#### 官方示例已核实（父代理实读源码，非凭文件名）
+
+**① 顶栏（R6-5）→ `AndroidLiquidGlass` 的 `ProgressiveBlurContent.kt`**
+
+路径：`app/src/commonMain/kotlin/com/kyant/backdrop/catalog/destinations/ProgressiveBlurContent.kt`（分支 `kmp`）
+
+**完全命中三项要求**，核心代码：
+
+```kotlin
+Box(
+    Modifier
+        .drawPlainBackdrop(
+            backdrop = backdrop,
+            shape = { RectangleShape },
+            effects = {
+                blur(4f.dp.toPx())                      // ← 高斯模糊
+                runtimeShaderEffect("AlphaMask", """
+    uniform shader content;
+    uniform float2 size;
+    layout(color) uniform half4 tint;
+    uniform float tintIntensity;
+    half4 main(float2 coord) {
+        float blurAlpha = smoothstep(size.y, size.y * 0.5, coord.y);   // ← 自上而下递减
+        float tintAlpha = smoothstep(size.y, size.y * 0.5, coord.y);
+        return mix(content.eval(coord) * blurAlpha, tint * tintAlpha, tintIntensity);
+    }""", "content") {
+                    setFloatUniform("size", size.width, size.height)
+                    setColorUniform("tint", tintColor)
+                    setFloatUniform("tintIntensity", 0.8f)
+                }
+            }
+        )
+        .height(128f.dp)
+        .fillMaxWidth(),                                 // ← 占满宽度
+    contentAlignment = Alignment.Center
+) { ... }
+```
+
+⇒ `blur(4.dp)` + `smoothstep(size.y, size.y*0.5, coord.y)`（y 从底到顶逐渐减弱）+ `fillMaxWidth()` + `RectangleShape`（无圆角、贴边）。
+
+**② 底栏（R6-2）→ `AndroidLiquidGlass` 的 `LiquidBottomTabs.kt`**
+
+路径：`app/src/commonMain/kotlin/com/kyant/backdrop/catalog/components/LiquidBottomTabs.kt`
+
+实读 import 证实用到：`drawBackdrop` / `effects.blur` / `effects.lens`（真折射）/ `effects.vibrancy` / `backdrops.rememberLayerBackdrop` / `rememberCombinedBackdrop` / `highlight.Highlight` / `shadow.InnerShadow` / `shadow.Shadow` / `shapes.Capsule` / `DampedDragAnimation` / `InteractiveHighlight` / `Animatable` + `spring` + `snapshotFlow`（可拖拽）。
+
+配套还有 `LiquidBottomTab.kt`（单个 tab）、`LiquidButton.kt` / `LiquidSlider.kt` / `LiquidToggle.kt`。
+
+**③ 输入框（R6-6）→ Miuix 的 `GlassTextFieldDemo.kt`**
+
+路径：`docs/demo/src/commonMain/kotlin/GlassTextFieldDemo.kt`
+
+```kotlin
+import top.yukonga.miuix.kmp.glass.GlassTextField   // ← Miuix 自带玻璃输入框
+
+GlassTextField(state = usernameState, label = "Username")
+GlassTextField(state = placeholderState, label = "Input something...", useLabelAsPlaceholder = true)
+```
+
+#### Miuix 官方示例全清单（73 个 `*Demo.kt`，`docs/demo/src/commonMain/kotlin/`）
+
+**Glass 系列（15 个，直接可用）**：`GlassBottomSheetDemo` / `GlassCardDemo` / `GlassDialogDemo` / `GlassDropdownPopupDemo` / `GlassDropdownPreferenceDemo` / `GlassFloatingActionButtonDemo` / `GlassFloatingToolbarDemo` / `GlassIconButtonDemo` / `GlassNavigationBarDemo` / `GlassNavigationRailDemo` / `GlassPopupDemo` / `GlassSearchOverlayDemo` / `GlassSecondaryPopupDemo` / `GlassTabRowDemo` / `GlassTextFieldDemo` / `GlassTopAppBarDemo` / `GlassTransformPopupDemo`
+
+**基础组件**：`BasicComponentDemo` / `ButtonDemo` / `CardDemo` / `CheckboxDemo` / `DividerDemo` / `IconButtonDemo` / `IconDemo` / `ProgressIndicatorDemo` / `RadioButtonDemo` / `SliderDemo` / `SwitchDemo` / `TextDemo` / `TextFieldDemo` / `BadgeDemo` / `SurfaceDemo` / `TooltipDemo` / `SnackbarDemo` / `NumberPickerDemo` / `ColorPaletteDemo` / `ColorPickerDemo`
+
+**导航/骨架**：`ScaffoldDemo` / `TopAppBarDemo` / `NavigationBarDemo` / `NavigationRailDemo` / `NavExpandDemo` / `TabRowDemo` / `BreadcrumbBarDemo` / `SmallTitleDemo` / `FloatingActionButtonDemo` / `FloatingToolbarDemo` / `SearchBarDemo` / `PullToRefreshDemo`
+
+**Preference 系列**：`ArrowPreferenceDemo` / `CheckboxPreferenceDemo` / `RadioButtonPreferenceDemo` / `SwitchPreferenceDemo` / `OverlayDropdownPreferenceDemo` / `OverlaySpinnerPreferenceDemo` / `WindowDropdownPreferenceDemo` / `WindowSpinnerPreferenceDemo` / `GlassDropdownPreferenceDemo`
+
+**浮层（Overlay / Window 两套）**：`OverlayBottomSheetDemo` / `OverlayDialogDemo` / `OverlayDropdownMenuDemo` / `OverlayListPopupDemo` / `OverlayCascadingListPopupDemo` / `OverlayIconDropdownMenuDemo` / `OverlayIconCascadingDropdownMenuDemo` / `WindowBottomSheetDemo` / `WindowDialogDemo` / `WindowDropdownMenuDemo` / `WindowListPopupDemo` / `WindowCascadingListPopupDemo` / `WindowIconDropdownMenuDemo` / `WindowIconCascadingDropdownMenuDemo`
+
+#### AndroidLiquidGlass 官方示例全清单（14 个 `*Content.kt`，`catalog/destinations/`）
+
+`AdaptiveLuminanceGlassContent` / `BottomTabsContent` / `ButtonsContent` / `ControlCenterContent` / `DialogContent` / `GlassPlaygroundContent` / `HomeContent` / `LazyScrollContainerContent` / `LockScreenContent` / `MagnifierContent` / `ProgressiveBlurContent` / `ScrollContainerContent` / `SliderContent` / `ToggleContent`
+
+**backdrop 库核心 API**（`backdrop/src/commonMain/kotlin/`）：`Backdrop` / `LayerBackdrop` / `CombinedBackdrop` / `CanvasBackdrop` / `EmptyBackdrop` / `Blur` / `Lens` / `ColorFilter` / `Highlight` / `InnerShadow` / `Shadow` / `Outline` / `RenderEffect` / `RuntimeShader` / `Shaders` / `ShapeProvider` / `LayerRecorder` / `DrawBackdropModifier` / `InverseLayerScope`
+
+#### 「覆盖所有功能」的基准（R6-1）
+
+验收基准表：`batch-results/ui-feature-inventory.md`（81KB / 1,042 行，A–O 十四类），逐项标 `已实现 / 已实现但有缺陷 / 文档有·客户端缺 / core有·客户端缺 / 占位`。
+
+**重构纪律**（该表已写明）：
+- `已实现` = **必须原样保留**
+- `已实现但有缺陷` = 保留现有能力并补齐缺口
+- `文档有·客户端缺` / `core有·客户端缺` = **本轮必须新增**
+- `占位` = 不得伪装成已完成
+
+⇒ R6-1「覆盖所有功能」= 上述五类全部落到 `已实现`，**无占位残留**。实施前须把该表逐项转成可勾验清单。
+
+### 第 7 轮（2026-12-12）
+
+> 「那个液态玻璃的尽量都用 AndroidLiquidGlass 的，这个又全套的折射盒动效」
+>
+> 澄清追问：「不是输入框示例，是组件直接套上去」
+
+| # | 约束 | 性质 |
+|---|---|---|
+| R7-1 | **液态玻璃一律优先用 AndroidLiquidGlass（backdrop）** | 硬（**修正 R6-6**） |
+| R7-2 | 理由：backdrop 有**全套折射 + 动效** | 依据 |
+| R7-3 | 做法 = **把 backdrop 玻璃底座直接套在 Miuix 组件上**（不是找「输入框示例」） | 硬 |
+
+#### ⚠ 修正第 6 轮的输入框方案
+
+第 6 轮我指向 Miuix `GlassTextField`（`GlassTextFieldDemo.kt`）—— **按第 7 轮改为 backdrop 套 Miuix 组件**。
+
+**理由（父代理实读源码核实）**：
+
+| 项 | 事实 |
+|---|---|
+| backdrop 官方封装组件 | **只有 5 个**：`LiquidBottomTab` / `LiquidBottomTabs` / `LiquidButton` / `LiquidSlider` / `LiquidToggle` |
+| backdrop 有输入框组件吗 | **没有**（全仓 grep `textfield|input|edittext|search` 零命中） |
+| Miuix glass 底层 | **不是 backdrop** —— 是自研的 `miuix-glass`，依赖 `miuix-blur` + `miuix-material`，实现 `glassPanel`/`glass`/`glassShadow`/`glassSurface`，**无折射透镜** |
+| backdrop 玻璃底座 API | `Modifier.drawBackdrop(backdrop, shape, effects, layerBlock, …)` —— **可套在任意 Composable 上** |
+
+⇒ 结论：**Miuix 的 `Glass*` 系列不要用**（它是另一套玻璃实现，没有折射）。液态玻璃统一走 backdrop；Miuix 只提供**非玻璃**的组件骨架（`TextField` / `Card` / `Scaffold` / `TopAppBar` / `Preference` 等），再由 backdrop 套上玻璃底座。
+
+#### 「套上去」的 API（父代理实读 `DrawBackdropModifier.kt`）
+
+```kotlin
+fun Modifier.drawBackdrop(
+    backdrop: Backdrop,
+    shape: () -> Shape,
+    effects: BackdropEffectScope.() -> Unit,
+    layerBlock: (GraphicsLayerScope.() -> Unit)? = null,
+    exportedBackdrop: LayerBackdrop? = null,
+    onDrawBehind: (DrawScope.() -> Unit)? = null,
+    onDrawBackdrop: DrawScope.(drawBackdrop: DrawScope.() -> Unit) -> Unit = DefaultOnDrawBackdrop,
+    onDrawSurface: (DrawScope.() -> Unit)? = null,
+    onDrawFront: (DrawScope.() -> Unit)? = null
+): Modifier
+```
+
+**折射三件套**（`effects` 块内，来自 `LiquidButton.kt` 实读）：
+
+```kotlin
+effects = {
+    vibrancy()                        // 鲜艳度
+    blur(2f.dp.toPx())                // 高斯模糊
+    lens(12f.dp.toPx(), 24f.dp.toPx())  // 真折射透镜（尺寸, 折射高度）
+}
+```
+
+**动效核心**（`catalog/utils/`，实读）：
+
+| 类 | 作用 | 关键实现 |
+|---|---|---|
+| `InteractiveHighlight` | 按压/落点高光 | `spring(0.5f, 300f, 0.001f)` + `Animatable` + `RuntimeShader` + `pointerInput`；暴露 `pressProgress` / `offset` |
+| `DampedDragAnimation` | 阻尼拖拽 | `spring(1f, 1000f, visibilityThreshold)` + `MutatorMutex` + `VelocityTracker` + `snapshotFlow` |
+| `layerBlock` | 按压联动 | 由 `pressProgress` 驱动 scale / 折射增强 / 底色加深 / 落点高光 |
+
+⇒ 「全套折射和动效」= `lens` 真折射 + `vibrancy` + `blur` + `InteractiveHighlight` 按压高光 + `DampedDragAnimation` 拖拽，**全部由 backdrop 提供，不需要自己写**。
+
+#### 套用模式（本轮口径）
+
+| 目标 | Miuix 骨架 | backdrop 套用 |
+|---|---|---|
+| **底栏** | — | 直接用官方 `LiquidBottomTabs` + `LiquidBottomTab` |
+| **顶栏** | `TopAppBar` 内容 | `drawPlainBackdrop` + `blur` + `runtimeShaderEffect("AlphaMask")` 渐变遮罩 + `RectangleShape` + `fillMaxWidth()` |
+| **输入框** | `TextField`（**非** `GlassTextField`） | `drawBackdrop` + `Capsule` + `vibrancy/blur/lens` + `InteractiveHighlight` |
+| 按钮 | — | 官方 `LiquidButton` |
+| 开关 / 滑块 | — | 官方 `LiquidToggle` / `LiquidSlider` |
+| 卡片 / 弹层 / 抽屉 | `Card` / `Scaffold` 等 | `drawBackdrop` + 对应 shape |
+
+⚠ 仍遵守 R6-4「参考组件库示例，不要自己写」：能用官方 5 个 `Liquid*` 组件就直接用；需要玻璃但官方没封装的（如输入框、顶栏），**只写「套用」那几行**（`drawBackdrop` + effects + 动效类），不自造玻璃渲染管线。
+
+### 第 8 轮（待补充）
 
 _（等用户补充）_
 
@@ -408,3 +586,6 @@ _（未开始。需求收齐 + Q1–Q5 裁决后填写：范围 / 功能 / 方�
 | 2026-12-12 | 第 3 轮 | 裁决 Q-A～Q-D：抛弃 21 文件未提交改动（已备份可还原）/ 归档 Handoff / 三端各自实现 / 分支名沿用；父代理执行完毕（§1.8），建三分支（§1.9），Q1 与 Q5 标为已决 |
 | 2026-12-12 | 第 4 轮 | 验收标准 = 代码能跑 + 子代理读代码审视觉美观性（不要求截图/实机）；`delegation.model` 改为 `auto/minimax-m4`（provider/base_url/api_mode 与主模型一致）；Q4 标为已决 |
 | 2026-12-12 | 第 5 轮 | 技术栈定稿：Miuix `0.9.5-rc06` + AndroidLiquidGlass（`backdrop`）`2.0.2` + `shapes` `1.2.1`，版本全部升到最新；经 Maven Central `.module` 元数据核实依赖与 Android 变体；**修正 §1 旧判断——本机确有 Android SDK**（`/opt/android-sdk`，有 `android-37.2`，缺 `build-tools;37.0.0`）；Q2 标为已决 |
+| 2026-12-12 | 第 5 轮落地 | `miuix-ui` rc05→rc06 已改（`composeApp/build.gradle.kts:160`）；补装 `build-tools;37.0.0` + 写 `local.properties`（gitignore 覆盖）；**探针绿**：`assembleDebug` BUILD SUCCESSFUL in 7m18s，APK 29,643,265 字节 @ 20:58:27，rc06 Android AAR 确认落盘参与构建 |
+| 2026-12-12 | 第 6 轮 | 视觉要求：覆盖所有功能 / 底栏液态玻璃 / 整体 Miuix / **参考官方示例不自造** / 顶栏高斯模糊自上而下递减且占满宽 / 输入框悬浮液态玻璃。父代理实读两库示例源码核实：`ProgressiveBlurContent.kt`（顶栏三项要求全命中）、`LiquidBottomTabs.kt`（底栏）、`GlassTextFieldDemo.kt`（输入框）；已录入 Miuix 73 个 Demo + backdrop 14 个 Content 全清单 |
+| 2026-12-12 | 第 7 轮 | **修正第 6 轮输入框方案**：液态玻璃一律用 AndroidLiquidGlass（backdrop），**Miuix `Glass*` 系列不用**（实读确认它是自研 `miuix-glass` + `miuix-blur`，无折射透镜）。backdrop 官方只封装 5 个 `Liquid*` 组件且**无输入框**，故做法 = 把 `drawBackdrop` 玻璃底座**直接套在 Miuix 非玻璃组件上**；已录入 `drawBackdrop` 完整签名、折射三件套（`vibrancy`/`blur`/`lens`）、动效核心（`InteractiveHighlight`/`DampedDragAnimation`）与套用模式表 |
