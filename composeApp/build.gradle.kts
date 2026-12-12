@@ -161,10 +161,13 @@ kotlin {
             // `api`, not `implementation`: UI state types from core appear in this
             // module's own public signatures (page sources, VadeApp parameters).
             api(project(":core"))
-            implementation(compose.runtime)
-            implementation(compose.foundation)
-            implementation(compose.ui)
-            implementation(compose.material3)
+            // `api`, not `implementation`: :androidApp's `MainActivity` composes the shell
+            // directly (`Modifier` / `Box` / `isSystemInDarkTheme` / `remember`), so these
+            // artifacts must be on the application module's compile classpath.
+            api(compose.runtime)
+            api(compose.foundation)
+            api(compose.ui)
+            api(compose.material3)
             // U2 · miuix skin. Version + matrix come straight from spike/miuix/versions.lock.md:
             // 0.9.4 is the newest stable, compiled against Kotlin 2.4.20 / CMP 1.12.0 (both
             // already pinned in the root build), and its four Android AARs declare
