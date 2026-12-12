@@ -571,9 +571,178 @@ _（等用户补充）_
 
 ---
 
-## 4. 实施方案（需求收齐后由父代理整理，**待填**）
+## 4. 实施方案
 
-_（未开始。需求收齐 + Q1–Q5 裁决后填写：范围 / 功能 / 方案 / 依赖 / 分棒 / 测试交付）_
+> 整理时间：2026-12-12 ｜ 整理者：父代理 ｜ 依据：§2 七轮需求 + §1 现算基线 + §3 已决裁决
+> **状态：待用户确认。确认前不改任何源码。**
+
+### 4.1 范围
+
+| 项 | 内容 |
+|---|---|
+| **本次做** | Android 端前端界面全量重写，落在分支 `android-rewrite` |
+| **不动** | 后端 core（`lshub2010/Vade`）；`main` 分支整体（旧 UI 原样保留作回退基线） |
+| **不重写** | 纯逻辑层 **29,889 行**（见 §4.3）—— 协议 / 数据源 / 状态机 / 绑定流程 |
+| **重写** | UI 绑定层 **14,314 行** + 新增 53 条缺口功能 |
+| **后做** | `desktop-rewrite` / `web-rewrite`（各自独立实现，不搬 Android 代码） |
+
+### 4.2 技术栈（已定稿，探针已绿）
+
+| 用途 | 库 | 版本 | Maven 坐标 |
+|---|---|---|---|
+| 基础组件 | Miuix | `0.9.5-rc06` | `top.yukonga.miuix.kmp:miuix-ui` |
+| 液态玻璃 | AndroidLiquidGlass | `2.0.2` | `io.github.kyant0:backdrop` |
+| 形状 | shapes | `1.2.1` | `io.github.kyant0:shapes` |
+| Kotlin / Compose MP / AGP / Gradle | | `2.5.0` / `1.13.0` / `9.5.1` / `9.6.1` | |
+
+**玻璃口径（R7）**：液态玻璃**一律 backdrop**；**Miuix `Glass*` 系列不用**（自研 `miuix-glass`，无折射）。Miuix 只提供非玻璃组件骨架，backdrop 用 `drawBackdrop` 套上去。
+
+### 4.3 删留边界（Q3 裁决依据 —— 现算数字）
+
+父代理按「是否 import `androidx.compose.{ui,foundation,material,animation}`」逐文件判定：
+
+| 目录 | UI 绑定（重写） | 纯逻辑（复用） | 处置 |
+|---|---|---|---|
+| `pages` | 8,299 / 21 文件 | 3,883 / 17 文件 | UI 重写；`*Source.kt` / `Real*.kt` 复用 |
+| `ds` | 2,050 / 14 | 46 / 2 | **整层重写**（改用 Miuix + backdrop） |
+| `app` | 2,046 / 7 | 268 / 3 | UI 重写；`BackStack.kt` 复用 |
+| `chat` | **595 / 3** | **4,618 / 13** | **只重写 3 个文件**：`MarkdownView` / `FollowScroll` / `ChatViewport`；`ChatState.kt`(2,306) 等 13 个状态机原样复用 |
+| `icon` | 524 / 4 | 0 | 重写（换 Miuix 图标体系） |
+| `usage` | 413 / 1 | 238 / 1 | UI 重写 |
+| `subagent` | 146 / 1 | 389 / 3 | UI 重写 |
+| `component` | 146 / 2 | 0 | 重写（insets） |
+| `meta` | 59 / 1 | 1,271 / 6 | `MetaColors.kt` 重写 |
+| `platform` | 36 / 1 | 59 / 1 | `VadeFonts.kt` 重写 |
+| `data` | **0** | 5,619 / 20 | ✅ **完全不动** |
+| `protocol` | **0** | 5,734 / 12 | ✅ **完全不动** |
+| `admin` | **0** | 4,389 / 10 | ✅ **完全不动** |
+| `module` | **0** | 2,474 / 8 | ✅ **完全不动** |
+| `search` | **0** | 720 / 4 | ✅ **完全不动** |
+| `model` | **0** | 181 / 1 | ✅ **完全不动** |
+| **合计** | **14,314** | **29,889** | |
+
+⇒ **好消息**：真正要重写的只有 14,314 行（占 32%），68% 是可复用逻辑。`chat/` 尤其乐观 —— 5,213 行里只有 595 行绑了 UI。
+
+⚠ **红线**：用户不容忍删除既有内容（已违反两次）。上表「重写」= **在 `android-rewrite` 分支上新建 Android 专属实现**，`main` 上的旧代码一律不删。
+
+### 4.4 功能覆盖（R6-1「覆盖所有功能」）
+
+**验收基准**：`batch-results/ui-feature-inventory.md` —— **340 条**验收项，父代理已按真实格式解析复核：
+
+| 状态 | 条数 | 处置 |
+|---|---|---|
+| `已实现` | **274** | **必须原样保留**（行为等价） |
+| `已实现但有缺陷` | **13** | 保留能力 + 补齐缺口 |
+| `文档有·客户端缺` | **36** | **本轮必须新增** |
+| `core有·客户端缺` | **10** | **本轮必须新增** |
+| `占位` | **7** | 不得伪装成已完成；落地或明确裁决 |
+| **待补合计** | **53** | |
+
+**53 条待补分布**（按验收表分类）：
+
+| 类 | 待补 | 主要内容 |
+|---|---|---|
+| CHAT | **12** | 引用回复 / 多工具聚合 / 长消息折叠 / 代码块复制+GFM表格 / 审批60s倒计时+全局浮层 / Enter发送策略 / 附件采集+校验+排序 / 离线outbox / 模型不支持提示 / 语音输入 |
+| GAP | 8 | 消息复制 / 顶栏提案徽标 / 活动badge / 语音 / 4 个占位（`GlassNavBar` / `SessionMetaHost` / 活动页三态 / 能力页技能记忆） |
+| ACT | 7 | 任务列表+进度+取消 / 最近失败 / 日志尾部200行 / 任务历史50条 / 完成通知badge / 子代理树 / 子代理详情 |
+| SHELL | 6 | 右面板内容 / 600–839保底栏 / 桌面六快捷键 / 最小窗口960×640 / 技能提案徽标 / 活动badge |
+| PRO | 4 | 设备列表+吊销 / E2E标识 / 通知四开关 / 诊断导出 |
+| PLAT | 3 | 分屏+200%字号 / Web只读横幅 / 流式读屏播报 |
+| SESS | 2 | 会话导出（MD/JSON）/ 标记未读 |
+| SKL | 2 | 技能详情四段+diff / 安装 preview→approve |
+| SRCH | 2 | 远端 `session/search` 接线 / 会话内全文查找 |
+| CAP | 2 | 技能占位卡 / 记忆占位卡 |
+| AB / DET / MEM / MOD / SKIN | 各 1 | 设备吊销 / 会话内子代理入口 / `MEMORY_FULL` 解释 / 高级参数 / glass 注册可选 |
+
+⚠ **桌面/Web 专属项**（SHELL-37 桌面快捷键、SHELL-38 最小窗口、PLAT-14 Web 横幅）在 Android 端**不适用** ⇒ 归入 `desktop-rewrite` / `web-rewrite`，本轮不实现（需在验收清单里标注归属）。
+
+### 4.5 视觉规范（R6 / R7）
+
+| 部位 | 实现方式 | 官方示例出处 |
+|---|---|---|
+| **底栏** | 官方 `LiquidBottomTabs` + `LiquidBottomTab`（可拖拽 + 折射） | `catalog/components/LiquidBottomTabs.kt` |
+| **顶栏** | `drawPlainBackdrop` + `blur(4.dp)` + `runtimeShaderEffect("AlphaMask")` 渐变遮罩（`smoothstep(size.y, size.y*0.5, coord.y)` 自上而下递减）+ `RectangleShape` + `fillMaxWidth()` | `catalog/destinations/ProgressiveBlurContent.kt` |
+| **输入框** | Miuix `TextField`（**非** `GlassTextField`）+ `drawBackdrop` + `Capsule` + `vibrancy/blur/lens` + `InteractiveHighlight` | 套用模式见 §2 第 7 轮 |
+| 按钮 / 开关 / 滑块 | 官方 `LiquidButton` / `LiquidToggle` / `LiquidSlider` | `catalog/components/` |
+| 其余组件 | Miuix 非玻璃组件（`Card` / `Scaffold` / `TopAppBar` / `Preference` / 浮层系列） | `docs/demo/src/commonMain/kotlin/*Demo.kt`（73 个） |
+
+**设计纪律**：
+- 颜色 / 间距 / 字号 / 圆角 **全部走 token**，页面禁写字面量（前 12 棒最大教训）
+- **单一强调色**，占屏 ≤10%
+- **UI 表面不用装饰性渐变**（功能性渐隐遮罩保留）
+- 玻璃**只用于控制层**（导航栏 / 底栏 / 弹层 / 菜单 / HUD），内容层（列表卡片 / 消息气泡）不用
+- 图标必须矢量（Miuix 图标体系），禁用字符 / emoji
+- 动效遵守 emil：<300ms、ease-out、禁 `scale(0)`、尊重 reduced-motion
+- 每页 **6 态齐全**：Loading / Failed可重试 / Failed不支持(`-32601` 无重试按钮) / Empty / Unpaired×2 / 正常
+
+**必须保留的既有约定**（前 12 棒踩出来的，不重新发明）：
+- 未授权文案走共享函数 `adminUnauthorizedText(hasBindEntry)`
+- 「失败 ≠ 空 ≠ 不支持」第三态
+- 记忆页只做 core 真实支持的三个动作（promote / archive 必带 reason / restore）
+- `connected` 只认 `Connected`
+- 返回栈层序：层栈 → 页栈 → 交还系统
+
+### 4.6 分棒计划
+
+技能硬规矩：**每棒 3–4 个文件上限、120 次工具调用**；一棒一主题；**代码先 commit 再写报告**；worktree 隔离；子代理不 push 不开 PR。
+
+| 棒 | 主题 | 范围 | 依赖 | 产出 |
+|---|---|---|---|---|
+| **A0** | 架构拆分 | `com.android.application` 与 KMP 混在同一模块（AGP 9 已警告，AGP 10 移除绕过开关）⇒ 拆 `core/`（KMP library）+ `androidApp/` | — | 骨架能编译 |
+| **A1** | 设计系统底座 | token + 主题 + backdrop 玻璃封装（`GlassSurface` 单一底座）+ 动效常量 + 三端降级 `platformBackdropSupported()` | A0 | 展厅可看 |
+| **A2** | 应用外壳 | 导航 / 顶栏（渐进模糊占满宽）/ 底栏（`LiquidBottomTabs`）/ 返回栈 / 四档断点 | A1 | 壳能跑通 |
+| **A3** | 会话列表 + 详情 | 列表 / 分组 / 长按菜单 / 6 态横幅 | A1,A2 | — |
+| **A4** | 聊天页 | 14 种行形态 / 输入框（backdrop 套 Miuix `TextField`）/ 滚动锚点 | A1,A2,A3 | 最复杂 |
+| **A5** | 其余主页面 | 活动 / 能力 / 我的 + 子页 | A1,A2 | — |
+| **A6** | 接线 | 五个页面接真 core 数据源（复用 `data/` + `protocol/` + `chat/` 状态机） | A3–A5 | R1-4 |
+| **A7** | 补 53 条缺口 | 按 §4.4 分布分批（CHAT 12 / GAP 8 / ACT 7 / SHELL 6 …） | A6 | R6-1 |
+| **A8** | 测试 + 收口 | Android 单测 / 视觉审核 / 全量验证 | 全部 | — |
+
+**并行策略**：A3 / A4 / A5 在 A2 完成后可并行（各用独立 worktree）；A7 按分类拆多棒并行。并发上限 6，实际跑 4–6 路。**A0 必须先做**（架构不拆，后面全白做）。
+
+### 4.7 验收标准（R4）
+
+| # | 标准 | 证据 |
+|---|---|---|
+| ① | **代码能跑** | 本机 `assembleDebug` 出 APK（已验证可行：探针 7m18s 绿，APK 29,643,265 字节）+ CI 三端编译绿 + 单测通过 |
+| ② | **视觉美观性** | 只读子代理（`auto/minimax-m4`）**读代码**审核，给 `文件:行号` 级意见。**不要截图/实机** |
+
+**报告纪律**：不得声称「看起来对不对」「界面好看」—— 只能声称「编译通过、测试通过」+ 子代理的代码级评审意见。
+
+**视觉审核口径**：token 无字面量 / 层次靠表面色差+1dp描边 / emil 动效时长缓动 / 玻璃只用于控制层 / 图标矢量 / 无装饰性渐变 / 单一强调色 / 每页 6 态齐全。
+
+### 4.8 风险与前置
+
+| 风险 | 应对 |
+|---|---|
+| **AGP 9 与 KMP 同模块**（已警告） | A0 优先拆模块，否则 AGP 10 会移除绕过开关 |
+| **53 条缺口里有 core 侧依赖**（`task/*` / `subagent/message` / `session/search` / `/admin/api/devices`） | 先核 core 契约是否真有这些方法，再排期；core 不动（R1-3）⇒ 只做客户端消费 |
+| **CHAT 12 条缺口最重**（附件采集/校验/排序、离线 outbox、语音） | 拆成独立棒，不与聊天页主体混做 |
+| **玻璃在旧 Android 降级** | `platformBackdropSupported()` 单点判定；不支持时降级为「半透明纯色 + 1dp 描边 + 顶部高光」，不崩不白屏 |
+| **1,376 处 `@Test` 处置未定** | 实施时补：逻辑层测试应原样保留（`data`/`protocol`/`chat` 未改动）；UI 测试随新界面重写 |
+| **`main` 上 PR #44 的 CI failure** | 与本次重构无关，A0 开工时顺手查清 |
+
+### 4.9 交付（按技能规矩）
+
+```
+方案确认 → 派棒（worktree 隔离）→ 每棒自测 + commit（不 push）
+→ 两轮独立只读审查（规格 + 产物）→ 父代理亲自复验
+→ 全量 test → package → git diff --check → git status
+→ 才 push / 开 PR
+```
+
+- **未经用户明确要求不提交、不推送、不部署**
+- 一个 PR 只做一件事；合并由仓库 owner 做，我们不自行合并
+- 每轮完成后更新本文档 §5 变更记录
+
+### 4.10 待用户确认
+
+| # | 问题 | 建议 |
+|---|---|---|
+| 1 | 上述分棒顺序（先 A0 拆架构）是否认可？ | 建议按此 |
+| 2 | 53 条缺口是否**全部**本轮补齐？其中桌面/Web 专属 3 条（SHELL-37/38、PLAT-14）建议归入另两支 | 建议全部，桌面/Web 除外 |
+| 3 | `haze`（`dev.chrisbanes.haze`）在技术栈定稿后是否移除？ | 建议移除（backdrop 已覆盖，且 `Glass*` 不用）—— **属删既有依赖，需你明确确认** |
+| 4 | 1,376 处 `@Test` 处置：逻辑层保留 + UI 层重写？ | 建议如此 |
 
 ---
 
@@ -589,3 +758,4 @@ _（未开始。需求收齐 + Q1–Q5 裁决后填写：范围 / 功能 / 方�
 | 2026-12-12 | 第 5 轮落地 | `miuix-ui` rc05→rc06 已改（`composeApp/build.gradle.kts:160`）；补装 `build-tools;37.0.0` + 写 `local.properties`（gitignore 覆盖）；**探针绿**：`assembleDebug` BUILD SUCCESSFUL in 7m18s，APK 29,643,265 字节 @ 20:58:27，rc06 Android AAR 确认落盘参与构建 |
 | 2026-12-12 | 第 6 轮 | 视觉要求：覆盖所有功能 / 底栏液态玻璃 / 整体 Miuix / **参考官方示例不自造** / 顶栏高斯模糊自上而下递减且占满宽 / 输入框悬浮液态玻璃。父代理实读两库示例源码核实：`ProgressiveBlurContent.kt`（顶栏三项要求全命中）、`LiquidBottomTabs.kt`（底栏）、`GlassTextFieldDemo.kt`（输入框）；已录入 Miuix 73 个 Demo + backdrop 14 个 Content 全清单 |
 | 2026-12-12 | 第 7 轮 | **修正第 6 轮输入框方案**：液态玻璃一律用 AndroidLiquidGlass（backdrop），**Miuix `Glass*` 系列不用**（实读确认它是自研 `miuix-glass` + `miuix-blur`，无折射透镜）。backdrop 官方只封装 5 个 `Liquid*` 组件且**无输入框**，故做法 = 把 `drawBackdrop` 玻璃底座**直接套在 Miuix 非玻璃组件上**；已录入 `drawBackdrop` 完整签名、折射三件套（`vibrancy`/`blur`/`lens`）、动效核心（`InteractiveHighlight`/`DampedDragAnimation`）与套用模式表 |
+| 2026-12-12 | **方案整理** | 父代理写完 §4 实施方案（10 小节）。关键现算结论：① 删留边界 —— 逐文件判定 import，**UI 绑定仅 14,314 行（32%）要重写，纯逻辑 29,889 行（68%）可复用**；`chat/` 5,213 行里只有 595 行绑 UI（`MarkdownView`/`FollowScroll`/`ChatViewport`），`ChatState.kt` 2,306 行原样复用。② 功能覆盖 —— 按真实格式解析验收表复核 **340 条 = 274 已实现 + 13 有缺陷 + 36 文档缺 + 10 core缺 + 7 占位（待补 53）**，并列出 53 条逐条明细。③ 分棒 A0–A8（A0 拆架构必须先做）。**待用户确认 4 项，未确认前不改源码** |
