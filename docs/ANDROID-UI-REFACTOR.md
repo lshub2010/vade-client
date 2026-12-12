@@ -248,7 +248,70 @@ hermes config set delegation.model auto/minimax-m4
 
 ⚠ 该配置**只对之后新派的子代理生效**，对已在跑的无影响。
 
-### 第 5 轮（待补充）
+### 第 5 轮（2026-12-12）
+
+> 「我需要你使用 Miuix 组件库最新版和 AndroidLiquidGlass 组件库（都能在 github 找到，仓库名就是这个）」
+>
+> 追问「直接全部升掉」→ **版本全部升到最新，不做保守取舍**。
+
+| # | 约束 | 性质 |
+|---|---|---|
+| R5-1 | 组件库 = **Miuix 最新版** + **AndroidLiquidGlass 最新版** | 硬 |
+| R5-2 | **版本全部升到最新**（用户明确「直接全部升掉」） | 硬 |
+
+**核实结果（对着 Maven Central 发布物核，非印象）**：
+
+| 库 | GitHub 仓 | 最新版 | 发布日 | Maven 坐标 | star |
+|---|---|---|---|---|---|
+| Miuix | `compose-miuix-ui/miuix` | **`0.9.5-rc06`** | 2026-12-10 | `top.yukonga.miuix.kmp:miuix-ui` | 1,933 |
+| AndroidLiquidGlass | `Kyant0/AndroidLiquidGlass` | **`2.0.2`** | 2026-12-02 | `io.github.kyant0:backdrop` | 5,064 |
+
+⚠ **`AndroidLiquidGlass` 的发布物名是 `backdrop`**（仓库名 ≠ 坐标名）；配套形状库 `io.github.kyant0:shapes:1.2.1`。
+
+**从 `.module` 元数据读出的依赖声明**：
+
+```
+miuix-ui:0.9.5-rc06
+  ├─ org.jetbrains.compose.foundation:foundation:1.13.0
+  ├─ org.jetbrains.kotlin:kotlin-stdlib:2.5.0
+  ├─ androidx.navigationevent:navigationevent-compose:1.2.0
+  └─ org.jetbrains.compose.material3:material3-window-size-class:1.13.0
+
+backdrop:2.0.2
+  ├─ org.jetbrains.kotlin:kotlin-stdlib:2.4.21
+  ├─ org.jetbrains.compose.foundation:foundation:1.13.0
+  ├─ org.jetbrains.compose.ui:ui:1.13.0
+  └─ io.github.kyant0:shapes:1.2.1
+```
+
+**Android 变体存在性已核**：`miuix-ui` 有 `androidApiElements-published` / `androidRuntimeElements-published`；`backdrop` 有 `androidApiElements-published` / `androidRuntimeElements-published` / `desktopApiElements` / `wasmJsApiElements`。
+
+**当前仓内矩阵 vs 升级后**（`android-rewrite` @ `af0e6c8`）：
+
+| 项 | 现状 | 目标 | 动作 |
+|---|---|---|---|
+| `miuix-ui` | `0.9.5-rc05` | **`0.9.5-rc06`** | ⬆ 升级 |
+| `backdrop` | `2.0.2` | `2.0.2` | ✅ 已是最新 |
+| `shapes` | `1.2.1` | `1.2.1` | ✅ 已是最新 |
+| Kotlin | `2.5.0` | `2.5.0` | ✅ 已满足 rc06 的 stdlib 2.5.0 要求 |
+| Compose MP | `1.13.0` | `1.13.0` | ✅ 已是最新 |
+| AGP | `9.5.1` | `9.5.1` | ✅ |
+| Gradle | `9.6.1` | `9.6.1` | ✅ |
+
+⇒ **实际只需改一行**：`miuix-ui` 从 `rc05` → `rc06`。Kotlin 已是 2.5.0（满足 rc06 的 stdlib 要求），其余全部已是最新。
+
+**环境核实（修正了 §1 的旧判断）**：
+
+| 项 | 事实 |
+|---|---|
+| 本机 Android SDK | ✅ **存在** `/opt/android-sdk`（此前文档写「本机无 Android SDK」是错的） |
+| platforms | `android-34` / `android-36` / **`android-37.2`**（build 需要的已在） |
+| build-tools | `34.0.0` / `36.0.0` —— ⚠ **缺 `37.0.0`**（CI 装的是 `build-tools;37.0.0`） |
+| `ANDROID_HOME` | 未设（需 `local.properties` 或 env） |
+| JDK | 21.0.13.1 |
+| Gradle | 9.6.1（`/opt/gradle/gradle-9.6.1/bin/gradle`） |
+
+### 第 6 轮（待补充）
 
 _（等用户补充）_
 
@@ -270,11 +333,31 @@ _（等用户补充）_
 - 三端可共用**设计规范**（令牌值、动效常量等可作为口径一致），但**代码各自实现**。
 - 各端是否复用 `commonMain` 的非视觉部分（`chat` 状态机 / `protocol` / `data`）→ 见 Q3。
 
-### Q2 · 技术栈 ⬜ **待用户提出具体要求**
+### Q2 · 技术栈 ✅ **已决（第 5 轮）**
 
-用户已声明「提出具体要求后重新敲定」。待用户给出：是否继续 Compose Multiplatform？是否保留 miuix / backdrop / haze？是否换成原生 Android（Jetpack Compose + AndroidX）或其它？
+**组件库定稿**（对着 Maven Central 发布物核实，非印象）：
 
-⚠ 技能规矩：换第三方库前先跑**探针**（加依赖 + 3 行最小调用 + 一条标准向量断言 → 推分支跑 CI），绿了才写实现。
+| 用途 | 库 | 版本 | Maven 坐标 |
+|---|---|---|---|
+| 基础组件 | **Miuix** | `0.9.5-rc06`（最新，2026-12-10） | `top.yukonga.miuix.kmp:miuix-ui` |
+| 液态玻璃 | **AndroidLiquidGlass** | `2.0.2`（最新，2026-12-02） | `io.github.kyant0:backdrop` |
+| 形状（backdrop 配套） | shapes | `1.2.1` | `io.github.kyant0:shapes` |
+
+**构建矩阵**（版本全部升到最新，用户「直接全部升掉」）：
+
+| 项 | 版本 | 状态 |
+|---|---|---|
+| Kotlin | `2.5.0` | ✅ 已是最新，满足 miuix rc06 的 stdlib 2.5.0 要求 |
+| Compose Multiplatform | `1.13.0` | ✅ 已是最新 |
+| AGP | `9.5.1` | ✅ |
+| Gradle | `9.6.1` | ✅ |
+| compileSdk | `37.2` | ✅ |
+
+⇒ **实际只需改一行**：`miuix-ui` `0.9.5-rc05` → `0.9.5-rc06`。其余已是最新。
+
+⚠ **技能硬规矩：换库必须先跑探针**（加依赖 + 3 行最小调用 + 一条标准向量断言 → 推分支跑 CI，约 6 分钟），绿了才写实现。miuix 升 rc06 属「换库」，按规矩要走探针。
+
+⚠ 备注：`haze`（`dev.chrisbanes.haze:haze:2.1.0`）与 `backdrop` 在现仓**并存**，build 注释写明是临时状态。本轮技术栈定稿后是否删 haze → 属删留边界，见 Q3。
 
 ### Q3 · 删留边界
 
@@ -324,3 +407,4 @@ _（未开始。需求收齐 + Q1–Q5 裁决后填写：范围 / 功能 / 方�
 | 2026-12-12 | 第 2 轮 | 用户拍板 A 档 + 三端全部独立 + 三分支 |
 | 2026-12-12 | 第 3 轮 | 裁决 Q-A～Q-D：抛弃 21 文件未提交改动（已备份可还原）/ 归档 Handoff / 三端各自实现 / 分支名沿用；父代理执行完毕（§1.8），建三分支（§1.9），Q1 与 Q5 标为已决 |
 | 2026-12-12 | 第 4 轮 | 验收标准 = 代码能跑 + 子代理读代码审视觉美观性（不要求截图/实机）；`delegation.model` 改为 `auto/minimax-m4`（provider/base_url/api_mode 与主模型一致）；Q4 标为已决 |
+| 2026-12-12 | 第 5 轮 | 技术栈定稿：Miuix `0.9.5-rc06` + AndroidLiquidGlass（`backdrop`）`2.0.2` + `shapes` `1.2.1`，版本全部升到最新；经 Maven Central `.module` 元数据核实依赖与 Android 变体；**修正 §1 旧判断——本机确有 Android SDK**（`/opt/android-sdk`，有 `android-37.2`，缺 `build-tools;37.0.0`）；Q2 标为已决 |
