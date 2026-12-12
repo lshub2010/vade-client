@@ -441,7 +441,7 @@ class AutoConnectingSessionSource(
     }
 
     /** Test/diagnostic access: the wrapped real source (g-pair-first-run wiring tests). */
-    internal val delegate: RealSessionSource get() = real
+    val delegate: RealSessionSource get() = real
 
     /**
      * P1-3 · 关停透传：组合根（`UiState.dispose()`）拿到的是本 shim，断开必须落到真源

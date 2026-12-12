@@ -91,7 +91,7 @@ class RealSessionSource(
      * P1-1 · 内部可读：装配断言（码真的进了 `browserSession`）与诊断用，不改变构造口的
      * 公开形状。配置本身不可变，连接期不会换。
      */
-    internal val config: VadeClientConfig,
+    val config: VadeClientConfig,
     /**
      * 注入的 transport factory。`null` = 本类自建 [KtorTransportFactory]。
      *
@@ -165,7 +165,7 @@ class RealSessionSource(
     private var _client: VadeClient? = null
 
     /** The live protocol client; `null` while disconnected. Test/diagnostic access. */
-    internal val client: VadeClient? get() = _client
+    val client: VadeClient? get() = _client
 
     /**
      * Adapter bundle for the CURRENT connection — the ONE seam through which UI pages get

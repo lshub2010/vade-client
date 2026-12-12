@@ -55,7 +55,7 @@ import vade.ui.admin.MemoryItem as AdminMemoryItem
  * （不等 refresh），页面随后的重读再用服务端真相覆盖。空 `reason` 直接拒绝：core 侧必填，
  * 假源也守同一条纪律。
  */
-class RealMemorySource internal constructor(
+class RealMemorySource constructor(
     private val admin: AdminApi?,
 ) : MemorySource {
 

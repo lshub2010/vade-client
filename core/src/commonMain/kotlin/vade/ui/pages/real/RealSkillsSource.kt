@@ -49,7 +49,7 @@ import vade.ui.pages.skills.canToggle
  * 抛出去会打断组合作用域（整页崩）。所以写失败在这里落成一条 `Failed` 状态 ——
  * 用户看到的是带原因的失败横幅 + 重试入口，而不是「开关弹回去但什么都不说」。
  */
-class RealSkillsSource internal constructor(
+class RealSkillsSource constructor(
     private val admin: AdminApi?,
 ) : SkillsSource {
 

@@ -1872,7 +1872,7 @@ class ChatState(
     private val settledInputs = mutableSetOf<String>()
 
     /** 页面时钟（倒计时 / 超时的唯一来源）；[PendingInput] 的算法全部按它算。 */
-    internal fun nowMs(): Long = clock()
+    fun nowMs(): Long = clock()
 
     fun updateInputDraft(inputId: String, text: String) {
         val index = pendingInputs.indexOfFirst { it.inputId == inputId }
