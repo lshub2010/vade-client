@@ -86,6 +86,10 @@ kotlin {
             implementation(kotlin("test"))
             // MockEngine is test-only (CoreSwitchTest & friends); never a main variant.
             implementation("io.ktor:ktor-client-mock:3.6.1")
+            // `ModulePageStateLoaderTest` uses StandardTestDispatcher / TestCoroutineScheduler.
+            // It used to arrive transitively through :composeApp's desktop classpath; declared
+            // here at the version Ktor 3.6.1 already resolves (kotlinx-coroutines 1.11.0).
+            implementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
         }
     }
 }
