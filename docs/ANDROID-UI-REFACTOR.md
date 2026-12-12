@@ -712,8 +712,105 @@ _（等用户补充）_
 - **UI 表面不用装饰性渐变**（功能性渐隐遮罩保留）
 - 玻璃**只用于控制层**（导航栏 / 底栏 / 弹层 / 菜单 / HUD），内容层（列表卡片 / 消息气泡）不用
 - 图标必须矢量（Miuix 图标体系），禁用字符 / emoji
-- 动效遵守 emil：<300ms、ease-out、禁 `scale(0)`、尊重 reduced-motion
+- 动效遵守 emil（详见 §4.5.1）
 - 每页 **6 态齐全**：Loading / Failed可重试 / Failed不支持(`-32601` 无重试按钮) / Empty / Unpaired×2 / 正常
+
+#### 4.5.1 emil 设计工程口径（已加载技能 `emil-design-eng`，2026-12-12）
+
+⚠ **该技能用 CSS/Web 词汇写成，客户端是 Compose —— 必须翻译后落地，禁止把 CSS 属性名搬进 Kotlin，也不许把 Web 专属手法（`@starting-style`、`clip-path`、`backdrop-filter`、`@media (hover)`）写进验收项。**
+
+**① 动效决策框架（先问「该不该动」，再谈怎么动）**
+
+| 使用频率 | 决策 | 本项目对应 |
+|---|---|---|
+| 100+ 次/天 | **不做动画，永远不做** | 发送消息、切会话、键盘快捷键、搜索框开关 |
+| 几十次/天 | 移除或大幅减弱 | 列表项 hover、tab 切换、消息进入 |
+| 偶尔 | 标准动画 | 弹层、抽屉、toast、审批卡 |
+| 罕见/首次 | 可以加趣味 | 首次配对、完成庆祝 |
+
+**铁律：键盘发起的动作绝不加动画**（Raycast 的开关面板没有动画 —— 那是每天几百次的操作，加动画只会让人觉得慢）。
+
+**② 缓动（Compose 写法）**
+
+| 场景 | CSS 曲线 | **Compose 写法** |
+|---|---|---|
+| 进入 / 退出 | `cubic-bezier(0.23, 1, 0.32, 1)` | `CubicBezierEasing(0.23f, 1f, 0.32f, 1f)` |
+| 屏幕内移动 / 变形 | `cubic-bezier(0.77, 0, 0.175, 1)` | `CubicBezierEasing(0.77f, 0f, 0.175f, 1f)` |
+| 抽屉（iOS 感） | `cubic-bezier(0.32, 0.72, 0, 1)` | `CubicBezierEasing(0.32f, 0.72f, 0f, 1f)` |
+| 颜色变化 | `ease` | `LinearOutSlowInEasing` 或短 `tween` |
+
+**绝不用 `ease-in`** —— 它起步慢，界面显得迟钝。同样 300ms，`ease-out` 感觉比 `ease-in` 快，因为用户最先看到的那一下是立即的。
+
+**③ 时长表**
+
+| 元素 | 时长 |
+|---|---|
+| 按钮按压反馈 | 100–160ms |
+| 小浮层 / tooltip | 125–200ms |
+| 下拉 / 选择 | 150–250ms |
+| 弹层 / 抽屉 | 200–500ms |
+| **UI 动画一律 <300ms**（弹层/抽屉/sheet/toast 是例外） | |
+
+**④ 硬规则（子代理视觉审核必查）**
+
+| 规则 | Compose 落地 |
+|---|---|
+| **禁止从 `scale(0)` 进入** | 起始 `scale(0.95f)` + `alpha 0f`；现实里没有东西凭空出现 |
+| **按压必须有反馈** | `pressScale` 0.95–0.98（backdrop 的 `InteractiveHighlight` 已提供 `pressProgress`） |
+| **popover 从触发点缩放** | `transformOrigin` 对齐触发器；**弹层/对话框例外，保持居中** |
+| **可打断的用 transition 不用 keyframes** | 用 `animateFloatAsState` / `Animatable`（可中途改目标）；不用 `keyframes` |
+| **只动 transform 和 opacity** | 不动 `padding`/`margin`/`height`/`width`（触发 layout+paint） |
+| **退出比进入快** | 例：进入 250ms / 退出 200ms |
+| **reduced-motion：减动不减信息** | 保留透明度与颜色过渡，**去掉位移**；时长归 0 |
+| **列表错峰进入** | 30–80ms 间隔、非均匀；**绝不阻塞交互** |
+| **用模糊遮盖不完美转场** | 交叉淡入觉得生硬时加 `blur(2.dp)`（上限 20px） |
+| **拖拽用速度判定关闭** | 速度 > `0.11 dp/ms` 即关，不等距离阈值；越界加阻尼；拖拽开始捕获指针；忽略后续触点 |
+
+**⑤ 弹簧 vs 时长动画**
+
+| 用弹簧 | 用时长 |
+|---|---|
+| 带动量的拖拽、可中途打断的手势、要有「活气」的元素 | 固定时长的进入/退出、颜色变化 |
+
+backdrop 的 `DampedDragAnimation`（`spring(1f, 1000f)`）与 `InteractiveHighlight`（`spring(0.5f, 300f)`）已提供，**不要自己写第二套**。
+
+**⑥ 审查输出格式（技能强制）**
+
+子代理视觉审核**必须**用 `| Before | After | Why |` 三列 markdown 表格，**禁止**用「Before: … / After: …」分行列表。每行一条问题，`Why` 列写简短理由。
+
+**⑥-b 动效审核的 10 条非协商标准**（技能 `review-animations`，2026-12-12 加载）
+
+视觉审核棒按这 10 条逐条判，**默认挑刺，通过要靠挣**：
+
+| # | 标准 | 违规即 finding |
+|---|---|---|
+| 1 | **动效要有理由** | 答不出「为什么动」= block；只是「好看」且高频 = block |
+| 2 | **频率匹配** | 键盘发起 / 100+次每天 = **零动画**；几十次 = 减弱；偶尔 = 标准 |
+| 3 | **缓动要跟手** | 进入/退出用 `ease-out` 或强自定义曲线；**UI 上用 `ease-in` = block** |
+| 4 | **UI < 300ms** | 弹层/抽屉/sheet/toast 是例外；其余超标需给理由 |
+| 5 | **原点与物理正确** | popover 从触发点缩放；**禁 `scale(0)`**（用 0.9–0.97 + opacity；弹层例外居中） |
+| 6 | **可打断** | 高频/手势驱动必须可中途改目标（transition 或弹簧），不用 keyframes |
+| 7 | **只动 GPU 属性** | 只 `transform`/`opacity`；动 `width`/`height`/`margin`/`padding` = 性能 finding |
+| 8 | **无障碍** | 尊重 reduced-motion（更温和而非归零：留透明度/颜色，去位移） |
+| 9 | **进入退出不对称** | 蓄意动作（按压/长按/破坏性确认）慢，系统响应快；对称 = finding |
+| 10 | **一致性** | 动效匹配组件性格与产品整体；不协调或生硬交叉淡入（该用轻微模糊桥接）= finding |
+
+**见到就硬挑的触发条件**（Compose 语境）：`scale(0)` 进入 / UI 上的 `ease-in` / 键盘快捷键加动画 / 无理由 >300ms / popover 用居中原点 / 高频元素用 keyframes / 动布局属性 / 缺 reduced-motion / 列表同时全部出现（本该 30–80ms 错峰）。
+
+**修复优先级**（从高到低）：① 删掉动画 → ② 减弱 → ③ 修缓动 → ④ 修原点/物理 → ⑤ 改可打断 → ⑥ 移到 GPU → ⑦ 改不对称时序 → ⑧ 打磨（模糊/错峰/弹簧）→ ⑨ 无障碍与一致性。
+
+**审核结论必须显式二选一**：**Block**（有 feel-breaking 回归 / 键盘高频加动画 / `scale(0)` 或 `ease-in` / 非 GPU 动画有简单 GPU 修法）或 **Approve**。
+
+⚠ **Compose 翻译提醒**：该技能的触发条件写的是 CSS（`transition: all`、`transform-origin: center`、Motion `x`/`y` props）。审核 Compose 代码时按**语义**对应，不要因为「没看到 CSS 属性名」就判通过，也不要要求写 CSS 写法。
+
+**⑦ 与「实用、清楚、简约」总纲（R8-3）的衔接**
+
+emil 的核心是「看不见的细节复利」—— 正好是「简约 ≠ 简陋」的技术解释：
+- **不动画**高频操作 = 实用（不拖慢用户）
+- **按压必有反馈** = 清楚（界面在听用户说话）
+- **6 态齐全** = 不简陋（该有的状态都在）
+
+⚠ **一个必须先答的问题**：每个动效都要能回答「它为什么动？」。合法目的只有四种：空间一致性 / 状态指示 / 解释 / 反馈 / 防止突兀变化。若只是「好看」且用户会频繁看到 ⇒ **删掉**。
 
 **必须保留的既有约定**（前 12 棒踩出来的，不重新发明）：
 - 未授权文案走共享函数 `adminUnauthorizedText(hasBindEntry)`
@@ -800,3 +897,5 @@ _（等用户补充）_
 | 2026-12-12 | 第 7 轮 | **修正第 6 轮输入框方案**：液态玻璃一律用 AndroidLiquidGlass（backdrop），**Miuix `Glass*` 系列不用**（实读确认它是自研 `miuix-glass` + `miuix-blur`，无折射透镜）。backdrop 官方只封装 5 个 `Liquid*` 组件且**无输入框**，故做法 = 把 `drawBackdrop` 玻璃底座**直接套在 Miuix 非玻璃组件上**；已录入 `drawBackdrop` 完整签名、折射三件套（`vibrancy`/`blur`/`lens`）、动效核心（`InteractiveHighlight`/`DampedDragAnimation`）与套用模式表 |
 | 2026-12-12 | **方案整理** | 父代理写完 §4 实施方案（10 小节）。关键现算结论：① 删留边界 —— 逐文件判定 import，**UI 绑定仅 14,314 行（32%）要重写，纯逻辑 29,889 行（68%）可复用**；`chat/` 5,213 行里只有 595 行绑 UI（`MarkdownView`/`FollowScroll`/`ChatViewport`），`ChatState.kt` 2,306 行原样复用。② 功能覆盖 —— 按真实格式解析验收表复核 **340 条 = 274 已实现 + 13 有缺陷 + 36 文档缺 + 10 core缺 + 7 占位（待补 53）**，并列出 53 条逐条明细。③ 分棒 A0–A8（A0 拆架构必须先做）。**待用户确认 4 项，未确认前不改源码** |
 | 2026-12-12 | 第 8 轮 | **用户授权**：§4.10 四项全部按建议执行（含**移除 haze**，已明确授权删既有依赖）；**UI 排版与结构由父代理全权负责**；设计总纲 = **实用、清楚、简约（不是简陋）**。父代理已写入「简约≠简陋」七条判据 + 三项具体执行口径；实施期不再就视觉细节逐项问用户。**方案定稿，可开工** |
+| 2026-12-12 | 加载设计技能 | 加载 `emil-design-eng`（设计工程总纲）+ `review-animations`（动效审核标准），写入 §4.5.1：① 动效决策框架（先问「该不该动」；**键盘发起/100+次每天 = 零动画**）② 缓动 CSS→Compose 翻译表（禁 `ease-in`）③ 时长表（UI <300ms）④ 10 条硬规则的 Compose 落地（禁 `scale(0)`、按压必有反馈、popover 原点对齐、只动 transform/opacity、退出比进入快、reduced-motion 减动不减信息、错峰 30–80ms、拖拽速度 >0.11dp/ms 即关）⑤ 弹簧 vs 时长 ⑥ **审核强制输出格式**（`| Before | After | Why |` 三列表格，禁分行列表）⑥-b `review-animations` 的 **10 条非协商标准** + 硬挑触发条件 + 9 级修复优先级 + **Block/Approve 显式二选一** ⑦ 与 R8-3 总纲的衔接。⚠ 已注明技能是 CSS 词汇，**必须翻成 Compose，禁止把 CSS 属性名搬进 Kotlin** |
+| 2026-12-12 | **A0 派棒** | miuix rc06 升级已提交（`bdad681`）；建独立 worktree `/root/HermesWorkspace/vade-client-wt/a0-arch`（分支 `tmp/a0-arch`）；派出 A0 架构拆分棒（6 条完成判据：assembleDebug 绿 / APK 字节数+时间戳 / AGP 警告消失 / core 零 compose UI import / desktopTest 念出 `Tests run:` / 已 commit）。后台运行中 |
