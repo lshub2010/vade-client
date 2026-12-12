@@ -91,8 +91,10 @@ jobs:
       # 注意：这里**不跑** desktopTest。Compose 桌面 UI 测试在无桌面会话的 runner 上会挂住
       # （实测 19 分钟仍在 in_progress）。测试是本机门禁的事（见 docs/DEVELOPING.md），
       # 发布流水线只负责产出可分发文件。
+      # APK 由 `:androidApp`（com.android.application）产出。A0 拆分后 `:composeApp`
+      # 只是 KMP library，`assembleDebug` 不再产出 APK（旧路径只剩上一次的残留文件）。
       - name: 构建 APK
-        run: gradle :composeApp:assembleDebug --console=plain --stacktrace
+        run: gradle :androidApp:assembleDebug --console=plain --stacktrace
 
       - name: 构建桌面可移植目录
         run: gradle :composeApp:createDistributable --console=plain --stacktrace
@@ -120,7 +122,7 @@ jobs:
           $appver = "${{ steps.ver.outputs.appver }}"
           New-Item -ItemType Directory -Force -Path out | Out-Null
 
-          $apk = "composeApp/build/outputs/apk/debug/composeApp-debug.apk"
+          $apk = "androidApp/build/outputs/apk/debug/androidApp-debug.apk"
           if (-not (Test-Path $apk)) { throw "APK 未生成：$apk" }
           Copy-Item $apk "out/vade-ui-$ver-android.apk"
 

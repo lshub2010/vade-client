@@ -53,12 +53,18 @@ jobs:
           python3 -m venv vade-core/.venv
           vade-core/.venv/bin/pip install -q -r vade-core/requirements-dev.txt
 
+      # A0 拆分后 `:composeApp:desktopTest` 只剩 330 条 UI 测试；1045 条纯逻辑测试
+      # （含 VadeContractCoverageGuardTest 这个契约覆盖守卫）搬到了 `:core`。
+      # 两个任务必须**在同一个 gradle 调用里**跑：同一个 xvfb、同一份 env（真 core 的
+      # VADE_PYTHON/VADE_CORE_PKG_DIR），参数与拆分前逐字一致。
+      # `--continue`：`:core` 里那几条依赖真 core 二进制 / submodule 的用例失败时，
+      # 不要让 Gradle 提前中止而把 `:composeApp` 的测试整段跳过（那等于又丢 330 条）。
       - name: Desktop tests (xvfb + real core)
         env:
           VADE_PYTHON: ${{ github.workspace }}/vade-core/.venv/bin/python
           VADE_CORE_PKG_DIR: ${{ github.workspace }}/vade-core/core
           VADE_PROTOCOL_PY_DIR: ${{ github.workspace }}/vade-core/protocol/core/python
-        run: xvfb-run -a gradle :composeApp:desktopTest --rerun --no-daemon --console=plain -Pvade.excludeModulePageE2E=true
+        run: xvfb-run -a gradle :core:desktopTest :composeApp:desktopTest --continue --rerun --no-daemon --console=plain -Pvade.excludeModulePageE2E=true
 
       - name: Wasm compile
         run: gradle :composeApp:compileKotlinWasmJs --no-daemon --console=plain
@@ -68,7 +74,11 @@ jobs:
         run: |
           python3 - <<'PY'
           import glob, xml.etree.ElementTree as ET
-          files = glob.glob("composeApp/build/test-results/desktopTest/TEST-*.xml")
+          # 两个测试模块的结果都要念出来：只 glob composeApp 会让这份摘要把 1045 条
+          # `:core` 测试当成不存在（A0 拆分后最危险的一种「静默漏测」）。
+          files = []
+          for module in ("core", "composeApp"):
+              files += glob.glob(f"{module}/build/test-results/desktopTest/TEST-*.xml")
           tests = failures = errors = skipped = 0
           for f in files:
               r = ET.parse(f).getroot()
@@ -119,8 +129,10 @@ jobs:
           "$SDKMANAGER" --channel=3 "platforms;android-37.2" "build-tools;37.0.0" >/dev/null
           ls "$ANDROID_HOME/platforms" | tail -3
 
+      # APK 由 `:androidApp`（com.android.application）产出，不是 `:composeApp`
+      # （拆分后它只是 KMP library，`assembleDebug` 没有 APK 产物）。
       - name: Assemble debug APK
-        run: gradle :composeApp:assembleDebug --no-daemon --console=plain
+        run: gradle :androidApp:assembleDebug --no-daemon --console=plain
 
       # 每次 CI 都留一个可直接安装的包：用户要看效果时不必本地跑 Gradle
       # （本机 8 核 5GB，Gradle 会把机器压垮）。
@@ -129,6 +141,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: vade-debug-apk
-          path: composeApp/build/outputs/apk/debug/*.apk
+          path: androidApp/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 14
