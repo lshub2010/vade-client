@@ -16,4 +16,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose") version "2.5.0" apply false
     id("org.jetbrains.compose") version "1.13.0" apply false
     id("com.android.application") version "9.5.1" apply false
+    // AGP 9's KMP library plugin — the replacement for `com.android.library` +
+    // `androidTarget()`, which KGP 2.5 reports as deprecated. `core` and
+    // `composeApp` use it so no module pairs KMP with a legacy AGP plugin.
+    id("com.android.kotlin.multiplatform.library") version "9.5.1" apply false
 }

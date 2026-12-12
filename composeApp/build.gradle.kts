@@ -18,7 +18,8 @@ plugins {
     kotlin("multiplatform")
     id("org.jetbrains.kotlin.plugin.compose")
     id("org.jetbrains.compose")
-    id("com.android.application")
+    // AGP 9 KMP library plugin — `com.android.application` moved to :androidApp.
+    id("com.android.kotlin.multiplatform.library")
 }
 
 // CI runs against the public repos only; the module-page E2E needs the
@@ -105,7 +106,18 @@ val generateVadeBuildConfig = tasks.register("generateVadeBuildConfig") {
 }
 
 kotlin {
-    androidTarget {
+    // `com.android.kotlin.multiplatform.library` provides `android {}` — `androidTarget()`
+    // is NOT compatible with it (KGP: "Enabled `androidTarget()` target is not compatible
+    // with 'com.android.kotlin.multiplatform.library' plugin").
+    android {
+        namespace = "vade.ui.compose"
+        // 37.2, not 37: miuix-ui 0.9.5-rc06's AARs declare minCompileSdk=37.2.
+        compileSdk {
+            version = release(37) {
+                minorApiLevel = 2
+            }
+        }
+        minSdk = 24
         compilerOptions {
             jvmTarget.set(JvmTarget.JVM_17)
         }
@@ -145,6 +157,10 @@ kotlin {
         }
 
         commonMain.dependencies {
+            // The pure logic module (protocol/data/admin/module/search/usage/subagent).
+            // `api`, not `implementation`: UI state types from core appear in this
+            // module's own public signatures (page sources, VadeApp parameters).
+            api(project(":core"))
             implementation(compose.runtime)
             implementation(compose.foundation)
             implementation(compose.ui)
@@ -219,47 +235,25 @@ kotlin {
 
         desktopMain.dependencies {
             implementation(compose.desktop.currentOs)
-            // CIO engine: pure JVM, no extra native deps — the desktop default for Ktor 3.x.
-            implementation("io.ktor:ktor-client-cio:3.6.1")
-            // r5-tls · 只有 `allowInsecureTls = true`（用户确认过自签证书）那一条路用它：
-            // CIO 的手握自己校验主机名（`TLSClientHandshake` → `verifyHostnameInCertificate`，
-            // 引擎还会把 `serverName` 填成请求 host），trust-all 的 trustManager 绕不过去，
-            // 而 OkHttp 同时有 `sslSocketFactory` 与 `hostnameVerifier` 两个旋钮。
-            // 因此桌面 classpath 上从此有**两个**引擎 —— `platformHttpClient` 必须显式
-            // 指定引擎（`HttpClient(CIO)` / `HttpClient(OkHttp)`），不能再靠自动发现。
-            implementation("io.ktor:ktor-client-okhttp:3.6.1")
+            // CIO / OkHttp engines moved to :core (that is where `platformHttpClient()`
+            // lives now); they reach this module transitively via `api(project(":core"))`.
         }
 
         androidMain.dependencies {
             // Same version the spike used; no bump.
             implementation("androidx.activity:activity-compose:1.9.3")
-            // OkHttp engine: the Android-recommended engine, backed by the platform's
-            // connection pool and already on the classpath via activity-compose transitives.
-            implementation("io.ktor:ktor-client-okhttp:3.6.1")
+            // OkHttp engine + cryptography-provider-jdk-bc moved to :core (that is where
+            // `platformHttpClient()` / `AdminBindCrypto` live now). They still reach this
+            // module transitively through `api(project(":core"))`.
             // B7 · XDH 是 API 33 才进的 JCA（X25519 KeyAgreement），而本模块 minSdk = 24。
             // 这个 artifact 的 jvm 变体只做一件事：用 ServiceLoader 把
             // `providers.jdk.DefaultJdkSecurityProvider` 换成一个 BouncyCastle 实例
             // （`BcDefaultJdkSecurityProvider`，运行时依赖 bcprov-jdk18on），于是 JDK 后端在
             // 旧系统上也能协商 X25519。
-            //
-            // 桌面**不加**它，理由只是**包体**：bcprov 8.2MB，而桌面用 JDK 自带的 XDH
-            // （JDK 11+）就够了。审查 P1-2 纠正过这里原先的理由 —— 原注释说「加桌面会触发
-            // provider-jdk 的 `size > 1` 检查」，那是错的：实测
-            // `cryptography-provider-jdk-jvm-0.6.0.jar` 的 `META-INF/services/` 下只有
-            // `CryptographyProviderContainer`，没有 `DefaultJdkSecurityProvider`，加桌面也
-            // 只有一个。那个检查针对的是两个 *SecurityProvider* 实现并存，不是 bcprov 这个
-            // 纯算法库。
-            //
-            // 副作用：桌面没有 bcprov，`AdminBindCrypto.devicePublicKey()`（私钥反推公钥）
-            // 在 JDK 后端会抛 not-supported —— 库的 `BouncyCastleBridge.deriveEcPublicKey`
-            // 自带 G·d，只等 classpath 上出现 bcprov。将来桌面真需要这个方法时，加一行
-            // `implementation("org.bouncycastle:bcprov-jdk18on:1.83")` 即可，不必自己写点乘。
-            implementation("dev.whyoleg.cryptography:cryptography-provider-jdk-bc:0.6.0")
         }
 
         wasmJsMain.dependencies {
-            // Browser engine: WebSocket + fetch against the JS runtime itself.
-            implementation("io.ktor:ktor-client-js:3.6.1")
+            // Browser engine moved to :core (where `platformHttpClient()` lives).
         }
 
         // Guards the C-09 rule "business pages only talk to Skin": fails the build
@@ -284,38 +278,9 @@ tasks.withType<KotlinCompilationTask<*>>().configureEach {
     dependsOn(generateVadeBuildConfig)
 }
 
-android {
-    namespace = "vade.ui"
-    // 37, not 36: the compose/material3 AARs pulled by CMP 1.12 declare
-    // minCompileSdk=37, and AGP < 9.1 cannot resolve platforms;android-37.0.
-    //
-    // 2026-12-08 · 37 → 37.2：miuix-ui 0.9.5-rc05 的 AAR 声明 minCompileSdk=37.2
-    // （0.9.4 是 37.0），checkDebugAarMetadata 会直接拒绝。AGP 9 的 `compileSdk` 是
-    // Int?，带次版本号必须走新的 block DSL —— 与 backdrop 自己的 build 写法一致。
-    compileSdk {
-        version = release(37) {
-            minorApiLevel = 2
-        }
-    }
-
-    defaultConfig {
-        applicationId = "io.github.lshub2010.vade"
-        minSdk = 24
-        targetSdk = 36
-        versionCode = 8
-        // A5 · derived from gradle.properties `vadeVersion` — no second version literal.
-        versionName = vadeVersion
-    }
-
-    compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
-    }
-
-    packaging {
-        resources.excludes += setOf("/META-INF/{AL2.0,LGPL2.1}")
-    }
-}
+// The legacy `android { }` block is gone: this module is a library now, so
+// `namespace` / `compileSdk` / `minSdk` live in `kotlin { android { } }` above and
+// `applicationId` / `versionCode` / `versionName` / `packaging` moved to :androidApp.
 
 compose.desktop {
     application {

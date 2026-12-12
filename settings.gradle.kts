@@ -35,4 +35,6 @@ rootProject.name = "vade-ui"
 
 // U1-a ships a single KMP module. `shared/` (state machine + ProtocolClient, C-10)
 // lands with U1-b; it is created there so this slice never has to move files.
+include(":core")
 include(":composeApp")
+include(":androidApp")
