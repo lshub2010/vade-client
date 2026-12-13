@@ -51,4 +51,17 @@ dependencies {
     // `MainActivity` is a ComponentActivity + setContent; activity-compose carries
     // both. `enableEdgeToEdge` / `SystemBarStyle` come from the same artifact.
     implementation("androidx.activity:activity-compose:1.9.3")
+
+    // A1 · Android 专属设计系统底座（`vade.android.design.*`）。
+    // 这三条是设计系统**唯一**的第三方依赖，坐标与版本由 UI 重写线技术栈定稿：
+    //  · miuix-ui  —— 只提供**非玻璃**组件骨架（Text / Switch / 图标容器），
+    //                  配色与字体由 VadeTheme 投影进去；
+    //  · backdrop  —— 液态玻璃**唯一**管线（真折射透镜），只在 `glass/VadeGlass.kt` 里被调用；
+    //  · shapes    —— backdrop 的 `lens` 只认带 SDF 的形状（`Capsule` 等），
+    //                  圆角阶梯仍走 Compose 的 `RoundedCornerShape`。
+    // composeApp 把它们声明为 `implementation`（不外泄），所以这里必须自己再声明一遍，
+    // 否则 `:androidApp` 的编译类路径上没有它们。
+    implementation("top.yukonga.miuix.kmp:miuix-ui:0.9.5-rc06")
+    implementation("io.github.kyant0:backdrop:2.0.2")
+    implementation("io.github.kyant0:shapes:1.2.1")
 }
