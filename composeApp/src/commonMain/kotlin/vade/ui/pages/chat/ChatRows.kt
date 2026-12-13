@@ -13,6 +13,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -70,6 +72,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import vade.ui.app.TrackTextInputFocus
+import vade.ui.app.commandKeyLabel
 import vade.ui.chat.ApprovalOutcome
 import vade.ui.chat.ChatItem
 import vade.ui.chat.ChatMessage
@@ -171,7 +174,7 @@ internal fun UserMessageRow(
         }
         val attachments = message.attachments
         if (attachments.isNotEmpty()) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 attachments.forEach { part ->
                     when (part) {
                         is ContentPart.Image -> ImageAttachmentCard(part, onOpenImage)
@@ -204,7 +207,8 @@ internal fun UserMessageRow(
                         interactionSource = interaction,
                         indication = null,
                         onLongClick = { menu.open = !menu.open },
-                        onClick = {},
+                        onClickLabel = "消息操作",
+                        onClick = { menu.open = !menu.open },
                     )
                     .padding(horizontal = VadeDesign.spacing.space12, vertical = VadeDesign.spacing.space8),
             ) {
@@ -212,7 +216,10 @@ internal fun UserMessageRow(
             }
         }
         if (menu.open) {
-            MessageActionsRow(text = message.bodyText, menu = menu, onQuote = onQuote)
+            MessageActionsRow(
+                text = message.bodyText, menu = menu,
+                onQuote = if (state.canQuote(message.id)) ({ onQuote(message.id) }) else null,
+            )
         }
         MessageBadgesRow(message)
         if (message.isStreaming) {
@@ -283,7 +290,8 @@ internal fun AssistantMessageRow(
                         interactionSource = interaction,
                         indication = null,
                         onLongClick = { menu.open = !menu.open },
-                        onClick = {},
+                        onClickLabel = "消息操作",
+                        onClick = { menu.open = !menu.open },
                     ),
             ) {
                 MarkdownBlock(
@@ -314,7 +322,10 @@ internal fun AssistantMessageRow(
             )
         }
         if (menu.open) {
-            MessageActionsRow(text = message.bodyText, menu = menu, onQuote = onQuote)
+            MessageActionsRow(
+                text = message.bodyText, menu = menu,
+                onQuote = if (state.canQuote(message.id)) ({ onQuote(message.id) }) else null,
+            )
         }
         MessageBadgesRow(message)
         if (state.canRegenerate(message.id)) {
@@ -412,7 +423,7 @@ private const val CopyToastMs: Long = 1500L
 private fun MessageActionsRow(
     text: String,
     menu: MessageMenuState,
-    onQuote: (String) -> Unit,
+    onQuote: (() -> Unit)?,
 ) {
     val colors = VadeDesign.colors
     val clipboard = LocalClipboardManager.current
@@ -432,12 +443,12 @@ private fun MessageActionsRow(
                 menu.copied = true
             },
         )
-        MessageMenuAction(
+        if (onQuote != null) MessageMenuAction(
             vector = VadeIcons.Quote,
             label = "引用",
             tint = colors.textSecondary,
             onClick = {
-                onQuote(text)
+                onQuote()
                 menu.open = false
             },
         )
@@ -455,7 +466,7 @@ private fun MessageMenuAction(
     val interaction = remember { MutableInteractionSource() }
     Row(
         modifier = Modifier
-            .heightIn(min = 32.dp)
+            .heightIn(min = 44.dp).workspaceFocusRing()
             .clip(RoundedCornerShape(VadeDesign.radii.full))
             .background(VadeDesign.colors.surfaceElevated.copy(alpha = 0.7f))
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
@@ -1179,7 +1190,7 @@ internal fun EditMessageRow(state: ChatState) {
         )
         Row(verticalAlignment = Alignment.CenterVertically) {
             DsText(
-                text = "⌘/Ctrl+Enter 重发 · Esc 取消",
+                text = "${commandKeyLabel()}/Ctrl+Enter 重发 · Esc 取消",
                 style = VadeDesign.typography.micro,
                 color = colors.textSecondary,
                 modifier = Modifier.weight(1f),

@@ -29,11 +29,14 @@ class CommonMainPlatformGuardTest {
 
     @Test
     fun commonMainHasNoPlatformPackagesOutsideCommentsAndStrings() {
-        val root = File("src/commonMain/kotlin")
-        assertTrue(root.isDirectory, "test must run from the composeApp module dir, got ${File(".").absolutePath}")
+        // A0 moved the shared data layer out of :composeApp, not out of
+        // commonMain. Scan both source roots rather than weakening the floor.
+        val project = File(requireNotNull(System.getProperty("vade.src.root"))).parentFile.parentFile
+        val roots = listOf("composeApp", "core").map { project.resolve("$it/src/commonMain/kotlin") }
+        roots.forEach { assertTrue(it.isDirectory, "missing commonMain sources: $it") }
         val offenders = mutableListOf<String>()
         var scanned = 0
-        root.walkTopDown().filter { it.extension == "kt" }.forEach { file ->
+        roots.asSequence().flatMap { it.walkTopDown() }.filter { it.extension == "kt" }.forEach { file ->
             scanned++
             val stripped = stripCommentsAndStrings(file.readText())
             for (m in banned.findAll(stripped)) {
@@ -41,7 +44,7 @@ class CommonMainPlatformGuardTest {
                 val context = stripped
                     .substring(maxOf(0, m.range.first - 40), (m.range.last + 1).coerceAtMost(stripped.length))
                     .replace('\n', ' ')
-                offenders += "${file.relativeTo(File(".")).path}:$line …$context…"
+                offenders += "${file.relativeTo(project).path}:$line …$context…"
             }
         }
         assertEquals(

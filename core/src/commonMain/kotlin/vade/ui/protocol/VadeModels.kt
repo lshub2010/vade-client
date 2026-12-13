@@ -81,6 +81,8 @@ data class AttachParams(
      * `false` = 读者明确要求快照，绝不续订。客户侧指令，不上线。
      */
     val resume: Boolean = true,
+    /** Draft RFC-0019: negotiated only on an explicit, existing chat session. */
+    val quoteV1: Boolean = false,
 ) {
     fun toJson(): JsonObject = buildJsonObject {
         // A4-1 · `session_id` is `"string|null"` and the null form is MEANINGFUL: it is the
@@ -93,6 +95,7 @@ data class AttachParams(
         // `resume` is deliberately absent here: it steers the client, not core.
         put("session_id", sessionId?.let(::JsonPrimitive) ?: JsonNull)
         putLng("last_seq", lastSeq)
+        if (quoteV1 && !sessionId.isNullOrBlank()) put("quote_v1", JsonPrimitive(true))
     }
 }
 
@@ -106,12 +109,15 @@ data class AttachResult(
     val sessionId: String,
     val fromSeq: Long,
     val snapshot: VadeSnapshot?,
+    val quoteV1: Boolean = false,
 ) {
     companion object {
         fun fromJson(o: JsonObject): AttachResult = AttachResult(
             sessionId = o.strStrict("session_id") ?: "",
             fromSeq = o.lngStrict("from_seq") ?: 0,
             snapshot = o.obj("snapshot")?.let { VadeSnapshot.fromJson(it) },
+            // Do not coerce "true", 1 or any future object shape into a capability.
+            quoteV1 = o["quote_v1"] == JsonPrimitive(true),
         )
     }
 }
@@ -226,6 +232,9 @@ data class SubmitParams(
     fun toJson(): JsonObject = buildJsonObject {
         putStr("session_id", sessionId)
         putStr("client_msg_id", clientMsgId)
+        if (content.any { it is ContentPart.QuotePart } && !content.validQuotedReply()) {
+            throw VadeException(VadeErrorCodes.INVALID_ARGUMENT, "invalid quoted reply")
+        }
         contentParts(content)
     }
 }
@@ -708,6 +717,10 @@ data class EditResubmitParams(
     fun toJson(): JsonObject = buildJsonObject {
         putStr("session_id", reqParam(sessionId, "session_id"))
         putStr("message_id", reqParam(messageId, "message_id"))
+        // The server retains the immutable original quote. It cannot be added/replaced by edits.
+        if (content.any { it is ContentPart.QuotePart }) {
+            throw VadeException(VadeErrorCodes.INVALID_ARGUMENT, "cannot edit a quote")
+        }
         contentParts(content)
         putStr("client_msg_id", reqParam(clientMsgId, "client_msg_id"))
     }

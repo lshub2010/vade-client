@@ -79,14 +79,17 @@ sealed interface AdminResult<out T> {
  * 全仓唯一的平台 HTTP 构造点，桌面/Android/wasm 各一份 actual。[close] 会关闭它；
  * 注入方如果还要复用同一个 client，不要替它调 [close]。
  *
- * 不做自动刷新：`/admin/api/token/refresh` 需要设备签名（`31-C5a` §④），本棒没有
- * 设备私钥，不能凭空刷新；401 就是「凭据过期/无效」，交给上层重新绑定。
+ * 此类不持有设备密钥。原生管理入口可以在发请求前通过 [resolveForRequest] 安全续期；
+ * 没有该入口时仍使用 [tokenProvider]。401 告知原持有者，不在此处重放读写请求。
  */
 class AdminClient(
-    private val baseUrl: String,
+    val baseUrl: String,
     private val tokenProvider: () -> String?,
     private val http: HttpClient = platformHttpClient(),
     private val json: Json = AdminJson,
+    /** Native owner only. Resolve before sending; never replay a request after a 401. */
+    private val resolveForRequest: (suspend () -> String?)? = null,
+    private val rejectedToken: ((String) -> Unit)? = null,
 ) {
 
     /** 现在有没有可用 token（不暴露值）。UI 用它决定进入只读态还是未授权态。 */
@@ -109,7 +112,8 @@ class AdminClient(
         path: String,
         serializer: KSerializer<T>,
         body: JsonObject? = null,
-    ): AdminResult<T> = request(method, path, serializer, body = body)
+        ifMatch: String? = null,
+    ): AdminResult<T> = request(method, path, serializer, body = body, ifMatch = ifMatch)
 
     private suspend fun <T> request(
         method: HttpMethod,
@@ -117,13 +121,27 @@ class AdminClient(
         serializer: KSerializer<T>,
         body: JsonObject?,
         query: List<Pair<String, String>> = emptyList(),
+        ifMatch: String? = null,
     ): AdminResult<T> {
-        val token = runCatching { tokenProvider() }.getOrNull()?.takeIf { it.isNotBlank() }
-            ?: return AdminResult.Unauthorized
+        // Only an exact, strong, quoted entity tag can protect a conditional update.
+        // Do not silently fall back to an unconditional write (or allow a wildcard).
+        if (ifMatch != null && (ifMatch.length !in 3..258 || ifMatch.first() != '"' ||
+            ifMatch.last() != '"' || ifMatch.drop(1).dropLast(1).any { it.code !in 33..126 || it == '"' }))
+            return AdminResult.Failure("INVALID_ARGUMENT", "Invalid If-Match entity tag")
+
+        val token = try {
+            // An installed resolver returning null must not fall back to the old provider.
+            if (resolveForRequest != null) resolveForRequest.invoke() else tokenProvider()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }?.takeIf { it.isNotBlank() } ?: return AdminResult.Unauthorized
 
         val response = try {
             http.request(buildUrl(path, query)) {
                 this.method = method
+                if (ifMatch != null) header(HttpHeaders.IfMatch, ifMatch)
                 header(HttpHeaders.Authorization, "Bearer $token")
                 header(HttpHeaders.Accept, ContentType.Application.Json.toString())
                 if (body != null) {
@@ -154,7 +172,10 @@ class AdminClient(
         }
 
         return when {
-            status == 401 -> AdminResult.Unauthorized
+            status == 401 -> {
+                rejectedToken?.invoke(token)
+                AdminResult.Unauthorized
+            }
             status == 403 -> AdminResult.Forbidden
             status == 501 -> AdminResult.NotImplemented
             status in 200..299 -> parseOk(text, serializer, token)

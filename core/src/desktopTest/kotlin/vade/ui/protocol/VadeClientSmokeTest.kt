@@ -3,7 +3,6 @@ package vade.ui.protocol
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -11,6 +10,7 @@ import kotlinx.coroutines.flow.onSubscription
 import org.junit.Assume
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /**
@@ -54,18 +54,24 @@ class VadeClientSmokeTest {
             )
 
             val events = mutableListOf<VadeEvent>()
-            // Subscribe handshake FIRST: the flow is a hot SharedFlow with no replay, so
-            // connecting before the collector is registered can silently drop the
-            // earliest (replay/attach) events.
+            val attachEvents = mutableListOf<SessionAttached>()
+            // The create reply supplies the new session ID. Its early lifecycle frame
+            // is only guaranteed on allEvents, not on the prior visible chat stream.
+            val controlSubscribed = CompletableDeferred<Unit>()
+            val controlJob = CoroutineScope(Dispatchers.Default).launch {
+                client.allEvents
+                    .onSubscription { controlSubscribed.complete(Unit) }
+                    .collect { if (it is SessionAttached) synchronized(attachEvents) { attachEvents.add(it) } }
+            }
             val subscribed = CompletableDeferred<Unit>()
             val collectJob = CoroutineScope(Dispatchers.Default).launch {
                 client.events
                     .onSubscription { subscribed.complete(Unit) }
                     .collect { synchronized(events) { events.add(it) } }
             }
-            subscribed.await()
-
             try {
+                controlSubscribed.await()
+                subscribed.await()
                 client.connect()
                 assertTrue(client.awaitConnected(15_000), "connected over a real WS upgrade")
 
@@ -74,9 +80,9 @@ class VadeClientSmokeTest {
                 println("SMOKE ui/attach -> $attach")
                 // core mints session ids as uuid4().hex (core/vade/session/models.py new_id):
                 assertTrue(attach.sessionId.length == 32 && attach.sessionId.all { it.isDigit() || it in 'a'..'f' }, "session id echo (32-hex, core's uuid4().hex)")
-                assertTrue(attach.snapshot != null, "a fresh session attach must answer with a snapshot")
-                assertTrue(attach.snapshot!!.fromSeq >= 0)
-                println("SMOKE snapshot.from_seq=${attach.snapshot.fromSeq} hasTasks=${attach.snapshot.hasTasks}")
+                val snapshot = assertNotNull(attach.snapshot, "a fresh session attach must answer with a snapshot")
+                assertTrue(snapshot.fromSeq >= 0)
+                println("SMOKE snapshot.from_seq=${snapshot.fromSeq} hasTasks=${snapshot.hasTasks}")
 
                 // ---- ui/submit ----
                 val clientMsgId = "smoke-${System.currentTimeMillis()}"
@@ -92,20 +98,24 @@ class VadeClientSmokeTest {
                 }
                 assertTrue(events.any { it is TurnQueued }, "turn.queued observed")
                 assertTrue(events.any { it is TurnDelta }, "turn.delta observed")
-                val attachedEvent = events.filterIsInstance<SessionAttached>().firstOrNull()
-                assertTrue(attachedEvent != null, "session.attached observed")
-                assertEquals(true, attachedEvent!!.payload.snapshot, "fresh attach answers snapshot=true")
+                waitUntil(timeoutMs = 5_000) {
+                    synchronized(attachEvents) { attachEvents.any { it.sessionId == attach.sessionId } }
+                }
+                val attachedEvent = synchronized(attachEvents) {
+                    attachEvents.single { it.sessionId == attach.sessionId }
+                }
+                assertEquals(true, attachedEvent.payload.snapshot, "fresh attach answers snapshot=true")
 
                 // ---- session/usage.get ----
                 val usage = client.sessionUsageGet(SessionUsageGetParams(attach.sessionId))
                 println("SMOKE session/usage.get -> $usage")
 
                 // ---- last_seq bookkeeping over the real stream ----
-                assertTrue(client.lastSeq >= attach.snapshot!!.fromSeq, "client.lastSeq advanced past the snapshot point")
+                assertTrue(client.lastSeq >= snapshot.fromSeq, "client.lastSeq advanced past the snapshot point")
 
-                collectJob.cancel()
             } finally {
-                runCatching { collectJob.cancel() }
+                controlJob.cancel()
+                collectJob.cancel()
                 runCatching { client.close() }
             }
         }

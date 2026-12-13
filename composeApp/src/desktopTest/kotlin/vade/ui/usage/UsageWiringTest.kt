@@ -10,6 +10,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -141,8 +142,10 @@ class UsageWiringTest {
         assertEquals(TokenCell.Value("150"), rows.total, "总 tokens 原样显示服务端 total_tokens")
         assertEquals(true, rows.totalMatches)
         // 不变式：total == chat + aux（同一组数字，两个视图）。
-        assertEquals(150L, result.chat!!.totalTokens + result.aux!!.totalTokens)
-        assertEquals(result.totalTokens, result.chat.totalTokens + result.aux.totalTokens)
+        val chat = assertNotNull(result.chat)
+        val aux = assertNotNull(result.aux)
+        assertEquals(150L, chat.totalTokens + aux.totalTokens)
+        assertEquals(result.totalTokens, chat.totalTokens + aux.totalTokens)
     }
 
     @Test

@@ -18,6 +18,7 @@ import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -27,6 +28,7 @@ import kotlin.concurrent.Volatile
 import vade.ui.chat.ChatHistory
 import vade.ui.chat.ChatMessage
 import vade.ui.chat.ChatTranscriptSource
+import vade.ui.chat.QuoteChannel
 import vade.ui.protocol.AttachParams
 import vade.ui.protocol.AttachResult
 import vade.ui.protocol.ApprovalDecideParams
@@ -424,7 +426,8 @@ class RealSessionSource(
      * f5 · `resume = false` 是同一契约的反向写法（P0-1），一起写上把意图钉在调用点：
      * 这是历史读，core 必须回快照；切到别的会话也不会继承游标（替换严格同会话）。
      */
-    override suspend fun messages(sessionId: String): List<ChatMessage> = chatSnapshot(sessionId).messages
+    override suspend fun messages(sessionId: String): List<ChatMessage> =
+        readSnapshot(sessionId, requestQuotes = false).messages
 
     /**
      * B2 + RFC-0008 §8.2 · 一次 `ui/attach` 的**聊天快照**：消息 + 未作答的问答
@@ -442,18 +445,39 @@ class RealSessionSource(
      * f5 · `resume = false` 是同一契约的反向写法（P0-1），一起写上把意图钉在调用点：
      * 这是历史读，core 必须回快照；切到别的会话也不会继承游标（替换严格同会话）。
      */
-    suspend fun chatSnapshot(sessionId: String): ChatHistory {
-        val result = attachedClient().uiAttach(
+    suspend fun chatSnapshot(sessionId: String): ChatHistory = readSnapshot(sessionId, requestQuotes = true)
+
+    private suspend fun readSnapshot(sessionId: String, requestQuotes: Boolean): ChatHistory {
+        val owner = attachedClient()
+        val result = owner.uiAttach(
             AttachParams(
                 sessionId = sessionId,
                 lastSeq = null,
                 forceSnapshot = true,
                 resume = false,
+                quoteV1 = requestQuotes,
             ),
         )
+        val turns = result.snapshot?.turns as? JsonArray
+        val quoted = requestQuotes && result.quoteV1 && result.sessionId == sessionId
+        val read = if (quoted) owner.quoteReader(sessionId) else null
         return ChatHistory(
-            messages = snapshotToMessages(result.snapshot?.messages),
+            messages = snapshotToMessages(result.snapshot?.messages, sessionId, turns, quoted),
+            quoteChannel = if (!requestQuotes) null else QuoteChannel(
+                sessionId, owner.quoteSession,
+                resolveAssistant = { turn, text, seq, current ->
+                    val snapshot = checkNotNull(read)(seq) { owner === _client && current() }
+                    check(owner === _client)
+                    verifiedLiveQuote(snapshot, sessionId, turn, text)
+                },
+            ) { ref, parts, id ->
+                if (owner !== _client) throw VadeException(VadeErrorCodes.UNAVAILABLE, "连接已更换，请重新载入会话")
+                TurnGatewayReal(owner).submitParts(sessionId, parts, id, ref)
+            },
             pendingInputs = result.snapshot?.pendingInputs.orEmpty(),
+            receivedClientIds = if (result.sessionId == sessionId) {
+                receivedClientIds(sessionId, result.snapshot?.turns as? JsonArray)
+            } else emptySet(),
         )
     }
 
@@ -739,3 +763,12 @@ class RealSessionSource(
         const val METHOD_SESSION_LIST = "session/list"
     }
 }
+
+/** Use only a real, same-session turn from the snapshot already fetched for this chat. */
+internal fun receivedClientIds(sessionId: String, turns: JsonArray?): Set<String> =
+    turns.orEmpty().mapNotNullTo(mutableSetOf()) { element ->
+        val turn = element as? JsonObject ?: return@mapNotNullTo null
+        fun field(key: String) = (turn[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        if (field("session_id") != sessionId || field("id").isNullOrBlank()) return@mapNotNullTo null
+        field("client_msg_id")?.takeIf { it.isNotBlank() }
+    }

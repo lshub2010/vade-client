@@ -65,6 +65,24 @@ class AdminClientTest {
     }
 
     @Test
+    fun conditionalWritePreservesStrongTagAndRefusesWildcardOrMalformedHeaders() = runBlocking {
+        val seen = mutableListOf<String?>()
+        val http = client { request ->
+            seen.add(request.headers[HttpHeaders.IfMatch])
+            HttpStatusCode.OK to "{}"
+        }
+        val serializer = kotlinx.serialization.json.JsonObject.serializer()
+        suspend fun write(tag: String) = http.send(io.ktor.http.HttpMethod.Put, "/admin/api/config",
+            serializer, ifMatch = tag)
+        assertTrue(write("\"cfg-123\"") is Ok)
+        for (bad in listOf("*", "", "abc", "W/\"weak\"", "\"abcd\r\n\"", "\"a\",\"b\""))
+            assertTrue(write(bad) is Failure)
+        http.get("/admin/api/config", serializer)
+        assertEquals(listOf("\"cfg-123\"", null), seen)
+        http.close()
+    }
+
+    @Test
     fun a2xxBodyIsParsedIntoTheContractDto() = runBlocking {
         val client = client { HttpStatusCode.OK to skillsJson }
 

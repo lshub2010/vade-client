@@ -112,6 +112,10 @@ data class ChatMessage(
      * turn. **Kept in the thread, never deleted** — greyed out and badged 「旧版本」.
      */
     val superseded: Boolean = false,
+    /** Immutable quote of another row. Never merged into the Markdown/text editor. */
+    val quote: MessageQuote? = null,
+    /** This row as a source, only once a server-assigned identity is known. */
+    val quoteSource: MessageQuote? = null,
 ) {
     /** RFC-0004 §6.2 projection (text + `[image: …]` placeholders). */
     val projection: String get() = parts.textProjection()

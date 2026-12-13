@@ -1,6 +1,14 @@
 package vade.ui.app
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.heightIn
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import androidx.compose.runtime.CompositionLocalProvider
+import vade.ui.ds.components.LocalVadeBackdrop
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -91,6 +99,8 @@ fun AppShell(
     navRailVisible: Boolean = true,
 ) {
     val colors = VadeDesign.colors
+    val workspace = LocalWorkspaceMode.current != null
+    val chromeBackdrop = if (workspace && !LocalReduceTransparency.current) rememberLayerBackdrop() else null
     val panelWidth = if (layout.hasRightPanel && rightPanelOpen && rightPanel != null) {
         layout.panelWidth
     } else {
@@ -107,12 +117,12 @@ fun AppShell(
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val contentInsets = PaddingValues(
-        top = statusTop + TopBarGap + TopBarBaseHeight,
+        top = statusTop + TopBarGap + (if (workspace) 72.dp else TopBarBaseHeight),
         bottom = if (layout.showsBottomBar) BottomBarHeight + navBottom + BottomBarDock else 0.dp,
     )
 
     Box(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxSize().then(if (chromeBackdrop != null) Modifier.layerBackdrop(chromeBackdrop) else Modifier)) {
             if (railVisible) {
                 VadeNavRail(
                     width = layout.railWidth,
@@ -144,7 +154,7 @@ fun AppShell(
                     top = TopBarGap,
                 ),
         ) {
-            topBar()
+            CompositionLocalProvider(LocalVadeBackdrop provides (chromeBackdrop ?: LocalVadeBackdrop.current)) { topBar() }
         }
 
         if (layout.showsBottomBar) {
@@ -158,12 +168,14 @@ fun AppShell(
                         bottom = BottomBarDock,
                     ),
             ) {
-                GlassBottomBar(
-                    tabs = appBarTabs(),
-                    selectedIndex = selectedTab,
-                    onSelect = onSelectTab,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                CompositionLocalProvider(LocalVadeBackdrop provides (chromeBackdrop ?: LocalVadeBackdrop.current)) {
+                    GlassBottomBar(
+                        tabs = appBarTabs(),
+                        selectedIndex = selectedTab,
+                        onSelect = onSelectTab,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             }
         }
     }
@@ -206,6 +218,7 @@ private fun VadeNavRail(
     onSelectTab: (Int) -> Unit,
 ) {
     val colors = VadeDesign.colors
+    val workspace = LocalWorkspaceMode.current != null
     GlassSurface(
         modifier = Modifier.width(width).fillMaxHeight(),
         shape = RoundedCornerShape(
@@ -217,50 +230,57 @@ private fun VadeNavRail(
             vertical = VadeDesign.spacing.space16,
         ),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.statusBars),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(
-                VadeDesign.spacing.space8,
-                Alignment.CenterVertically,
-            ),
-        ) {
-            VadeAppTabs.forEachIndexed { index, tab ->
-                val selected = index == selectedTab
-                val interaction = remember { MutableInteractionSource() }
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(VadeDesign.radii.md))
-                        .selectable(
-                            selected = selected,
-                            interactionSource = interaction,
-                            indication = null,
-                            role = Role.Tab,
-                            onClick = { onSelectTab(index) },
+        BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars)) {
+            val railHeight = maxHeight
+            Column(
+                modifier = if (workspace) Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                    .heightIn(min = railHeight) else Modifier.fillMaxSize(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(
+                    VadeDesign.spacing.space8,
+                    if (workspace) Alignment.Top else Alignment.CenterVertically,
+                ),
+            ) {
+                if (workspace) {
+                    WorkspaceMark(36.dp)
+                    Spacer(Modifier.height(20.dp))
+                }
+                VadeAppTabs.forEachIndexed { index, tab ->
+                    if (workspace && index == VadeAppTabs.lastIndex) Spacer(Modifier.weight(1f))
+                    val selected = index == selectedTab
+                    val interaction = remember { MutableInteractionSource() }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(VadeDesign.radii.md))
+                            .selectable(
+                                selected = selected,
+                                interactionSource = interaction,
+                                indication = null,
+                                role = Role.Tab,
+                                onClick = { onSelectTab(index) },
+                            )
+                            .pressScale(interaction)
+                            .background(
+                                if (selected) colors.primary.copy(alpha = 0.14f) else Color.Transparent,
+                            )
+                            .padding(vertical = VadeDesign.spacing.space8),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        VadeIcon(
+                            vector = tab.icon,
+                            contentDescription = null,
+                            size = 22.dp,
+                            tint = if (selected) colors.primary else colors.textSecondary,
                         )
-                        .pressScale(interaction)
-                        .background(
-                            if (selected) colors.primary.copy(alpha = 0.14f) else Color.Transparent,
+                        Spacer(Modifier.height(VadeDesign.spacing.space4))
+                        Text(
+                            text = tab.title,
+                            color = if (selected) colors.primary else colors.textSecondary,
+                            style = VadeDesign.typography.micro,
+                            maxLines = 1,
                         )
-                        .padding(vertical = VadeDesign.spacing.space8),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    VadeIcon(
-                        vector = tab.icon,
-                        contentDescription = null,
-                        size = 22.dp,
-                        tint = if (selected) colors.primary else colors.textSecondary,
-                    )
-                    Spacer(Modifier.height(VadeDesign.spacing.space4))
-                    Text(
-                        text = tab.title,
-                        color = if (selected) colors.primary else colors.textSecondary,
-                        style = VadeDesign.typography.micro,
-                        maxLines = 1,
-                    )
+                    }
                 }
             }
         }

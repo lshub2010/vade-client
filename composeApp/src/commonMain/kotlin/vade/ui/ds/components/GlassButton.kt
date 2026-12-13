@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.kyant.shapes.Capsule
 import top.yukonga.miuix.kmp.theme.LocalContentColor
+import vade.ui.app.LocalWorkspaceMode
 import vade.ui.ds.motion.pressScale
 import vade.ui.ds.tokens.VadeDesign
 
@@ -43,7 +44,9 @@ fun GlassButton(
 ) {
     val colors = VadeDesign.colors
     val interaction = remember { MutableInteractionSource() }
+    val workspace = LocalWorkspaceMode.current != null
     val fill = when {
+        workspace && !enabled -> colors.surfaceElevated
         !enabled -> colors.textDisabled.copy(alpha = 0.35f)
         dangerous -> colors.danger
         else -> colors.primary
@@ -71,6 +74,7 @@ fun GlassButton(
     ) {
         CompositionLocalProvider(LocalContentColor provides contentColor) {
             Row(
+                modifier = if (workspace) Modifier.align(Alignment.Center) else Modifier,
                 horizontalArrangement = Arrangement.spacedBy(VadeDesign.spacing.space8, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically,
                 content = content,

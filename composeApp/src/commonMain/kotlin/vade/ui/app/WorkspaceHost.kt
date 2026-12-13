@@ -1,0 +1,310 @@
+package vade.ui.app
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
+import vade.ui.pages.profile.PreferenceBackend
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import top.yukonga.miuix.kmp.basic.Text
+import vade.ui.data.BlobHttpChannel
+import vade.ui.ds.components.GlassButton
+import vade.ui.ds.components.GlassSurface
+import vade.ui.ds.tokens.VadeDesign
+import vade.ui.icon.VadeIcon
+import vade.ui.icon.VadeIcons
+
+/** Set once at the platform entry, outside both onboarding and the signed-in tree. */
+internal enum class WorkspaceMode { Desktop, Browser }
+
+internal val LocalRequestComposerFocus = staticCompositionLocalOf<((String) -> Boolean)?> { null }
+internal val LocalWorkspaceMode = staticCompositionLocalOf<WorkspaceMode?> { null }
+internal val LocalReduceTransparency = staticCompositionLocalOf { false }
+
+// The bundled Web font has no U+2318 glyph. Keep the symbol on native hosts.
+@Composable
+internal fun commandKeyLabel(): String =
+    if (LocalWorkspaceMode.current == WorkspaceMode.Browser) "Cmd" else "⌘"
+
+@Composable
+internal fun WorkspaceHost(
+    browser: Boolean,
+    reduceTransparency: Boolean = false,
+    picker: WorkspacePicker? = null,
+    browserUploads: BlobHttpChannel? = null,
+    content: @Composable () -> Unit,
+) {
+    CompositionLocalProvider(
+        LocalWorkspaceMode provides if (browser) WorkspaceMode.Browser else WorkspaceMode.Desktop,
+        LocalReduceTransparency provides reduceTransparency,
+        LocalWorkspacePicker provides picker,
+        LocalBrowserUploads provides browserUploads,
+        content = content,
+    )
+}
+
+/** UI-only settings, never sent to Core. An unavailable local store keeps session defaults. */
+internal enum class PanelWidth(val label: String, val widthDp: Int) {
+    Narrow("紧凑", 280), Normal("标准", 320), Wide("宽松", 380),
+}
+
+internal class WorkspacePanelPrefs(private val backend: PreferenceBackend) {
+    private val widthKey = "vade.workspace.panel.width.v1"
+    private val previewKey = "vade.workspace.panel.preview.v1"
+    var width by mutableStateOf(PanelWidth.entries.firstOrNull { it.name == backend.read(widthKey) } ?: PanelWidth.Normal)
+        private set
+    var showPreview by mutableStateOf(backend.read(previewKey) != "off")
+        private set
+
+    fun resize(value: PanelWidth) {
+        width = value
+        backend.write(widthKey, value.name)
+    }
+
+    fun togglePreview() {
+        showPreview = !showPreview
+        backend.write(previewKey, if (showPreview) "on" else "off")
+    }
+}
+
+/** D89: the optional right panel must not take the last 440dp from the conversation. */
+internal fun workspaceLayoutFor(
+    width: Dp, height: Dp = Dp.Infinity, desktop: Boolean = false,
+    panelWidth: PanelWidth = PanelWidth.Normal,
+): ShellLayout {
+    val base = shellLayoutFor(width)
+    if (!base.showsRail) return base
+    val split = if (desktop) width >= 960.dp && height >= 640.dp else width >= 840.dp
+    val panel = split && width >= 1200.dp
+    return base.copy(
+        listWidth = if (split) 300.dp else 0.dp,
+        twoPane = split,
+        hasRightPanel = panel,
+        panelWidth = if (panel) panelWidth.widthDp.dp.coerceAtMost(width - base.railWidth - 300.dp - 442.dp) else 0.dp,
+    )
+}
+
+@Composable
+internal fun WorkspacePanelControls(prefs: WorkspacePanelPrefs) {
+    val colors = VadeDesign.colors
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("面板宽度", color = colors.textSecondary, style = VadeDesign.typography.caption)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            PanelWidth.entries.forEach { choice ->
+                val active = choice == prefs.width
+                Box(
+                    Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(12.dp))
+                        .background(if (active) colors.primary.copy(alpha = .16f) else colors.background)
+                        .semantics { selected = active }
+                        .clickable(role = Role.RadioButton) { prefs.resize(choice) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(choice.label, color = if (active) colors.primary else colors.onSurface,
+                        style = VadeDesign.typography.caption)
+                }
+            }
+        }
+        Box(
+            Modifier.fillMaxWidth().heightIn(min = 44.dp).clip(RoundedCornerShape(12.dp))
+                .clickable(role = Role.Button) { prefs.togglePreview() },
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            Text(if (prefs.showPreview) "隐藏会话摘要" else "显示会话摘要",
+                color = colors.primary, style = VadeDesign.typography.caption)
+        }
+    }
+}
+
+@Composable
+internal fun WorkspaceBackdrop() {
+    val colors = VadeDesign.colors
+    val flat = LocalReduceTransparency.current
+    Canvas(Modifier.fillMaxSize().background(colors.background)) {
+        if (flat) return@Canvas
+        val radius = size.minDimension * .9f
+        if (radius <= 0f) return@Canvas
+        fun pool(center: Offset, color: Color) {
+            drawCircle(
+                brush = Brush.radialGradient(listOf(color, color.copy(alpha = 0f)), center, radius),
+                radius = radius, center = center,
+            )
+        }
+        pool(Offset(size.width * .1f, 0f), colors.primary.copy(alpha = .11f))
+        pool(Offset(size.width, size.height * .76f), colors.primary.copy(alpha = .055f))
+    }
+}
+
+/** A single bent ribbon with a detached endpoint. Draw in logical coordinates at every scale. */
+@Composable
+internal fun WorkspaceMark(size: Dp) {
+    val colors = VadeDesign.colors
+    Canvas(Modifier.size(size)) {
+        val u = this.size.width / 40f
+        val stroke = Stroke(width = 5.6f * u, cap = StrokeCap.Round)
+        val path = Path().apply {
+            moveTo(5f * u, 10f * u)
+            lineTo(16.5f * u, 31f * u)
+            cubicTo(18f * u, 34f * u, 21f * u, 34f * u, 23f * u, 30f * u)
+            lineTo(30f * u, 17f * u)
+        }
+        drawPath(path, colors.primary, style = stroke)
+        drawCircle(colors.primary, 3.2f * u, Offset(34.5f * u, 8.5f * u))
+    }
+}
+
+@Composable
+internal fun WorkspaceTopBar(
+    title: String, subtitle: String?, navigationIcon: (@Composable () -> Unit)?,
+    actions: @Composable RowScope.() -> Unit, modifier: Modifier,
+) {
+    val colors = VadeDesign.colors
+    GlassSurface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        contentPadding = PaddingValues(horizontal = 10.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().height(64.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            navigationIcon?.invoke()
+            Column(Modifier.weight(1f).padding(horizontal = 6.dp)) {
+                Text(
+                    title, color = colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    style = VadeDesign.typography.subtitle.copy(fontWeight = FontWeight.SemiBold),
+                )
+                if (!subtitle.isNullOrEmpty()) {
+                    Text(
+                        subtitle, color = colors.textSecondary, style = VadeDesign.typography.caption,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            actions()
+        }
+    }
+}
+
+@Composable
+internal fun CommandPill(onClick: () -> Unit) {
+    val colors = VadeDesign.colors
+    Row(
+        Modifier.height(40.dp).clip(CircleShape)
+            .background(colors.background)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(start = 14.dp, end = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        VadeIcon(VadeIcons.Search, contentDescription = null, size = 17.dp, tint = colors.textSecondary)
+        Text("搜索会话", style = VadeDesign.typography.caption, color = colors.onSurface)
+        Text(
+            "Ctrl / ${commandKeyLabel()} K", color = colors.textSecondary, style = VadeDesign.typography.micro,
+            modifier = Modifier.background(colors.surface, RoundedCornerShape(6.dp))
+                .padding(horizontal = 6.dp, vertical = 3.dp),
+        )
+    }
+}
+
+@Composable
+internal fun WorkspaceEmpty(
+    onNew: (() -> Unit)?, onSearch: () -> Unit, modifier: Modifier,
+) {
+    val colors = VadeDesign.colors
+    Box(modifier, contentAlignment = Alignment.Center) {
+        Column(
+            Modifier.verticalScroll(rememberScrollState()).padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            WorkspaceMark(60.dp)
+            Spacer(Modifier.height(20.dp))
+            Text("从哪里开始？", style = VadeDesign.typography.title, color = colors.onSurface)
+            Spacer(Modifier.height(8.dp))
+            Text("从左侧继续对话，或打开一个新会话。", style = VadeDesign.typography.body, color = colors.textSecondary)
+            Spacer(Modifier.height(24.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                GlassButton(onClick = { onNew?.invoke() }, enabled = onNew != null) {
+                    VadeIcon(VadeIcons.Plus, null, size = 17.dp, tint = if (onNew == null) colors.textDisabled else colors.onPrimary)
+                    Text("新建会话", style = VadeDesign.typography.body)
+                }
+                CommandPill(onSearch)
+            }
+        }
+    }
+}
+
+/** Web owns its outer illustration in accessible HTML; don't draw a second one on the canvas. */
+@Composable
+internal fun WorkspaceWelcome(form: @Composable () -> Unit) {
+    val colors = VadeDesign.colors
+    val desktop = LocalWorkspaceMode.current == WorkspaceMode.Desktop
+    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        val wide = desktop && maxWidth >= 900.dp
+        val margin = if (maxWidth >= 496.dp) 24.dp else 12.dp
+        Row(
+            Modifier.widthIn(max = if (wide) 1008.dp else 516.dp).fillMaxWidth()
+                .verticalScroll(rememberScrollState()).padding(margin),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (wide) {
+                Column(Modifier.weight(1f).padding(end = 56.dp)) {
+                    WorkspaceMark(68.dp)
+                    Spacer(Modifier.height(24.dp))
+                    Text(
+                        "Vade · 偕行", color = colors.onSurface,
+                        style = VadeDesign.typography.display.copy(fontSize = 40.sp, lineHeight = 50.sp),
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        "在桌面继续你的对话。", color = colors.onSurface,
+                        style = VadeDesign.typography.subtitle,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "连接后，左侧是你的会话列表。用 Ctrl / ⌘ K 搜索消息，或用 Ctrl / ⌘ N 开启新会话。",
+                        color = colors.textSecondary, style = VadeDesign.typography.body,
+                    )
+                }
+            }
+            Column(
+                if (wide) Modifier.width(448.dp) else Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (desktop && !wide) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        WorkspaceMark(32.dp)
+                        Text("Vade · 偕行", style = VadeDesign.typography.subtitle, color = colors.onSurface)
+                    }
+                }
+                form()
+            }
+        }
+    }
+}

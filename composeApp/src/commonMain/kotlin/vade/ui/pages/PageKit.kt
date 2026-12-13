@@ -442,7 +442,7 @@ internal fun PageChevron(
 
 /** 「假数据」提示：只有真源才会把 [FakeSourceNote] 关掉，界面绝不把夹具说成 core。 */
 internal const val FakeSourceNote: String =
-    "假数据：本棒还没有接真 core（第 5 棒），下面的条目都是夹具，不是服务端返回。"
+    "演示数据 · 不连接真实 Core"
 
 @Composable
 internal fun PageFixtureNote(modifier: Modifier = Modifier) {

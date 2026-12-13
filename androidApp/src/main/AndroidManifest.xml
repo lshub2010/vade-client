@@ -15,8 +15,20 @@
          construction. -->
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <queries>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+        <intent>
+            <action android:name="android.media.action.IMAGE_CAPTURE" />
+        </intent>
+    </queries>
+
     <!-- A2: cleartext is opt-in per host, not app-wide (Android 9+ defaults to deny).
-         The allow-list — loopback, emulator host alias, .local — and the reason every
+         The allow-list — loopback and, in debug builds only, emulator host aliases — and the reason every
          other host must use TLS are documented in res/xml/network_security_config.xml. -->
     <application
         android:allowBackup="false"
@@ -25,7 +37,8 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.Vade">
         <activity
-            android:name=".MainActivity"
+            android:name="vade.android.AndroidRewriteActivity"
+            android:windowSoftInputMode="adjustResize"
             android:exported="true"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode|density">
             <intent-filter>

@@ -22,8 +22,11 @@ interface ModulePageSource {
     /** 模块在线状态（module.status 事件）；宿主据此显示「模块离线」并禁用动作。 */
     fun status(moduleId: String): ModuleStatus
 
-    /** 页面体节点树（`ui/page.get` → `result.schema`）；不可用（NOT_FOUND 等）→ null。 */
+    /** 旧版单实例入口；有多个可能的实例时不能猜测。新调用请显式传入 instanceId。 */
     fun loadPage(moduleId: String, pageId: String): JsonObject?
+
+    /** 精确页面缓存读。旧实现无法证明缓存所属实例时按未命中处理，不回退到二参读取。 */
+    fun loadPage(moduleId: String, instanceId: String, pageId: String): JsonObject? = null
 
     /** 页面状态（`ui/state.get` → `result.state`）；取不到 → null（页顶 banner + 重试）。 */
     fun loadState(moduleId: String, instanceId: String, pageId: String): JsonObject?
@@ -237,8 +240,11 @@ object ModulePageSources {
 
         override fun loadPage(moduleId: String, pageId: String): JsonObject? = pages["$moduleId/$pageId"]
 
+        override fun loadPage(moduleId: String, instanceId: String, pageId: String): JsonObject? =
+            if (byId[moduleId]?.instanceId == instanceId) loadPage(moduleId, pageId) else null
+
         override fun loadState(moduleId: String, instanceId: String, pageId: String): JsonObject? =
-            states["$moduleId/$pageId"]
+            if (byId[moduleId]?.instanceId == instanceId) states["$moduleId/$pageId"] else null
 
         private val pages: Map<String, JsonObject> = mapOf(
             "download/queue" to JSON.parseToJsonElement("""{

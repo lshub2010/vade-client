@@ -5,6 +5,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.runBlocking
+import vade.ui.protocol.QueuePending
+import vade.ui.protocol.QueueUpdated
+import vade.ui.protocol.QueueUpdatedPayload
 import vade.ui.protocol.TurnCompleted
 import vade.ui.protocol.TurnCompletedPayload
 import vade.ui.protocol.TurnCancelled
@@ -466,6 +469,71 @@ class ChatSendWireTest {
     }
 
     // --- 取消排队：真出网 ui/queue.cancel，成功才删本地 ------------------------------
+
+    private fun positions(seq: Long, vararg rows: Pair<String, String>, session: String = "s-real") =
+        QueueUpdated(seq, false, QueueUpdatedPayload(
+            session, "head", "running", rows.map { (turn, key) -> QueuePending(turn, "queued", key, 1) },
+        ), "s-real")
+
+    @Test
+    fun pendingOrderIncludesPeersButOnlyCorrectsOwnedRows() = runBlocking {
+        val probe = WireProbe(FakeTranscript())
+        val chat = realChat(probe)
+        try {
+            assertTrue(chat.loadHistory())
+            probe.receipt = SubmitReceipt("mine", 3)
+            chat.updateDraft("queued")
+            val key = assertNotNull(chat.submit())
+            val message = chat.queue.single().messageId
+            chat.applyLiveEvent(positions(1, "peer" to "other", "mine" to key))
+            assertEquals(2, chat.queuePosition(message))
+            chat.applyLiveEvent(positions(2, "mine" to key))
+            assertEquals(1, chat.queue.single().queuePos)
+            assertEquals(1, chat.queuePosition(message))
+            assertEquals(1, chat.items.size)
+            assertEquals(1, probe.totalCalls)
+        } finally { chat.dispose() }
+    }
+
+    @Test
+    fun wrongSessionDuplicateReplayAndMismatchedKeysCannotMoveAPosition() = runBlocking {
+        val probe = WireProbe(FakeTranscript())
+        val chat = realChat(probe)
+        try {
+            assertTrue(chat.loadHistory())
+            probe.receipt = SubmitReceipt("mine", 3)
+            chat.updateDraft("queued")
+            val key = assertNotNull(chat.submit())
+            chat.applyLiveEvent(positions(1, "mine" to key, session = "elsewhere"))
+            chat.applyLiveEvent(positions(2, "mine" to key).copy(sessionId = "elsewhere"))
+            chat.applyLiveEvent(positions(2, "mine" to "other"))
+            chat.applyLiveEvent(positions(3, "mine" to key, "mine" to key))
+            chat.applyLiveEvent(positions(4, "peer" to key))
+            chat.applyLiveEvent(positions(4, "mine" to key))
+            chat.applyLiveEvent(positions(6, "mine" to key))
+            assertEquals(3, chat.queue.single().queuePos)
+            assertEquals(1, probe.totalCalls)
+        } finally { chat.dispose() }
+    }
+
+    @Test
+    fun aLateReceiptCannotRestoreAnOlderPosition() = runBlocking {
+        val probe = WireProbe(FakeTranscript())
+        val chat = realChat(probe)
+        try {
+            assertTrue(chat.loadHistory())
+            probe.receipt = SubmitReceipt("mine", 3)
+            val ack = CompletableDeferred<Unit>()
+            probe.release = ack
+            chat.updateDraft("queued")
+            val key = assertNotNull(chat.submit())
+            chat.applyLiveEvent(positions(1, "mine" to key))
+            assertTrue(chat.queue.isEmpty(), "only a real receipt may grant local cancellation")
+            ack.complete(Unit)
+            assertEquals(1, chat.queue.single().queuePos)
+            assertEquals(1, probe.totalCalls)
+        } finally { chat.dispose() }
+    }
 
     @Test
     fun cancelQueuedGoesOverTheWireAndOnlyDropsTheRowOnSuccess() = runBlocking {

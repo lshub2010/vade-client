@@ -25,6 +25,11 @@ import kotlinx.serialization.json.put
  */
 sealed class ContentPart {
 
+    /** Draft RFC-0019. Not part of frozen C-05; only accepted by opted-in ui/submit. */
+    data class QuotePart(val messageId: String, val text: String) : ContentPart() {
+        internal fun valid(): Boolean = quoteIdValid(messageId) && quoteExcerpt(text) == text
+    }
+
     /** `{type: "text", text: 1..32000}` — the only part v1 answers must contain. */
     data class TextPart(val text: String) : ContentPart()
 
@@ -65,6 +70,11 @@ sealed class ContentPart {
 
     fun toJson(): JsonElement = buildJsonObject {
         when (this@ContentPart) {
+            is QuotePart -> {
+                put("type", "quote")
+                put("message_id", messageId)
+                put("text", text)
+            }
             is TextPart -> {
                 put("type", "text")
                 put("text", text)
@@ -107,6 +117,14 @@ sealed class ContentPart {
             return array.mapNotNull { part ->
                 val obj = part as? JsonObject ?: return@mapNotNull null
                 when (obj.strStrict("type")) {
+                    "quote" -> try {
+                        val id = obj.strStrict("message_id") ?: return@mapNotNull null
+                        val text = obj.strStrict("text") ?: return@mapNotNull null
+                        QuotePart(id, text).takeIf { it.valid() }
+                    } catch (_: PayloadDecodeException) {
+                        // Reject the malformed extension without losing the actual reply or files.
+                        null
+                    }
                     "text" -> TextPart(obj.strStrict("text") ?: "")
                     "image" -> ImagePart(
                         fileId = obj.strStrict("file_id") ?: "",
@@ -135,6 +153,36 @@ sealed class ContentPart {
         }
     }
 }
+
+/** Core stores uuid4().hex, not a UI key, a turn id or a path. */
+internal fun quoteIdValid(id: String): Boolean =
+    id.length == 32 && id.all { it in '0'..'9' || it in 'a'..'f' }
+
+/**
+ * First 120 Unicode scalars, retaining whitespace and newlines. Never cut an emoji in half.
+ * Reject unpaired surrogates rather than letting an encoder silently replace them on the wire.
+ */
+internal fun quoteExcerpt(text: String): String? {
+    var end = 0
+    var count = 0
+    while (end < text.length && count < 120) {
+        val ch = text[end++]
+        if (ch.isHighSurrogate()) {
+            if (end == text.length || !text[end].isLowSurrogate()) return null
+            end++
+        } else if (ch.isLowSurrogate()) return null
+        count++
+    }
+    return text.substring(0, end).takeIf { it.isNotBlank() }
+}
+
+/** Keep the existing 20-part limit, including exactly one leading quote and a real reply. */
+internal fun List<ContentPart>.validQuotedReply(): Boolean =
+    size in 2..20 &&
+        (first() as? ContentPart.QuotePart)?.valid() == true &&
+        drop(1).none { it is ContentPart.QuotePart } &&
+        any { it is ContentPart.ImagePart || it is ContentPart.FilePart ||
+            (it is ContentPart.TextPart && it.text.isNotBlank()) }
 
 /**
  * `turn/input.value` (RFC-0008 §7.1): `string | string[] | bool` — one wire field,

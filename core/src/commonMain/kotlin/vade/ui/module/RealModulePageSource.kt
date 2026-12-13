@@ -1,18 +1,19 @@
 package vade.ui.module
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.serialization.json.JsonObject
 import vade.ui.protocol.PageGetParams
 import vade.ui.protocol.StateGetParams
 import vade.ui.protocol.VadeClient
 import vade.ui.protocol.VadeErrorCodes
 import vade.ui.protocol.VadeException
-import kotlin.concurrent.Volatile
 
 /**
  * [ModulePageSource] 的真实现（w-modulewire / g-modulepage-wire）：持 [VadeClient]，把
  * C-19 模块页宿主从内存示例树（`ModulePageSources.demo()`）接到 `ui/page.get` /
  * `ui/state.get` 两条真实 RPC 上，并把**声明与在线态**接到一次 `ui/modules` 的聚合快照上。
- * 不改接口、不改协议层——协议层的类型化包装（[VadeClient.uiPageGet] /
+ * 不改协议层——协议层的类型化包装（[VadeClient.uiPageGet] /
  * [VadeClient.uiStateGet]，经 `VadeMethod.UI_PAGE_GET` / `UI_STATE_GET` 路由）已经存在，
  * 本类只包一层。
  *
@@ -67,23 +68,31 @@ class RealModulePageSource(
     override fun status(moduleId: String): ModuleStatus =
         registry?.status(moduleId) ?: ModuleStatus(online = false, version = null)
 
-    /** 缓存：`moduleId/pageId` → 解析校验通过的原样 schema（不可变 map 整体替换）。 */
-    @Volatile
-    private var pages: Map<String, JsonObject> = emptyMap()
+    /** 页面与状态可能并发返回；按完整身份原子合并，保留同页的另一半和其他实例。 */
+    private data class CachedPage(val schema: JsonObject? = null, val state: JsonObject? = null)
 
-    /** 缓存：`moduleId/pageId` → 最近一次 `ui/state.get` 的 state 对象。 */
-    @Volatile
-    private var states: Map<String, JsonObject> = emptyMap()
+    private val cache = MutableStateFlow<Map<ModulePageKey, CachedPage>>(emptyMap())
 
-    override fun loadPage(moduleId: String, pageId: String): JsonObject? {
-        // 纯缓存读：空白 id 永远不在缓存里，返回 null（不可用），不抛异常不发帧。
-        if (moduleId.isBlank() || pageId.isBlank()) return null
-        return pages["$moduleId/$pageId"]
+    private inline fun store(key: ModulePageKey, change: (CachedPage) -> CachedPage) {
+        cache.update { old -> old + (key to change(old[key] ?: CachedPage())) }
     }
 
-    override fun loadState(moduleId: String, instanceId: String, pageId: String): JsonObject? {
-        if (moduleId.isBlank() || pageId.isBlank()) return null
-        return states["$moduleId/$pageId"]
+    override fun loadPage(moduleId: String, instanceId: String, pageId: String): JsonObject? =
+        cache.value[ModulePageKey(moduleId, instanceId, pageId)]?.schema
+
+    override fun loadState(moduleId: String, instanceId: String, pageId: String): JsonObject? =
+        cache.value[ModulePageKey(moduleId, instanceId, pageId)]?.state
+
+    override fun loadPage(moduleId: String, pageId: String): JsonObject? {
+        // 仅兼容单实例；不能因同名页面只有一个实例已返回，就替调用方选定它。
+        val snapshot = cache.value
+        val instance = snapshot.keys.asSequence().filter { it.moduleId == moduleId }
+            .map { it.instanceId }.distinct().singleOrNull() ?: return null
+        if (registry != null) {
+            val owner = registry.declarations().singleOrNull { it.moduleId == moduleId } ?: return null
+            if (owner.instanceId != instance || owner.pages.none { it.pageId == pageId }) return null
+        }
+        return snapshot[ModulePageKey(moduleId, instance, pageId)]?.schema
     }
 
     // ----------------------------------------------------------- 真 RPC 路径
@@ -135,7 +144,7 @@ class RealModulePageSource(
             is ParseResult.Ok -> {
                 // Ok 蕴含 root 是 JsonObject（解析器第一道门），此处强转安全。
                 val schema = result.schema as JsonObject
-                pages = pages + ("$moduleId/$pageId" to schema)
+                store(ModulePageKey(moduleId, instanceId, pageId)) { it.copy(schema = schema) }
                 PageBody(schema = schema, parsed = parsed)
             }
             is ParseResult.Rejected -> throw pageRejected(moduleId, pageId, parsed.reasons)
@@ -157,7 +166,7 @@ class RealModulePageSource(
     override suspend fun fetchState(moduleId: String, instanceId: String, pageId: String): JsonObject {
         requireParams(moduleId, instanceId, pageId)
         val result = client.uiStateGet(StateGetParams(moduleId, instanceId, pageId))
-        states = states + ("$moduleId/$pageId" to result.state)
+        store(ModulePageKey(moduleId, instanceId, pageId)) { it.copy(state = result.state) }
         return result.state
     }
 

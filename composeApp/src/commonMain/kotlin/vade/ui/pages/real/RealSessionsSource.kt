@@ -99,7 +99,12 @@ class RealSessionsSource internal constructor(
      *     core 收录），绝不能因为一次读失败把刚建好的会话从屏上抹掉。
      */
     override suspend fun newSession() {
-        try {
+        createAndResolve()
+    }
+
+    /** Route by the id minted for this request, not by newest title, timestamp or isDraft. */
+    internal suspend fun createAndResolve(): String? {
+        return try {
             link.client() // 先确保连上：createSession 走的是 ui/attach，需要一条活连接
             val id = link.real.createSession()
             if (id.isNotBlank()) {
@@ -114,10 +119,19 @@ class RealSessionsSource internal constructor(
                 )
                 publish()
             }
+            val created = rows.firstOrNull { it.id == id }
             refreshQuietly()
+            // A just-attached empty session can be absent from a lagging lightweight list.
+            // Keep the authoritative attach id locally without claiming a fabricated row.
+            if (created != null && rows.none { it.id == id }) {
+                rows = rows + created
+                publish()
+            }
+            created?.id
         } catch (t: Throwable) {
             t.rethrowIfCancelled()
             _state.value = sessionsFailureOf(t)
+            null
         }
     }
 

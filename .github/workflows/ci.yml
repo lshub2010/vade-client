@@ -131,8 +131,9 @@ jobs:
 
       # APK 由 `:androidApp`（com.android.application）产出，不是 `:composeApp`
       # （拆分后它只是 KMP library，`assembleDebug` 没有 APK 产物）。
-      - name: Assemble debug APK
-        run: gradle :androidApp:assembleDebug --no-daemon --console=plain
+      # 普通检出不含生成的 Noise 库；这里覆盖兼容版，原生联调需单独构建。
+      - name: Test Android client and assemble debug APK
+        run: gradle :androidApp:testDebugUnitTest :androidApp:assembleDebug --no-daemon --console=plain
 
       # 每次 CI 都留一个可直接安装的包：用户要看效果时不必本地跑 Gradle
       # （本机 8 核 5GB，Gradle 会把机器压垮）。

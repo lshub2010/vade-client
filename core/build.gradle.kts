@@ -46,6 +46,9 @@ kotlin {
     @OptIn(org.jetbrains.kotlin.gradle.ExperimentalWasmDsl::class)
     wasmJs {
         outputModuleName = "core"
+        // The application depends on this library at link time, not only when
+        // compiling. Register its JS package for :kotlinWasmNpmInstall as well.
+        browser()
     }
 
     sourceSets {
@@ -80,6 +83,9 @@ kotlin {
 
         wasmJsMain.dependencies {
             implementation("io.ktor:ktor-client-js:3.6.1")
+            // Browser APIs used by preferences, source selection and touch detection.
+            // This library no longer receives the Compose UI transitive dependency after A0.
+            implementation("org.jetbrains.kotlinx:kotlinx-browser:0.5.0")
         }
 
         val desktopTest by getting

@@ -417,6 +417,28 @@ class ChatFlowTest {
 
     @OptIn(InternalComposeUiApi::class)
     @Test
+    fun workspaceEnterDefersToImeAndWillNotSendAPartialDraft() {
+        val chat = state()
+        chat.stop()
+        chat.updateDraft("输入中")
+        val count = chat.items.size
+        repeat(5) {
+            assertFalse(handleComposerKey(keyDown(Key.Enter), chat, true, enterSends = true, composing = true))
+        }
+        assertFalse(handleComposerKey(keyDown(Key.Enter, ctrl = true), chat, true, enterSends = true, composing = true))
+        val shifted = KeyEvent(key = Key.Enter, type = KeyEventType.KeyDown, isShiftPressed = true)
+        assertFalse(handleComposerKey(shifted, chat, true, enterSends = true))
+        assertTrue(handleComposerKey(keyDown(Key.Enter), chat, true, enterSends = true, blocked = true))
+        assertEquals(count, chat.items.size)
+        assertEquals("输入中", chat.draft)
+        assertTrue(handleComposerKey(keyDown(Key.Enter), chat, true, enterSends = true))
+        assertEquals(count + 2, chat.items.size)
+        assertEquals("", chat.draft)
+        chat.dispose()
+    }
+
+    @OptIn(InternalComposeUiApi::class)
+    @Test
     fun keyUpAndOtherKeysAreNotConsumed() {
         val chat = state()
         chat.stop()
