@@ -88,6 +88,7 @@ fun SessionDetailPage(
     onCompose: (() -> Unit)? = null,
     onRetry: (() -> Unit)? = null,
     onOpenList: (() -> Unit)? = null,
+    externalChatRuntime: Boolean = false,
 ) {
     val ready = state as? SessionDetailState.Ready
     Box(modifier.fillMaxSize().background(VadeDesign.colors.background)) {
@@ -137,6 +138,7 @@ fun SessionDetailPage(
                         state = chat,
                         modifier = Modifier.fillMaxSize(),
                         connected = connected,
+                        externalRuntime = externalChatRuntime,
                     )
                 } else {
                     when (state) {

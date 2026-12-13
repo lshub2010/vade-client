@@ -118,6 +118,7 @@ fun SessionsPage(
     onSearch: (() -> Unit)? = null,
     onPair: (() -> Unit)? = null,
     groupActions: SessionGroupActions? = null,
+    autoRefresh: Boolean = true,
 ) {
     val state by source.sessions.collectAsState()
     val scope = rememberCoroutineScope()
@@ -125,7 +126,7 @@ fun SessionsPage(
     val groups = (state as? SessionsState.Loaded)?.groups.orEmpty()
 
     // 首读：页面不知道自己被谁包着，进来就读一次（与旧 loader 的 start() 同一语义）。
-    LaunchedEffect(source) { source.refresh() }
+    if (autoRefresh) LaunchedEffect(source) { source.refresh() }
 
     var menuTarget by remember { mutableStateOf<GroupMenuTarget?>(null) }
     var collapsed by remember { mutableStateOf<Set<String>>(emptySet()) }

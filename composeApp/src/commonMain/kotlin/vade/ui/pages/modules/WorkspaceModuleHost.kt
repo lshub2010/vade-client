@@ -59,7 +59,12 @@ internal class ModuleHost(
 @Composable
 internal fun rememberModuleHost(
     session: RealSessionSource?, connected: Boolean, state: AppNavState, layout: ShellLayout,
-    sessions: SessionsState, selected: String?, link: String?, focus: () -> Unit,
+    sessions: SessionsState, selected: String?, link: String?, dockCatalogVisible: Boolean = false,
+    dockMode: Boolean = false,
+    onOpenDockModule: (() -> Unit)? = null,
+    onDockSession: ((String) -> Unit)? = null,
+    onDockSettings: (() -> Unit)? = null,
+    focus: () -> Unit,
 ): ModuleHost? {
     if (session == null) return null
     val nav = remember(session) { ModuleNav() }
@@ -78,7 +83,8 @@ internal fun rememberModuleHost(
         }
     }
     val wide = layout.hasRightPanel
-    val visible = state.rightPanelOpen || state.selectedTab == 2 || nav.stack.isNotEmpty() || (link != null && !nav.linked)
+    val visible = (if (dockMode) dockCatalogVisible else state.rightPanelOpen || state.selectedTab == 2) ||
+        nav.stack.isNotEmpty() || (link != null && !nav.linked)
     LaunchedEffect(reader, nav.revision, visible) {
         if (!visible) {
             catalog = null
@@ -127,9 +133,10 @@ internal fun rememberModuleHost(
     fun open(route: ModuleRoute) {
         if (route !in routes || !route.canEnter(wide)) return
         focus()
-        if (wide && !state.rightPanelOpen) state.togglePanel()
+        if (wide && !dockMode && !state.rightPanelOpen) state.togglePanel()
         nav.stack = listOf(route.key)
         nav.note = null
+        onOpenDockModule?.invoke()
     }
     LaunchedEffect(link, catalog, wide) {
         if (catalog == null) return@LaunchedEffect
@@ -163,14 +170,15 @@ internal fun rememberModuleHost(
                     if (id == null || loaded.none { g -> g.sessions.any { it.id == id } })
                         nav.note = "此会话不在已授权列表中。"
                     else {
-                        focus(); nav.clear(); state.closePanel(); state.openSession(id)
+                        focus(); nav.clear(); state.closePanel()
+                        if (onDockSession == null) state.openSession(id) else onDockSession(id)
                     }
                 }
                 is NavigateTarget.Settings -> {
                     if (target.tab == "appearance" || target.tab == "about") {
                         focus(); nav.clear(); state.closePanel()
                         nav.settings = target.tab
-                        state.selectTab(3, layout)
+                        if (onDockSettings == null) state.selectTab(3, layout) else onDockSettings()
                     } else nav.note = "当前工作区尚未提供这个设置页。"
                 }
             }

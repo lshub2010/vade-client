@@ -111,22 +111,24 @@ internal fun workspaceLayoutFor(
 }
 
 @Composable
-internal fun WorkspacePanelControls(prefs: WorkspacePanelPrefs) {
+internal fun WorkspacePanelControls(prefs: WorkspacePanelPrefs, exposeWidth: Boolean = true) {
     val colors = VadeDesign.colors
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text("面板宽度", color = colors.textSecondary, style = VadeDesign.typography.caption)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            PanelWidth.entries.forEach { choice ->
-                val active = choice == prefs.width
-                Box(
-                    Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(12.dp))
-                        .background(if (active) colors.primary.copy(alpha = .16f) else colors.background)
-                        .semantics { selected = active }
-                        .clickable(role = Role.RadioButton) { prefs.resize(choice) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(choice.label, color = if (active) colors.primary else colors.onSurface,
-                        style = VadeDesign.typography.caption)
+        if (exposeWidth) {
+            Text("面板宽度", color = colors.textSecondary, style = VadeDesign.typography.caption)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                PanelWidth.entries.forEach { choice ->
+                    val active = choice == prefs.width
+                    Box(
+                        Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(12.dp))
+                            .background(if (active) colors.primary.copy(alpha = .16f) else colors.background)
+                            .semantics { selected = active }
+                            .clickable(role = Role.RadioButton) { prefs.resize(choice) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(choice.label, color = if (active) colors.primary else colors.onSurface,
+                            style = VadeDesign.typography.caption)
+                    }
                 }
             }
         }
