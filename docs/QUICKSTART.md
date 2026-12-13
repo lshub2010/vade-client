@@ -346,7 +346,7 @@ This may lead to compilation errors or unexpected behavior at runtime.
 ```
 
 **现状**：某传递依赖把 compose-ui 拉到 1.12.2；实测桌面窗口正常渲染、368 条测试全绿，当前
-**只是警告**。不要自行乱升插件版本去消警告——动矩阵前先读 `docs/ENVIRONMENT.md` 的链条。
+**只是警告**。不要自行乱升插件版本去消警告——动矩阵前先读 `docs/archive/ENVIRONMENT-2026-11-15.md` 的链条。
 
 ---
 

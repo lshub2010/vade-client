@@ -170,7 +170,7 @@ gradle :composeApp:assembleDebug
 gradle :composeApp:compileKotlinWasmJs
 ```
 
-测试数以 `composeApp/build/test-results/desktopTest/TEST-*.xml` 汇总为准，只看一句 `BUILD SUCCESSFUL` 不算数。Gradle daemon 会缓存环境变量，改了 `JAVA_HOME` 或 `ANDROID_HOME` 后先执行 `gradle --stop`。构建矩阵与防回退约束见 [`docs/DEVELOPING.md`](docs/DEVELOPING.md)，每个版本为什么钉死见 [`docs/ENVIRONMENT.md`](docs/ENVIRONMENT.md)。
+测试数以 `composeApp/build/test-results/desktopTest/TEST-*.xml` 汇总为准，只看一句 `BUILD SUCCESSFUL` 不算数。Gradle daemon 会缓存环境变量，改了 `JAVA_HOME` 或 `ANDROID_HOME` 后先执行 `gradle --stop`。构建矩阵与防回退约束见 [`docs/archive/DEVELOPING-2026-11-15.md`](docs/archive/DEVELOPING-2026-11-15.md)，每个版本为什么钉死见 [`docs/archive/ENVIRONMENT-2026-11-15.md`](docs/archive/ENVIRONMENT-2026-11-15.md)（两者均已归档；现行设计依据是 [`docs/ANDROID-UI-REFACTOR.md`](docs/ANDROID-UI-REFACTOR.md)）。
 
 ## 数据与隐私
 
@@ -192,9 +192,10 @@ gradle :composeApp:compileKotlinWasmJs
 |---|---|
 | 整个项目的设计、协议、决策台账 | [lshub2010/Vade](https://github.com/lshub2010/Vade) 的 `docs/` |
 | 分步搭建与常见错误 | [`docs/QUICKSTART.md`](docs/QUICKSTART.md) |
-| 构建矩阵 / 门禁 / 防回退约束 | [`docs/DEVELOPING.md`](docs/DEVELOPING.md) |
-| 构建环境与版本矩阵 | [`docs/ENVIRONMENT.md`](docs/ENVIRONMENT.md) |
-| 视觉规范（圆角 / 阴影 / 模糊 / token） | [`docs/visual-language.md`](docs/visual-language.md) |
+| 构建矩阵 / 门禁 / 防回退约束 | [`docs/archive/DEVELOPING-2026-11-15.md`](docs/archive/DEVELOPING-2026-11-15.md)（已归档） |
+| 构建环境与版本矩阵 | [`docs/archive/ENVIRONMENT-2026-11-15.md`](docs/archive/ENVIRONMENT-2026-11-15.md)（已归档） |
+| 视觉规范（圆角 / 阴影 / 模糊 / token） | [`docs/archive/visual-language-2026-11-15.md`](docs/archive/visual-language-2026-11-15.md)（已归档，被新方案取代） |
+| Android 端 UI 重构方案（现行设计依据） | [`docs/ANDROID-UI-REFACTOR.md`](docs/ANDROID-UI-REFACTOR.md) |
 | 协议契约原文（rpc / events / schema） | [`contracts/vade`](contracts/vade)（git submodule） |
 | alpha 台账与已知缺陷 | [主仓 `docs/ALPHA.md`](https://github.com/lshub2010/Vade/blob/main/docs/ALPHA.md) |
 

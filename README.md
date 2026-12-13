@@ -170,7 +170,7 @@ gradle :composeApp:assembleDebug
 gradle :composeApp:compileKotlinWasmJs
 ```
 
-Test totals must be read from `composeApp/build/test-results/desktopTest/TEST-*.xml`; a bare `BUILD SUCCESSFUL` is not enough. The Gradle daemon caches environment variables, so run `gradle --stop` after changing `JAVA_HOME` or `ANDROID_HOME`. See [`docs/DEVELOPING.md`](docs/DEVELOPING.md) for the build matrix and anti-regression constraints, and [`docs/ENVIRONMENT.md`](docs/ENVIRONMENT.md) for why each version is pinned.
+Test totals must be read from `composeApp/build/test-results/desktopTest/TEST-*.xml`; a bare `BUILD SUCCESSFUL` is not enough. The Gradle daemon caches environment variables, so run `gradle --stop` after changing `JAVA_HOME` or `ANDROID_HOME`. See [`docs/archive/DEVELOPING-2026-11-15.md`](docs/archive/DEVELOPING-2026-11-15.md) for the build matrix and anti-regression constraints, and [`docs/archive/ENVIRONMENT-2026-11-15.md`](docs/archive/ENVIRONMENT-2026-11-15.md) for why each version is pinned (both archived; the current design authority is [`docs/ANDROID-UI-REFACTOR.md`](docs/ANDROID-UI-REFACTOR.md)).
 
 ## Data and privacy
 
@@ -192,9 +192,10 @@ Test totals must be read from `composeApp/build/test-results/desktopTest/TEST-*.
 |---|---|
 | Project design, protocol and decision log | [`docs/` in lshub2010/Vade](https://github.com/lshub2010/Vade) |
 | Step-by-step setup and common errors | [`docs/QUICKSTART.md`](docs/QUICKSTART.md) |
-| Build matrix, gates, anti-regression constraints | [`docs/DEVELOPING.md`](docs/DEVELOPING.md) |
-| Build environment and pinned versions | [`docs/ENVIRONMENT.md`](docs/ENVIRONMENT.md) |
-| Visual language (radii, shadows, blur, tokens) | [`docs/visual-language.md`](docs/visual-language.md) |
+| Build matrix, gates, anti-regression constraints | [`docs/archive/DEVELOPING-2026-11-15.md`](docs/archive/DEVELOPING-2026-11-15.md) (archived) |
+| Build environment and pinned versions | [`docs/archive/ENVIRONMENT-2026-11-15.md`](docs/archive/ENVIRONMENT-2026-11-15.md) (archived) |
+| Visual language (radii, shadows, blur, tokens) | [`docs/archive/visual-language-2026-11-15.md`](docs/archive/visual-language-2026-11-15.md) (archived — superseded) |
+| Android UI refactor plan (current design authority) | [`docs/ANDROID-UI-REFACTOR.md`](docs/ANDROID-UI-REFACTOR.md) |
 | Protocol contracts (rpc / events / schema) | [`contracts/vade`](contracts/vade) (git submodule) |
 | Alpha status and known defects | [`docs/ALPHA.md` in lshub2010/Vade](https://github.com/lshub2010/Vade/blob/main/docs/ALPHA.md) |
 

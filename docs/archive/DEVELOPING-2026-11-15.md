@@ -140,7 +140,7 @@ done
 
 | 想看什么 | 去哪 |
 |---|---|
-| 从零跑起来（分步 + 常见错误） | [QUICKSTART.md](QUICKSTART.md) |
-| 构建矩阵为什么钉死、动了会怎样 | [ENVIRONMENT.md](ENVIRONMENT.md) |
-| 视觉规范（圆角 / 阴影 / 模糊 / token） | [visual-language.md](visual-language.md) |
+| 从零跑起来（分步 + 常见错误） | [QUICKSTART.md](../QUICKSTART.md) |
+| 构建矩阵为什么钉死、动了会怎样 | [ENVIRONMENT.md](ENVIRONMENT-2026-11-15.md)（已归档） |
+| 视觉规范（圆角 / 阴影 / 模糊 / token） | [visual-language.md](visual-language-2026-11-15.md)（已归档，与新方案冲突） |
 | alpha 台账与已知缺陷 | 主仓 `docs/ALPHA.md` |
