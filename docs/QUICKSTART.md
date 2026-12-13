@@ -126,7 +126,11 @@ saved shots/g-docs/desktop-quickstart-fixed.png 466x893 31940 bytes
 killed pid=20980
 ```
 
-常用启动参数（`desktopMain/kotlin/vade/ui/Main.kt` 头注释，均为代码内既有功能）：
+⚠️ **旧 UI 旗标已作废**（`Main.kt:33-35` 注明随旧 UI 一起删除）：`--skin=` / `--bar=` /
+`--search=` / `--open=` / `--chat=` / `--showcase=` / `--motion-probe` 均**不再被识别**。
+皮肤层已无可选项，底栏由壳按断点决定，搜索与详情由新壳自己管理。
+下面这段保留仅作历史留痕，**不要照它传参**：
+
 `--bar=fixed|floating|blur`（底栏三态）、`--dest=sessions|activity|capabilities|me`、
 `--skin=miuix` / `--dark`（miuix 皮肤与暗色）、`--open=<sessionId>` + `--chat=live|tools|queue|...`
 （直开某会话并种派生状态）、`--search=<query>`（开搜索覆盖层）、`--motion-probe`（动效探针）。
