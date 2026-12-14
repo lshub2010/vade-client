@@ -64,8 +64,9 @@ dependencies {
 // A clean checkout without native artifacts can still build the browser variant.
 // Set -PrequireNoise=true on distributable builds to disallow that fallback.
 val noiseDir = file(".noise")
+val noiseAbis = setOf("arm64-v8a", "x86_64", "armeabi-v7a", "x86")
 val noiseEnabled = noiseDir.resolve("kotlin/uniffi/vade_protocol/vade_protocol.kt").isFile &&
-    listOf("arm64-v8a", "x86_64", "armeabi-v7a", "x86").all {
+    noiseAbis.all {
         noiseDir.resolve("jniLibs/$it/libvade_protocol.so").isFile
     }
 check(noiseEnabled || !providers.gradleProperty("requireNoise").orNull.toBoolean()) {
@@ -75,6 +76,9 @@ android.sourceSets.getByName("main").kotlin.srcDir(
     if (noiseEnabled) "src/withNoise/kotlin" else "src/withoutNoise/kotlin",
 )
 if (noiseEnabled) {
+    // JNA's AAR also carries armeabi/mips/mips64. Every packaged ABI must have
+    // both JNA and our protocol library, rather than advertising partial support.
+    android.defaultConfig.ndk.abiFilters += noiseAbis
     android.sourceSets.getByName("main").jniLibs.srcDir(noiseDir.resolve("jniLibs"))
     android.sourceSets.getByName("main").kotlin.srcDir(noiseDir.resolve("kotlin"))
     android.sourceSets.getByName("test").kotlin.srcDir("src/testNoise/kotlin")
