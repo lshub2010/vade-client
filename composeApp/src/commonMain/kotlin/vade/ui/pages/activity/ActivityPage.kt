@@ -1,6 +1,10 @@
 package vade.ui.pages.activity
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,6 +48,7 @@ import vade.ui.pages.PageSectionLabel
 import vade.ui.pages.PageStatusCard
 import vade.ui.pages.PageText
 import vade.ui.pages.PageTone
+import vade.ui.pages.PageTextButton
 
 /**
  * 活动 · 时间线页（第 4B 棒）。
@@ -75,11 +80,21 @@ fun ActivityPage(
     val state by source.activities.collectAsState()
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    var expanded by remember { mutableStateOf<Set<String>>(emptySet()) }
-    val retry: () -> Unit = { scope.launch { source.refresh() } }
+    val active = LocalWindowInfo.current.isWindowFocused
+    var retryIndex by remember(source) { mutableStateOf(0) }
+    var expanded by remember(source) { mutableStateOf<String?>(null) }
+    val visibleIds by remember(listState) {
+        derivedStateOf { listState.layoutInfo.visibleItemsInfo.map { it.key }.toSet() }
+    }
+    val retry: () -> Unit = {
+        if (state is ActivityState.Failed) retryIndex++
+        else if (active) scope.launch { source.refresh() }
+    }
 
     // 首读：页面进来读一次（与 SessionsPage 的 `LaunchedEffect(source)` 同一条口径）。
-    LaunchedEffect(source) { source.refresh() }
+    LaunchedEffect(source, active, retryIndex) {
+        if (active) source.whileVisible()
+    }
     if (onScrollOffsetChange != null) {
         LaunchedEffect(listState, onScrollOffsetChange) {
             snapshotFlow<Float> {
@@ -116,6 +131,8 @@ fun ActivityPage(
                 PageStatusCard(
                     icon = VadeIcons.Empty,
                     title = "还没有活动记录",
+                    actionLabel = if (!source.isFake) "刷新活动" else null,
+                    onAction = if (!source.isFake) retry else null,
                     body = "core 已成功返回，但时间线是空的。跑一次任务或调用一次工具后，记录会出现在这里。",
                 )
             }
@@ -138,19 +155,20 @@ fun ActivityPage(
 
             is ActivityState.Loaded -> {
                 item(key = "summary", contentType = "summary") {
-                    ActivitySummary(counts = state.counts(), total = current.entries.size)
+                    ActivitySummary(counts = state.counts(), total = current.entries.size,
+                        refresh = if (!source.isFake) retry else null)
                 }
                 items(
                     items = current.entries,
-                    key = { it.id },
+                    key = { "task:" + it.id },
                     contentType = { "activity-row" },
                 ) { entry ->
                     ActivityRow(
                         entry = entry,
-                        expanded = entry.id in expanded,
-                        onToggle = {
-                            expanded = if (entry.id in expanded) expanded - entry.id else expanded + entry.id
-                        },
+                        source = source,
+                        visible = active && "task:" + entry.id in visibleIds,
+                        expanded = entry.id == expanded,
+                        onToggle = { expanded = if (expanded == entry.id) null else entry.id },
                     )
                 }
                 item(key = "tail", contentType = "tail") {
@@ -166,16 +184,16 @@ fun ActivityPage(
     }
 }
 
-/** 顶部汇总：四个状态各一枚药丸，数量为 0 的不画（0 不是信息，是噪音）。 */
+/** 顶部汇总：每个状态一枚药丸，数量为 0 的不画（0 不是信息，是噪音）。 */
 @Composable
-private fun ActivitySummary(counts: Map<ActivityStatus, Int>, total: Int) {
+private fun ActivitySummary(counts: Map<ActivityStatus, Int>, total: Int, refresh: (() -> Unit)?) {
     Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = VadeDesign.spacing.space4),
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = VadeDesign.spacing.space4),
         horizontalArrangement = Arrangement.spacedBy(VadeDesign.spacing.space8),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         PageSectionLabel(text = "最近活动（$total）")
-        Spacer(Modifier.weight(1f))
+        if (refresh != null) PageTextButton("刷新活动", refresh)
         for (status in ActivityStatus.entries) {
             val count = counts[status] ?: 0
             if (count > 0) {
@@ -194,6 +212,8 @@ private fun ActivitySummary(counts: Map<ActivityStatus, Int>, total: Int) {
 @Composable
 private fun ActivityRow(
     entry: ActivityEntry,
+    source: ActivitySource,
+    visible: Boolean,
     expanded: Boolean,
     onToggle: () -> Unit,
 ) {
@@ -243,7 +263,11 @@ private fun ActivityRow(
             }
 
             val meta = buildString {
-                if (entry.durationLabel.isNotBlank()) append(entry.durationLabel)
+                entry.progressPct?.let { append("进度 $it%") }
+                if (entry.durationLabel.isNotBlank()) {
+                    if (isNotEmpty()) append(" · ")
+                    append(entry.durationLabel)
+                }
                 if (entry.summary.isNotBlank()) {
                     if (isNotEmpty()) append(" · ")
                     append(entry.summary)
@@ -280,6 +304,7 @@ private fun ActivityRow(
                         color = colors.danger,
                     )
                 }
+                if (entry.logAvailable) ActivityLog(source, entry, visible)
                 if (entry.steps.isNotEmpty()) {
                     PageText(
                         text = "步骤",
@@ -316,7 +341,7 @@ private fun ActivityRow(
                             )
                         }
                     }
-                } else if (entry.failureReason == null) {
+                } else if (entry.failureReason == null && !entry.logAvailable) {
                     PageText(
                         text = "这条记录只有汇总，没有更细的步骤 —— 真源没有给出，这里也不补。",
                         modifier = Modifier.padding(top = VadeDesign.spacing.space8),
@@ -356,6 +381,7 @@ internal fun ActivityStatus.label(): String = when (this) {
     ActivityStatus.Queued -> "排队中"
     ActivityStatus.Completed -> "已完成"
     ActivityStatus.Failed -> "失败"
+    ActivityStatus.Cancelled -> "已取消"
 }
 
 /** 状态 → 语义色调。 */
@@ -364,6 +390,7 @@ internal fun ActivityStatus.tone(): PageTone = when (this) {
     ActivityStatus.Queued -> PageTone.Neutral
     ActivityStatus.Completed -> PageTone.Success
     ActivityStatus.Failed -> PageTone.Danger
+    ActivityStatus.Cancelled -> PageTone.Neutral
 }
 
 /** 状态 → 时间线圆点颜色。 */
@@ -375,5 +402,6 @@ internal fun ActivityStatus.dotColor(): Color {
         ActivityStatus.Queued -> colors.textDisabled
         ActivityStatus.Completed -> colors.success
         ActivityStatus.Failed -> colors.danger
+        ActivityStatus.Cancelled -> colors.textDisabled
     }
 }

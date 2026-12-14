@@ -217,7 +217,7 @@ private fun StatusRow(
 // 每条都是独立常量：测试与画面共用一份，改一句话不会悄悄改到另一个分支。
 
 internal const val FIXTURE_BANNER: String =
-    "假数据 · 未连接 core（第 3A 棒是页面骨架，真数据在第 5 棒接入）"
+    "演示数据 · 不连接真实 Core"
 
 internal const val LOADING_TITLE: String = "正在读取会话列表"
 internal const val LOADING_BODY: String = "还没读到 —— 这不等于「没有会话」，读完才知道。"

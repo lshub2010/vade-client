@@ -25,7 +25,9 @@ class FakeTransport : VadeTransport {
     val sentFlow = sentChannel.receiveAsFlow()
 
     /** Every frame the client sent, kept for the whole test (drain-safe counting). */
-    val record: MutableList<String> = java.util.Collections.synchronizedList(mutableListOf<String>())
+    // waitUntil { record.any { … } } iterates while send() appends on another coroutine.
+    // A synchronizedList locks individual calls but not the iterator; use a stable snapshot.
+    val record: MutableList<String> = java.util.concurrent.CopyOnWriteArrayList()
 
     override val incoming = incomingChannel.receiveAsFlow()
 

@@ -20,6 +20,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.animation.core.Animatable
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -35,6 +38,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -68,7 +72,7 @@ import vade.ui.ds.theme.VadeTheme
 import vade.ui.ds.tokens.VadeDesign
 import vade.ui.icon.VadeIcon
 import vade.ui.icon.VadeIcons
-import vade.ui.pages.PlaceholderPage
+import vade.ui.pages.modules.*
 import vade.ui.pages.activity.ActivityPage
 import vade.ui.pages.activity.ActivitySource
 import vade.ui.pages.activity.FakeActivitySource
@@ -80,11 +84,14 @@ import vade.ui.pages.memory.FakeMemorySource
 import vade.ui.pages.memory.MemorySource
 import vade.ui.pages.profile.NotificationPrefs
 import vade.ui.pages.profile.ProfilePage
+import vade.ui.pages.profile.ProfileAccount
+import vade.ui.pages.real.RealSessionsSource
 import vade.ui.pages.profile.VadeThemeMode
 import vade.ui.pages.real.RealChatTurnGateway
 import vade.ui.pages.real.RealSources
 import vade.ui.pages.sessions.FakeSessionsSource
 import vade.ui.pages.sessions.SearchEntrySheet
+import vade.ui.search.RemoteSearchReal
 import vade.ui.pages.sessions.SessionDetailPage
 import vade.ui.pages.sessions.SessionDetailState
 import vade.ui.pages.sessions.SessionItem
@@ -103,10 +110,10 @@ import vade.ui.pages.skills.SkillsSource
  * 会话 tab  → SessionsPage          （列表；3A）
  * 详情区    → SessionDetailPage      （状态骨架；3A）
  *              └ ChatPage           （消息流 + 输入框；3B，3A 详情页在 Ready 时转交给它）
- * 其它 tab  → PlaceholderPage        （第 4B 棒做真页面）
+ * 其它 tab  → 活动、能力和个人设置
  * ```
- * 数据仍只有假源（`FakeSessionsSource`）：本棒**不接真 core**，目标是把「列表 → 打开 →
- * 聊天 → 返回」这条链路在真页面上跑通。真源接线是第 5 棒。
+ * Desktop/Web production startup enters through ConnectionGate; only explicit demos
+ * and isolated component tests intentionally use fixture sources.
  *
  * 结构（自上而下）：
  * ```
@@ -151,6 +158,7 @@ fun VadeApp(
     navState: AppNavState? = null,
     sessionsSource: SessionsSource? = null,
     realSources: RealSources? = null,
+    moduleLink: String? = null,
 ) {
     // --- 主题状态（第 4B 棒）-------------------------------------------------------
     // 「我的 → 外观」的三个 chip 写的就是这两个状态：它们必须活在 `VadeTheme` **之上**，
@@ -218,47 +226,141 @@ fun VadeApp(
         // （dispose 会把草稿落盘，见 ChatState.dispose）。草稿在「退回列表再点回来」时由
         // DraftStore 按会话 id 找回，所以这个状态不必跨页存活。
         // 第 9 棒：真源时把聊天通道换成真 gateway（同一条连接，见 RealChatTurnGateway）。
-        val detailChat = rememberSessionChat(selectedSession, realSources)
+        val mode = LocalWorkspaceMode.current
+        val picker = LocalWorkspacePicker.current
+        val browserUploads = LocalBrowserUploads.current
+        val attachments = remember(realSources, mode, picker, browserUploads) {
+            if (realSources != null && mode != null) WorkspaceAttachments(picker, mode, realSources, browserUploads)
+            else null
+        }
+        val detailChat = rememberSessionChat(selectedSession, realSources, attachments)
 
-        // 搜索入口：第 3A 棒留在列表页里的占位 sheet，本棒由壳顶栏打开（页面自己的顶栏关闭了）。
-        var searchOpen by remember { mutableStateOf(false) }
+        // 搜索与详情复用当前会话连接；显式注入的源（例如测试夹具）不触发远端查询。
+        var searchOpen by remember(source) { mutableStateOf(false) }
+        val searchClient = if (sessionsSource == null && connected) realSources?.session?.client else null
+        val searchRemote = remember(searchClient) { searchClient?.let { RemoteSearchReal(it) } }
 
         // FR-8.74 · 侧栏开合（`⌘/Ctrl + \`）与「顶栏徽标 → 技能子页」的请求号。
+        val workspace = LocalWorkspaceMode.current != null
+        var listHidden by remember { mutableStateOf(false) }
+        LaunchedEffect(searchOpen, source) {
+            if (searchOpen && state.selectedTab != 0 && sessionsState is SessionsState.Loading) source.refresh()
+        }
         var navRailVisible by remember { mutableStateOf(true) }
+        val panelPrefs = remember(workspace) { if (workspace) WorkspacePanelPrefs(SkinPreferenceBackend) else null }
         var openSkillsRequest by remember { mutableIntStateOf(0) }
         // FR-8.70 · 通知四开关的读写器：一只 App 一只（切 tab 不重建，设置不会互相覆盖）。
         val notificationPrefs = rememberNotificationPrefs()
 
         // 新建：先落到数据缝，再把「最新的一条本地草稿」打开。**不伪造**：源在未配对时
         // 什么都不做，这里也就找不到草稿，界面停在原样（与 SessionsPage 的同一口径）。
+        var creating by remember(source) { mutableStateOf(false) }
+        var focusDraftId by remember(source) { mutableStateOf<String?>(null) }
+        val consumeDraftFocus = remember(source) {
+            { id: String ->
+                val requested = focusDraftId == id
+                if (requested) focusDraftId = null
+                requested
+            }
+        }
         val newSession: () -> Unit = {
-            scope.launch {
-                source.newSession()
-                newestDraft(source.sessions.value)?.let { draft -> state.openDetail(draft.id) }
+            if (!creating && connected && sessionsState !is SessionsState.Unpaired) {
+                creating = true
+                val initialTab = state.selectedTab
+                val initialId = state.selectedItemId
+                scope.launch {
+                    try {
+                        val createdId = createSessionForNavigation(source)
+                        if (createdId != null && initialTab == state.selectedTab && initialId == state.selectedItemId) {
+                            if (workspace) focusDraftId = createdId
+                            state.openSession(createdId)
+                        }
+                    } finally {
+                        creating = false
+                    }
+                }
             }
         }
 
         GlassBackdropHost(
             backdrop = backdrop,
             modifier = Modifier.fillMaxSize(),
-            background = { VadeBackground() },
+            background = { if (workspace) WorkspaceBackdrop() else VadeBackground() },
         ) {
             // 根预览键：Esc = 返回（桌面 / Web 的系统返回形态）。焦点放在根节点上，
             // 预览阶段先于子节点收到按键，所以即使某个子节点后来拿了焦点，Esc 仍然
             // 先落到返回栈（旧壳 `handleShellKeys` 的同一条规则）。
             val rootFocus = remember { FocusRequester() }
-            LaunchedEffect(Unit) { runCatching { rootFocus.requestFocus() } }
 
             BoxWithConstraints(Modifier.fillMaxSize()) {
-                val layout = shellLayoutFor(maxWidth)
+                val normalLayout = if (workspace) workspaceLayoutFor(
+                    maxWidth, maxHeight, mode == WorkspaceMode.Desktop, panelPrefs?.width ?: PanelWidth.Normal,
+                ) else shellLayoutFor(maxWidth)
+                val canHideList = workspace && normalLayout.twoPane && state.detailOpen && state.selectedTab == 0
+                val layout = if (listHidden && canHideList) normalLayout.copy(twoPane = false, listWidth = 0.dp)
+                    else normalLayout
+                val expandedCommands = workspace && maxWidth >= 860.dp
                 val panelOpen = state.rightPanelOpen && layout.hasRightPanel
+                val modules = rememberModuleHost(
+                    if (workspace && sessionsSource == null) realSources?.session else null,
+                    connected, state, layout, sessionsState, selectedSession?.id, moduleLink,
+                ) { rootFocus.requestFocus() }
+                // Clearing a focused subtree leaves the window with no shortcut receiver.
+                // Return focus before disposal, not when the next user starts typing.
+                val dismissPanel: () -> Unit = {
+                    if (workspace) rootFocus.requestFocus()
+                    modules?.nav?.clear()
+                    state.closePanel()
+                }
+                val togglePanel: () -> Unit = {
+                    if (panelOpen) dismissPanel() else state.togglePanel()
+                }
+                val toggleList: () -> Unit = {
+                    rootFocus.requestFocus()
+                    listHidden = !listHidden
+                }
+                val closeDetail: () -> Unit = {
+                    if (workspace) rootFocus.requestFocus()
+                    state.back(layout)
+                }
+                val intake = rememberWorkspaceIntake(
+                    detailChat, attachments,
+                    active = connected && state.selectedTab == 0 && (state.detailOpen || layout.twoPane) &&
+                        !searchOpen && backStack.layerDepth <= (if (panelOpen) 1 else 0) &&
+                        detailChat?.phase == vade.ui.chat.ChatPhase.Ready &&
+                        detailChat.currentInput == null && detailChat.preview == null,
+                )
 
-                CompositionLocalProvider(LocalAppBackStack provides backStack) {
+                val account = remember(realSources, connected, source) {
+                    val config = realSources?.session?.config
+                    when {
+                        config != null -> ProfileAccount(
+                            subtitle = if (connected) "已连接，可读取当前 Core 的会话。" else "连接暂不可用，请检查服务状态。",
+                            connected = connected,
+                            coreLabel = "${if (config.tls) "https" else "http"}://${config.host}:${config.port}",
+                            admin = activeAdminBinding(),
+                        )
+                        source.isFake -> ProfileAccount(name = "演示工作区", subtitle = "仅使用本地示例，不会写入 Core。")
+                        else -> ProfileAccount()
+                    }
+                }
+                CompositionLocalProvider(
+                    LocalAppBackStack provides backStack,
+                    LocalProfileAccount provides account,
+                    LocalModuleHost provides modules,
+                    LocalWorkspaceIntake provides intake,
+                    LocalWorkspaceImages provides detailChat?.let { attachments?.bytes?.images(it) },
+                    LocalRequestComposerFocus provides consumeDraftFocus,
+                    LocalNewSession provides newSession,
+                    LocalWorkspaceSearch provides { searchOpen = true },
+                    LocalCanCreate provides (!creating && connected && sessionsState !is SessionsState.Unpaired),
+                ) {
                     // 返回栈注册顺序不重要（层永远先于页面），但都必须在组合根这一层：
                     // 层 = 右面板；页面 = 详情。栈空之后 BackHost 才会把返回交还系统。
                     // 页面内部还有自己的层（聊天页的预览 / 问答），它们在页面里登记。
-                    BackLayer(enabled = panelOpen, onBack = state::closePanel)
-                    BackPage(enabled = state.detailOpen, onBack = { state.back(layout) })
+                    BackLayer(enabled = panelOpen, onBack = dismissPanel)
+                    BackLayer(enabled = modules?.active == true && !searchOpen, onBack = { modules?.back?.invoke() }, priority = 1)
+                    BackPage(enabled = state.detailOpen, onBack = closeDetail)
                     BackHost(backStack)
 
                     Box(
@@ -276,19 +378,36 @@ fun VadeApp(
                                     // FR-8.74 · 输入框聚焦时全局快捷键一律让路（⌘/Ctrl+Enter 由
                                     // composer 自己处理，不走这里）。焦点在文字里时，这些组合键
                                     // 属于输入法与文本编辑。
-                                    InputFocus.isTextInputFocused -> false
+                                    searchOpen || InputFocus.isTextInputFocused -> false
+                                    modules?.active == true && !layout.hasRightPanel -> false
                                     else -> handleAppShortcut(
                                         event = event,
                                         state = state,
                                         layout = layout,
                                         onNewSession = newSession,
-                                        onToggleRail = { navRailVisible = !navRailVisible },
+                                        onToggleRail = {
+                                            if (workspace && layout.hasRightPanel) togglePanel()
+                                            else if (!workspace && layout.showsRail) navRailVisible = !navRailVisible
+                                        },
+                                        onToggleList = {
+                                            if (canHideList) toggleList()
+                                            else if (!workspace) state.togglePanel()
+                                        },
+                                        onSearch = { searchOpen = true },
                                     )
                                 }
                             }
                             .focusRequester(rootFocus)
                             .focusable(),
                     ) {
+                        // BoxWithConstraints 在测量时才组合这棵子树。等焦点目标挂载，
+                        // 再申请初始焦点，保证首屏无需先点一下就能使用 Ctrl / ⌘ K。
+                        // The sheet animates away *after* visibility changes. Return focus
+                        // while its text field is still attached, otherwise removal leaves
+                        // no focused descendant and the next command never reaches us.
+                        LaunchedEffect(rootFocus, searchOpen) {
+                            if (!searchOpen) rootFocus.requestFocus()
+                        }
                         // 列表与详情各有一条滚动位置：顶栏的收起形态跟随「当前在屏的那一页」。
                         // 只在外层换 tab 时把列表回顶；进出详情**不**重置列表 —— 从详情退回
                         // 列表时，读者刚才滚到的位置还在（真正的页面栈语义）。
@@ -316,12 +435,17 @@ fun VadeApp(
                                         state.detailOpen -> DetailTitle
                                         else -> VadeAppTabs[state.selectedTab].title
                                     },
-                                    subtitle = layout.contentLabel,
+                                    subtitle = when {
+                                        !workspace -> layout.contentLabel
+                                        source.isFake -> "演示工作区"
+                                        !connected -> "Core 未连接"
+                                        else -> "已连接 · " + (realSources?.session?.config?.host ?: "Core")
+                                    },
                                     scrollOffsetPx = topBarScroll,
                                     navigationIcon = if (state.detailOpen) {
                                         {
                                             GlassIconButton(
-                                                onClick = { state.back(layout) },
+                                                onClick = closeDetail,
                                                 size = 44.dp,
                                             ) {
                                                 VadeIcon(
@@ -339,8 +463,18 @@ fun VadeApp(
                                         // 会话 tab 的页面动作（页面自己的顶栏已关闭，
                                         // 动作必须在这里有等价入口，否则「新建 / 搜索」
                                         // 在新布局里消失）。
-                                        if (state.selectedTab == 0 && !state.detailOpen) {
-                                            GlassIconButton(
+                                        if (canHideList) {
+                                            GlassIconButton(onClick = toggleList, size = 44.dp) {
+                                                VadeIcon(
+                                                    VadeIcons.PageList,
+                                                    if (listHidden) "展开会话列表" else "收起会话列表",
+                                                    size = 20.dp, tint = VadeDesign.colors.onSurface,
+                                                )
+                                            }
+                                        }
+                                        if (workspace || (state.selectedTab == 0 && !state.detailOpen)) {
+                                            if (expandedCommands) CommandPill { searchOpen = true }
+                                            else GlassIconButton(
                                                 onClick = { searchOpen = true },
                                                 size = 44.dp,
                                             ) {
@@ -351,7 +485,7 @@ fun VadeApp(
                                                     tint = VadeDesign.colors.onSurface,
                                                 )
                                             }
-                                            val newEnabled = sessionsState !is SessionsState.Unpaired
+                                            val newEnabled = LocalCanCreate.current
                                             GlassIconButton(
                                                 onClick = newSession,
                                                 enabled = newEnabled,
@@ -381,7 +515,7 @@ fun VadeApp(
                                         PanelToggle(
                                             layout = layout,
                                             open = panelOpen,
-                                            onToggle = state::togglePanel,
+                                            onToggle = togglePanel,
                                         )
                                     },
                                 )
@@ -413,12 +547,42 @@ fun VadeApp(
                                 )
                             },
                             rightPanelOpen = panelOpen,
-                            rightPanel = { RightPanelPlaceholder(onClose = state::closePanel) },
+                            rightPanel = {
+                                SessionContextPanel(
+                                    selectedSession, sessionsState, source.isFake, connected,
+                                    prefs = panelPrefs,
+                                    onSearch = { searchOpen = true }, onClose = dismissPanel,
+                                )
+                            },
                             navRailVisible = navRailVisible,
                         )
 
-                        // 列表页的搜索占位（第 3A 棒的入口，本棒由壳顶栏触发）。
-                        SearchEntrySheet(visible = searchOpen, onDismiss = { searchOpen = false })
+                        if (intake?.hovering == true) {
+                            Box(
+                                Modifier.fillMaxSize().background(VadeDesign.colors.background.copy(alpha = .8f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                GlassSurface(contentPadding = PaddingValues(24.dp)) {
+                                    Text("松开以添加到当前会话 · 最多 10 个附件",
+                                        style = VadeDesign.typography.subtitle, color = VadeDesign.colors.primary)
+                                }
+                            }
+                        }
+                        if (modules != null) CompactModule(modules)
+                        BackLayer(enabled = searchOpen, onBack = { searchOpen = false })
+                        androidx.compose.runtime.key(source) {
+                            SearchEntrySheet(
+                                visible = searchOpen,
+                                state = sessionsState,
+                                isDemo = source.isFake,
+                                remote = searchRemote,
+                                disconnected = realSources != null && !connected,
+                                onOpen = { item -> state.openSession(item.id) },
+                                onNewSession = if (LocalCanCreate.current) newSession else null,
+                                onDestination = { state.selectTab(it, layout) },
+                                onDismiss = { searchOpen = false },
+                            )
+                        }
                     }
                 }
             }
@@ -434,11 +598,12 @@ private const val DetailTitle: String = "会话详情"
  *
  * | 组合 | 动作 |
  * |------|------|
+ * | `⌘/Ctrl + K` | 搜索会话 |
  * | `⌘/Ctrl + N` | 新建会话（与顶栏「新建」同一入口） |
  * | `⌘/Ctrl + 1..4` | 切到第 1..4 个一级 tab |
- * | `⌘/Ctrl + B` | 开合右面板（只有宽档位有面板时可见） |
+ * | `⌘/Ctrl + B` | 桌面双栏阅读时折叠会话列表；旧版开合右面板 |
  * | `⌘/Ctrl + ,` | 打开设置 = 切到「我的」tab |
- * | `⌘/Ctrl + \` | 开合侧栏（窄档位是底栏，没有侧栏，等于 no-op） |
+ * | `⌘/Ctrl + \` | 展开/收起右面板（D89，工作区 ≥1200dp） |
  *
  * 三条纪律：
  *  - **预览阶段消费**（返回 `true`）：否则页面里的控件会再吃一次同一个键；
@@ -457,10 +622,17 @@ private fun handleAppShortcut(
     layout: ShellLayout,
     onNewSession: () -> Unit,
     onToggleRail: () -> Unit,
+    onToggleList: () -> Unit,
+    onSearch: () -> Unit,
 ): Boolean {
     val primary = event.isMetaPressed || event.isCtrlPressed
     if (!primary || event.isAltPressed || event.isShiftPressed) return false
     return when (event.key) {
+        Key.K -> {
+            onSearch()
+            true
+        }
+
         Key.N -> {
             onNewSession()
             true
@@ -487,7 +659,7 @@ private fun handleAppShortcut(
         }
 
         Key.B -> {
-            state.togglePanel()
+            onToggleList()
             true
         }
 
@@ -521,10 +693,12 @@ private fun handleAppShortcut(
  * 只在 [id] / 真源实例变化时重建；离开组合即 `dispose()`（取消在途回包 + 草稿落盘）。
  */
 @Composable
-private fun rememberSessionChat(session: SessionItem?, realSources: RealSources?): ChatState? {
+private fun rememberSessionChat(
+    session: SessionItem?, realSources: RealSources?, attachments: WorkspaceAttachments?,
+): ChatState? {
     val id = session?.id
     val draft = session?.isDraft == true
-    val chat = remember(id, draft, realSources) {
+    val chat = remember(id, draft && realSources == null, realSources, attachments) {
         when {
             id == null -> null
             realSources != null -> ChatState(
@@ -532,19 +706,38 @@ private fun rememberSessionChat(session: SessionItem?, realSources: RealSources?
                 turns = RealChatTurnGateway(realSources.session),
                 // 第 11 棒 · 附件走真 blob 通道（`/ui/blob*`，凭据 = `ui/blob.token`）；
                 // 字节来源仍是 shell 的缝（本棒无文件选择器，见 RealSources.uploader）。
-                uploader = realSources.uploader,
+                uploader = attachments?.uploader ?: realSources.uploader,
             )
             draft -> emptyConversation(id)
             else -> ChatState(id)
         }
     }
-    DisposableEffect(chat) {
-        onDispose { chat?.dispose() }
+    LaunchedEffect(chat, attachments) {
+        if (chat != null && attachments != null) {
+            snapshotFlow { chat.staged.toList() }.collect { attachments.bytes.prune(chat) }
+        }
+    }
+    DisposableEffect(chat, attachments) {
+        onDispose {
+            if (chat != null) attachments?.bytes?.release(chat)
+            chat?.dispose()
+        }
     }
     return chat
 }
 
-/** 最新的一条本地新建行（按组内排序键）：新建后要打开的就是它。 */
+private val LocalCanCreate = androidx.compose.runtime.staticCompositionLocalOf { false }
+private val LocalWorkspaceSearch = androidx.compose.runtime.staticCompositionLocalOf<() -> Unit> { {} }
+private val LocalNewSession = androidx.compose.runtime.staticCompositionLocalOf<(() -> Unit)?> { null }
+
+internal suspend fun createSessionForNavigation(source: SessionsSource): String? {
+    if (source is RealSessionsSource) return source.createAndResolve()
+    val previous = newestDraft(source.sessions.value)?.id
+    source.newSession()
+    return newestDraft(source.sessions.value)?.id?.takeIf { it != previous }
+}
+
+/** Local demo sources identify new rows as drafts; real sources use the attach receipt. */
 private fun newestDraft(state: SessionsState): SessionItem? =
     (state as? SessionsState.Loaded)
         ?.groups
@@ -753,66 +946,69 @@ private fun ListPane(
     systemDark: Boolean,
     onScrollOffsetChange: ((Float) -> Unit)? = null,
 ) {
-    when (state.selectedTab) {
-        0 -> SessionsPage(
-            source = source,
-            modifier = Modifier.fillMaxSize(),
-            selectedId = state.selectedItemId,
-            twoPane = layout.twoPane,
-            showHeader = false,
-            contentPadding = insets,
-            onScrollOffsetChange = onScrollOffsetChange,
-            onOpen = { session -> state.openDetail(session.id) },
-        )
+    val workspace = LocalWorkspaceMode.current != null
+    val reduced = rememberReducedMotion()
+    val reveal = remember { Animatable(1f) }
+    LaunchedEffect(state.selectedTab, reduced) {
+        if (workspace && !reduced) {
+            reveal.snapTo(0f)
+            reveal.animateTo(1f, tween(VadeMotion.StandardMs, easing = VadeMotion.Enter))
+        } else reveal.snapTo(1f)
+    }
+    val contentModifier = if (workspace) {
+        Modifier.widthIn(max = 960.dp).fillMaxSize().graphicsLayer {
+            alpha = .65f + .35f * reveal.value
+            translationY = (1f - reveal.value) * 6.dp.toPx()
+        }
+    } else Modifier.fillMaxSize()
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        Box(contentModifier) {
+            when (state.selectedTab) {
+                0 -> SessionsPage(
+                    source = source,
+                    modifier = Modifier.fillMaxSize(),
+                    selectedId = state.selectedItemId,
+                    twoPane = layout.twoPane,
+                    showHeader = false,
+                    contentPadding = insets,
+                    onScrollOffsetChange = onScrollOffsetChange,
+                    onOpen = { session -> state.openDetail(session.id) },
+                    onNewSession = LocalNewSession.current,
+                )
 
-        1 -> ActivityPage(
-            source = activitySource,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = insets,
-            onScrollOffsetChange = onScrollOffsetChange,
-        )
+                1 -> ActivityPage(
+                    source = activitySource,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = insets,
+                    onScrollOffsetChange = onScrollOffsetChange,
+                )
 
-        2 -> CapabilitiesPage(
-            source = capabilitiesSource,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = insets,
-            onScrollOffsetChange = onScrollOffsetChange,
-        )
+                2 -> CapabilitiesPage(
+                    source = capabilitiesSource,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = insets,
+                    onScrollOffsetChange = onScrollOffsetChange,
+                )
 
-        3 -> ProfilePage(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = insets,
-            onScrollOffsetChange = onScrollOffsetChange,
-            themeMode = themeMode,
-            onThemeModeChange = onThemeModeChange,
-            dynamicColor = dynamicColor,
-            onDynamicColorChange = onDynamicColorChange,
-            systemDark = systemDark,
-            skillsSource = skillsSource,
-            memorySource = memorySource,
-            notificationPrefs = notificationPrefs,
-            openSkillsRequest = openSkillsRequest,
-        )
+                3 -> ProfilePage(
+                    account = LocalProfileAccount.current,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = insets,
+                    onScrollOffsetChange = onScrollOffsetChange,
+                    themeMode = themeMode,
+                    onThemeModeChange = onThemeModeChange,
+                    dynamicColor = dynamicColor,
+                    onDynamicColorChange = onDynamicColorChange,
+                    systemDark = systemDark,
+                    skillsSource = skillsSource,
+                    memorySource = memorySource,
+                    notificationPrefs = notificationPrefs,
+                    openSkillsRequest = openSkillsRequest,
+                )
 
-        else -> {
-            val tab = VadeAppTabs[state.selectedTab]
-            PlaceholderPage(
-                title = tab.title,
-                description = placeholderDescription(tab.id),
-                icon = tab.icon,
-                scroll = listScroll,
-                contentPadding = insets,
-            )
+            }
         }
     }
-}
-
-/** 三个占位 tab 各说一句实话（同一句模板文案会让人以为整页加载失败）。 */
-private fun placeholderDescription(tabId: String): String = when (tabId) {
-    "activity" -> "工具调用与运行记录会汇总在这里。"
-    "capabilities" -> "已安装的能力与工具会在这里管理。"
-    "me" -> "账号、外观与连接设置会放在这里。"
-    else -> "这个页面会在后续棒次接入。"
 }
 
 /**
@@ -833,6 +1029,15 @@ private fun DetailPane(
     session: SessionItem?,
     connected: Boolean = true,
 ) {
+    if (session == null && layout.twoPane && LocalWorkspaceMode.current != null) {
+        val create = LocalNewSession.current
+        WorkspaceEmpty(
+            onNew = if (LocalCanCreate.current) create else null,
+            onSearch = LocalWorkspaceSearch.current,
+            modifier = Modifier.fillMaxSize().padding(insets),
+        )
+        return
+    }
     val detailState: SessionDetailState =
         if (session == null) SessionDetailState.NoSelection
         else SessionDetailState.Ready(session = session, messageCount = 0)
@@ -857,8 +1062,17 @@ private fun DetailPane(
  * 再退页面 —— 与「层先关」的语义一致。
  */
 @Composable
-private fun RightPanelPlaceholder(onClose: () -> Unit) {
+private fun SessionContextPanel(
+    session: SessionItem?,
+    sessions: SessionsState,
+    demo: Boolean,
+    connected: Boolean,
+    prefs: WorkspacePanelPrefs?,
+    onSearch: () -> Unit,
+    onClose: () -> Unit,
+) {
     val colors = VadeDesign.colors
+    val modules = LocalModuleHost.current
     GlassSurface(
         modifier = Modifier.fillMaxSize(),
         shape = RoundedCornerShape(VadeDesign.radii.xl),
@@ -868,12 +1082,16 @@ private fun RightPanelPlaceholder(onClose: () -> Unit) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(
-                        text = "右面板",
+                        text = if (modules?.active == true) "模块页面" else "会话概览",
                         color = colors.onSurface,
                         style = VadeDesign.typography.subtitle,
                     )
                     Text(
-                        text = "模块页面宿主占位 · 第 4 棒接入",
+                        text = when {
+                            demo -> "演示数据"
+                            !connected -> "未连接到内核"
+                            else -> "已连接到内核"
+                        },
                         color = colors.textSecondary,
                         style = VadeDesign.typography.caption,
                     )
@@ -888,18 +1106,48 @@ private fun RightPanelPlaceholder(onClose: () -> Unit) {
                 }
             }
             Spacer(Modifier.height(VadeDesign.spacing.space12))
-            GlassCard(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = "面板内容占位",
-                    color = colors.onSurface,
-                    style = VadeDesign.typography.subtitle,
-                )
-                Spacer(Modifier.height(VadeDesign.spacing.space4))
-                Text(
-                    text = "真实模块页面会在这里逐条列出；没有页面时不显示入口。",
-                    color = colors.textSecondary,
-                    style = VadeDesign.typography.body,
-                )
+            if (modules?.active == true) {
+                androidx.compose.runtime.key(modules.nav.stack.lastOrNull()) {
+                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)) { ModuleDetail(modules) }
+                }
+            } else Column(
+                Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(VadeDesign.spacing.space12),
+            ) {
+                if (modules != null) ModuleEntries(modules, panel = true)
+                GlassCard(modifier = Modifier.fillMaxWidth()) {
+                    val groups = (sessions as? SessionsState.Loaded)?.groups.orEmpty()
+                    val title = when (sessions) {
+                        SessionsState.Loading -> "正在读取会话"
+                        SessionsState.Empty -> "暂无会话"
+                        is SessionsState.Unpaired -> "请先配对"
+                        is SessionsState.Failed -> "会话列表不可用"
+                        is SessionsState.Loaded -> session?.title?.ifBlank { "未命名会话" } ?: "选择会话查看详情"
+                    }
+                    Text(text = title, color = colors.onSurface, style = VadeDesign.typography.subtitle)
+                    if (session != null) {
+                        val group = groups.firstOrNull { g -> g.sessions.any { it.id == session.id } }
+                        val info = listOfNotNull(
+                            group?.title, session.updatedLabel.takeIf { it.isNotBlank() },
+                            "已置顶".takeIf { session.pinned }, "已归档".takeIf { session.archived },
+                            "未读 ${session.unreadCount}".takeIf { session.unreadCount > 0 },
+                        )
+                        Text(text = info.joinToString(" · "), color = colors.textSecondary, style = VadeDesign.typography.caption)
+                        if (prefs?.showPreview != false && session.preview.isNotBlank()) {
+                            Spacer(Modifier.height(VadeDesign.spacing.space8))
+                            Text(text = session.preview, color = colors.onSurface, style = VadeDesign.typography.body, maxLines = 6)
+                        }
+                    }
+                }
+                if (prefs != null) WorkspacePanelControls(prefs)
+                if (sessions is SessionsState.Loaded) {
+                    GlassCard(modifier = Modifier.fillMaxWidth(), onClick = onSearch) {
+                        Text("搜索会话", color = colors.primary, style = VadeDesign.typography.subtitle)
+                        Text("已载入 ${sessions.groups.sumOf { it.sessions.size }} 个会话 · Ctrl/${commandKeyLabel()} K",
+                            color = colors.textSecondary, style = VadeDesign.typography.caption)
+                    }
+                }
             }
         }
     }

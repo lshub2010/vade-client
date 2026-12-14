@@ -50,6 +50,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import vade.ui.app.commandKeyLabel
 import vade.ui.chat.ChatState
 import vade.ui.chat.PendingInput
 import vade.ui.ds.components.GlassButton
@@ -345,8 +346,9 @@ private fun inputKindLabel(kind: InputKind): String = when (kind) {
     InputKind.UNKNOWN -> "问答"
 }
 
+@Composable
 private fun keyboardHint(kind: InputKind): String = when (kind) {
-    InputKind.FREE_TEXT -> "⌘/Ctrl+Enter 提交 · Esc 取消（超时按未作答处理）"
+    InputKind.FREE_TEXT -> "${commandKeyLabel()}/Ctrl+Enter 提交 · Esc 取消（超时按未作答处理）"
     InputKind.SINGLE_CHOICE, InputKind.MULTI_CHOICE -> "Enter 提交 · Esc 取消（超时按未作答处理）"
     InputKind.CONFIRM -> "选择一个按钮继续 · Esc 取消"
     InputKind.UNKNOWN -> "Esc 取消"

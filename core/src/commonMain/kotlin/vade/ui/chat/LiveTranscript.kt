@@ -104,6 +104,14 @@ class LiveTranscript(
     var lastSeq: Long = 0L
         private set
 
+    /** A gap is not a safe baseline for a same-session quote lookup. */
+    internal val hasSequenceGap: Boolean get() = pending.isNotEmpty()
+
+    internal fun bindLiveSource(id: String, source: MessageQuote) {
+        val row = rows[id] ?: return
+        rows[id] = row.copy(quoteSource = source)
+    }
+
     /** Duplicate / replay drops (`seq <= lastSeq`) — expected on reconnect replay. */
     var duplicates: Int = 0
         private set
@@ -115,6 +123,9 @@ class LiveTranscript(
     /** The current transcript, in row order (seed order first, live rows appended). */
     val messages: List<ChatMessage>
         get() = rows.values.toList()
+
+    /** Only accepted edits, including those released from a buffered seq gap. */
+    internal val editedSourceIds = mutableSetOf<String>()
 
     /** A3 · [callId] 的投影工具卡；null = 该 call 从未以 `turn.tool_call` 到达。 */
     fun toolCallById(callId: String): ToolCall? = toolCalls[callId]
@@ -173,6 +184,7 @@ class LiveTranscript(
     fun apply(event: VadeEvent): List<ChatMessage> {
         changedIds = emptySet()
         changedToolIds = emptySet()
+        editedSourceIds.clear()
         val seq = event.seq
         if (seq <= lastSeq) {
             // Already applied (exact duplicate or older replay frame) — idempotent drop.
@@ -291,18 +303,28 @@ class LiveTranscript(
             record(TranscriptAnomalyKind.DuplicateEdit, event.seq, "message.edited replay for ${p.supersededByMessageId}")
             return
         }
-        val previous = rows[p.messageId]
+        editedSourceIds += p.messageId
+        for (entry in rows.entries) {
+            val message = entry.value
+            val ref = message.quote ?: continue
+            if (!ref.changed && ref.messageId == p.messageId) {
+                entry.setValue(message.copy(quote = ref.copy(changed = true)))
+                changedIds += entry.key
+            }
+        }
+        val previous = rows[p.messageId] ?: rows.values.firstOrNull { it.quoteSource?.messageId == p.messageId }
         if (previous == null) {
             record(TranscriptAnomalyKind.UnknownEditTarget, event.seq, "message.edited for unknown row ${p.messageId}")
             return
         }
         // In place: same id → same list position. Server rows are immutable; the client
         // bubble re-projects `message.edited.text` and wears 「已编辑」, attachments stay.
-        rows[p.messageId] = previous.copy(
+        rows[previous.id] = previous.copy(
             parts = listOf(ContentPart.Text(p.text)) + previous.attachments,
             edited = true,
+            quoteSource = quoteFrom(p.supersededByMessageId, p.text),
         )
-        changedIds += p.messageId
+        changedIds += previous.id
     }
 
     private fun onSuperseded(event: TurnSuperseded) {

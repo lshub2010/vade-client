@@ -104,6 +104,12 @@ class AppNavState(
         }
     }
 
+    /** A global search or creation command can originate on any top-level tab. */
+    fun openSession(id: String) {
+        selectedTab = 0
+        openDetail(id)
+    }
+
     /** 打开详情（沿用当前选中条目）。 */
     fun openDetail() {
         detailOpen = true

@@ -1,16 +1,19 @@
 package vade.ui
 
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import vade.ui.app.VadeApp
+import vade.ui.app.WorkspaceHost
 import vade.ui.app.VadeAppTabs
 import vade.ui.icon.IconGallery
 import vade.ui.pages.profile.VadeThemeMode
-import vade.ui.pages.real.rememberRealSources
-import kotlin.system.exitProcess
+import vade.ui.app.ConnectionGate
+import vade.ui.data.rawSourceStrings
+import java.awt.GraphicsEnvironment
 
 /**
  * Desktop entry point.
@@ -18,13 +21,14 @@ import kotlin.system.exitProcess
  * Flags (used by `ui/tools/capture-window.ps1`, harmless otherwise):
  *   --dest=sessions|activity|capabilities|me
  *                                  first-level tab to start in (default `sessions`)
- *   --size=466x893                 window size in dp (default 466×893, phone-ish)
+ *   --size=466x893                 window size in dp (overrides the desktop default)
  *   --panel=open                   start with the ≥1200dp right panel expanded
  *   --dark                         start in the dark theme (otherwise follow the system;
  *                                  the in-app 「我的 → 外观」 switch still works)
  *   --reduce-motion                K1: 宿主级「减少动效」信号。桌面没有系统级媒体查询可读，
  *                                  所以把 `vade.reducedMotion=true` 系统属性在组合前立起来，
  *                                  `rememberReducedMotion()`（desktop actual）读到的就是它。
+ *   --demo                         use a labelled, isolated fixture instead of pairing
  *   --gallery                      w2-icons: the IconGallery grid (every VadeIcons vector on
  *                                  the §2 dark canvas) instead of the app shell. `--light`
  *                                  flips it to the §2 light canvas. Screenshot-only branch.
@@ -34,9 +38,8 @@ import kotlin.system.exitProcess
  * `--showcase=` / `--motion-probe`）随旧 UI 一起删除：皮肤层已经没有可选项，底栏由壳按
  * 断点决定，搜索与详情由新壳自己管理（`VadeApp` 的 `navState`）。
  *
- * Default size is deliberately phone-shaped: the acceptance screenshots are phone-sized
- * frames, and a phone-shaped window is the only way to see the `<600dp` container on a
- * desktop display.
+ * Default launch fits the usable desktop. Explicit --size remains available for small
+ * window testing, and users can resize to the narrow single-column layout.
  */
 fun main(args: Array<String>) {
     // K1 · 必须在 `application {}` 组合之前立起来：`rememberReducedMotion()` 在首次组合
@@ -46,7 +49,7 @@ fun main(args: Array<String>) {
     }
 
     val dest = args.flag("--dest=")?.let(::parseDest) ?: 0
-    val (width, height) = args.flag("--size=")?.let(::parseSize) ?: (466 to 893)
+    val (width, height) = args.flag("--size=")?.let(::parseSize) ?: initialWindowSize()
     val panelOpen = args.flag("--panel=")?.equals("open", ignoreCase = true) == true
     val dark = args.has("--dark") || System.getenv("VADE_DARK") == "1"
     // w2-icons: IconGallery acceptance page (--gallery), dark §2 canvas unless --light.
@@ -70,15 +73,25 @@ fun main(args: Array<String>) {
                     background = if (galleryLight) Color(0xFFF7F7F8) else Color(0xFF0E0E10),
                 )
             } else {
-                VadeApp(
-                    initialDest = dest,
-                    initialPanelOpen = panelOpen,
-                    initialThemeMode = if (dark) VadeThemeMode.Dark else VadeThemeMode.FollowSystem,
-                    // 第 8 棒 · 真 core 的五个页面源。组合期只建一次（内部是 remember +
-                    // DisposableEffect：销毁时关连接）。没有真源配置时返回 null，VadeApp
-                    // 保持第 7 棒的假源路径（展厅 / 截图逐字节不变）。
-                    realSources = rememberRealSources(),
-                )
+                WorkspaceHost(
+                    browser = false,
+                    reduceTransparency = args.has("--reduce-transparency"),
+                    picker = remember(window) { DesktopWorkspacePicker(window) },
+                ) {
+                    ConnectionGate(
+                        demo = args.has("--demo") || System.getenv("VADE_SOURCE")?.lowercase() == "fixtures",
+                        desktopLaunch = ::rawSourceStrings,
+                        diagnosticSave = remember(window) { DesktopDiagnosticSave(window) },
+                    ) { sources ->
+                        VadeApp(
+                            initialDest = dest,
+                            moduleLink = args.flag("--module-link=") ?: args.firstOrNull { it.startsWith("vade://module/") },
+                            initialPanelOpen = panelOpen,
+                            initialThemeMode = if (dark) VadeThemeMode.Dark else VadeThemeMode.FollowSystem,
+                            realSources = sources,
+                        )
+                    }
+                }
             }
         }
     }
@@ -121,3 +134,13 @@ private fun parseSize(raw: String): Pair<Int, Int>? {
     if (w < 320 || h < 320) return null
     return w to h
 }
+
+
+private fun initialWindowSize(): Pair<Int, Int> {
+    val usable = GraphicsEnvironment.getLocalGraphicsEnvironment().maximumWindowBounds
+    return fitWindowToDesktop(usable.width, usable.height)
+}
+
+// Bounds are AWT logical pixels; leave room for decorations and always permit small screens.
+internal fun fitWindowToDesktop(width: Int, height: Int): Pair<Int, Int> =
+    (width - 32).coerceIn(1, 1280) to (height - 48).coerceIn(1, 840)

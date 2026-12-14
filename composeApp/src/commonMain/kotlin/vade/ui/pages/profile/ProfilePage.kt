@@ -30,6 +30,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import vade.ui.app.BackPage
+import vade.ui.app.LocalConnectionManager
+import vade.ui.app.LocalWorkspaceDiagnostics
+import vade.ui.app.LocalWorkspaceProtection
+import vade.ui.app.WorkspaceProtectionDetail
 import vade.ui.buildconfig.VadeBuildConfig
 import vade.ui.ds.components.GlassCard
 import vade.ui.ds.tokens.VadeDesign
@@ -103,6 +107,7 @@ fun ProfilePage(
     openSkillsRequest: Int = 0,
 ) {
     val colors = VadeDesign.colors
+    val manageConnection = LocalConnectionManager.current
     // 子页的数据缝在这里 remember 一次：反复进出子页不该丢掉刚改过的启停 / 刚删掉的记忆。
     val skills = skillsSource ?: remember { FakeSkillsSource() }
     val memory = memorySource ?: remember { FakeMemorySource() }
@@ -119,6 +124,18 @@ fun ProfilePage(
         if (openSkillsRequest > 0) subpage = ProfileSubpage.Skills
     }
 
+    val moduleNav = vade.ui.pages.modules.LocalModuleHost.current?.nav
+    LaunchedEffect(moduleNav?.settings) {
+        val target = moduleNav?.settings ?: return@LaunchedEffect
+        when (target) {
+            "about" -> subpage = ProfileSubpage.About
+            "appearance" -> {
+                subpage = null
+                listState.scrollToItem(1)
+            }
+        }
+        moduleNav.settings = null
+    }
     if (onScrollOffsetChange != null) {
         LaunchedEffect(listState, onScrollOffsetChange) {
             snapshotFlow<Float> {
@@ -143,7 +160,7 @@ fun ProfilePage(
                 AccountCard(
                     account = account,
                     onOpenAdmin = { subpage = ProfileSubpage.AdminBind },
-                    onOpenCore = { subpage = ProfileSubpage.CoreConnect },
+                    onOpenCore = manageConnection ?: { subpage = ProfileSubpage.CoreConnect },
                 )
             }
 
@@ -378,7 +395,7 @@ private fun AccountCard(
             }
             Spacer(Modifier.width(VadeDesign.spacing.space8))
             PagePill(
-                text = if (account.connected) "已连接" else "未配对",
+                text = when { account.connected -> "已连接"; account.coreLabel != null -> "已断开"; else -> "未配对" },
                 tone = if (account.connected) PageTone.Success else PageTone.Warning,
             )
         }
@@ -395,9 +412,10 @@ private fun AccountCard(
         PageRow(
             title = "连接与更换 Core",
             icon = VadeIcons.Refresh,
-            subtitle = account.coreLabel?.let { "已连接 $it · 点按更换" } ?: "未连接 · 点按查看",
+            subtitle = account.coreLabel?.let { "$it · 管理连接" } ?: "未连接 · 点按查看",
             onClick = onOpenCore,
         )
+        LocalWorkspaceProtection.current?.let { WorkspaceProtectionDetail(it) }
         account.deviceLabel?.let { device ->
             PageDivider()
             PageRow(
@@ -415,7 +433,7 @@ private fun adminBindingSubtitle(binding: AdminBinding): String = when (binding)
     is AdminBinding.EndpointOnly -> "地址已保存（${binding.baseUrl}），还没有凭据 · 点按查看"
     is AdminBinding.Bound -> {
         val device = binding.deviceId
-        if (device.isNullOrBlank()) "已连接 ${binding.baseUrl}" else "已连接 ${binding.baseUrl} · 设备 $device"
+        if (device.isNullOrBlank()) "已保存 ${binding.baseUrl}" else "已保存 ${binding.baseUrl} · 设备 $device"
     }
 }
 
@@ -551,8 +569,7 @@ private fun AdminBindSubpage(
         }
         item(key = "note") {
             PageText(
-                text = "绑定表单（地址 + 设备码）随真管理面接入（第 5 棒）。本页不填任何假 token：" +
-                    "一个假的「已绑定」会让技能页与记忆页在真机上稳定 401。",
+                text = "管理凭据与会话连接独立。此处只显示本机有效的绑定记录，实际访问权限以管理服务的响应为准。",
                 style = VadeDesign.typography.micro,
                 color = colors.textDisabled,
             )
@@ -586,7 +603,7 @@ private fun CoreConnectSubpage(
                 body = if (account.connected) {
                     "当前地址：${account.coreLabel ?: "真源未报"}。更换 core 会吊销旧凭据、清空缓存的会话列表，再重连。"
                 } else {
-                    "配对流程随第 5 棒接入（真 core 的配对与凭据存储）。在那之前会话 / 活动 / 能力页都是夹具数据。"
+                    "演示工作区与实际服务隔离。请退出演示模式，使用可信 Core 提供的一次性配对码进入实际工作区。"
                 },
                 tone = if (account.connected) PageTone.Success else PageTone.Warning,
             )
@@ -608,7 +625,7 @@ private fun CoreConnectSubpage(
         }
         item(key = "note") {
             PageText(
-                text = "本棒不画「配对」按钮：没有真配对通道时，点了不会有任何结果 —— 一个假按钮比没有按钮更糟。",
+                text = "配对码只用于数据连接，管理权限需单独绑定。",
                 style = VadeDesign.typography.micro,
                 color = colors.textDisabled,
             )
@@ -623,6 +640,7 @@ private fun AboutSubpage(
     onBack: () -> Unit,
 ) {
     val colors = VadeDesign.colors
+    val diagnostics = LocalWorkspaceDiagnostics.current
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
@@ -660,6 +678,9 @@ private fun AboutSubpage(
                     color = colors.textDisabled,
                 )
             }
+        }
+        if (diagnostics != null) {
+            item(key = "diagnostics") { WorkspaceDiagnosticsCard(diagnostics) }
         }
         item(key = "licenses-label") {
             PageSectionLabel(text = "第三方许可", modifier = Modifier.padding(top = VadeDesign.spacing.space8))

@@ -68,6 +68,10 @@ fun TopBarHost(
     actions: @Composable RowScope.() -> Unit = {},
     animate: Boolean = true,
 ) {
+    if (LocalWorkspaceMode.current != null) {
+        WorkspaceTopBar(title, subtitle, navigationIcon, actions, modifier)
+        return
+    }
     val collapsed = topBarCollapseProgress(scrollOffsetPx, collapseThresholdPx) >= 0.5f
     val reduced = rememberReducedMotion()
 

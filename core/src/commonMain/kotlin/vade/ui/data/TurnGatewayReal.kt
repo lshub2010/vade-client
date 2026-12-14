@@ -5,6 +5,7 @@ import vade.ui.chat.ApprovalDecideChannel
 import vade.ui.chat.ChatTurnGateway
 import vade.ui.chat.ContentPart as ChatContentPart
 import vade.ui.chat.EditResubmitReceipt
+import vade.ui.chat.MessageQuote
 import vade.ui.chat.RegenerateReceipt
 import vade.ui.chat.SubmitReceipt
 import vade.ui.protocol.ContentPart as WireContentPart
@@ -111,6 +112,13 @@ class TurnGatewayReal(
         sessionId: String,
         parts: List<ChatContentPart>,
         clientMsgId: String,
+    ): SubmitReceipt = submitParts(sessionId, parts, clientMsgId, null)
+
+    internal suspend fun submitParts(
+        sessionId: String,
+        parts: List<ChatContentPart>,
+        clientMsgId: String,
+        quote: MessageQuote?,
     ): SubmitReceipt {
         requireNonBlank(sessionId, "session_id")
         requireNonBlank(clientMsgId, "client_msg_id")
@@ -121,7 +129,10 @@ class TurnGatewayReal(
             SubmitParams(
                 sessionId = sessionId,
                 clientMsgId = clientMsgId,
-                content = parts.map { it.toWire() },
+                content = buildList {
+                    if (quote != null) add(WireContentPart.QuotePart(quote.messageId, quote.text))
+                    parts.forEach { add(it.toWire()) }
+                },
             ),
         )
         return SubmitReceipt(turnId = result.turnId, queuePos = result.queuePos)

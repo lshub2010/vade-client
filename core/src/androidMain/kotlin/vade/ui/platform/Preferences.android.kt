@@ -33,9 +33,13 @@ private class AndroidPreferenceStore : PreferenceStore {
     private fun prefs(): SharedPreferences? =
         VadePreferenceContext.current()?.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE)
 
-    override fun read(key: String): String? = prefs()?.getString(key, null)
+    // Retired five-key admin sessions are untrusted. Never read, write or silently
+    // delete them, even if an older caller still reaches the common token store.
+    override fun read(key: String): String? =
+        if (key.startsWith("vade.admin.bind.")) null else prefs()?.getString(key, null)
 
     override fun write(key: String, value: String?) {
+        if (key.startsWith("vade.admin.bind.")) return
         val prefs = prefs() ?: return
         val editor = prefs.edit()
         if (value == null) editor.remove(key) else editor.putString(key, value)

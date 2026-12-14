@@ -20,6 +20,10 @@ data class ChatHistory(
      * 空 = 没有未作答的问答（或该源不提供这一块）。
      */
     val pendingInputs: List<TurnInputRequiredPayload> = emptyList(),
+    /** Positive evidence only. Absence is NOT proof of non-delivery: snapshots can be truncated. */
+    val receivedClientIds: Set<String> = emptySet(),
+    /** Bound to this snapshot's client. Missing/old peers have no enabled channel. */
+    val quoteChannel: QuoteChannel? = null,
 )
 
 /**

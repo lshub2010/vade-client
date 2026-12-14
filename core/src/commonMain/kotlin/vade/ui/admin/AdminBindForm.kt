@@ -122,6 +122,8 @@ fun planAdminBind(form: AdminBindForm): AdminBindPlan {
     val scheme: String
     when (parsed) {
         is BindInput.FromUri -> {
+            if (parsed.uri.tlsPin != null)
+                return AdminBindPlan.Invalid("请在原生管理入口核验邀请中的证书指纹。")
             // 链接不带 scheme；管理面默认 TLS（core 对非回环管理面强制 https）。
             host = parsed.uri.host
             ticket = parsed.uri.ticket

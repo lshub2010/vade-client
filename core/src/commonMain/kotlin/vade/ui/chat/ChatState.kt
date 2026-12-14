@@ -37,7 +37,11 @@ import vade.ui.data.loadErrorCategoryOf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -129,7 +133,7 @@ class ChatState(
         private set
 
     /** 事件投影器 —— 与 `g-chatlive` 交付的是同一个 [LiveTranscript]，本类只负责喂。 */
-    private val live = LiveTranscript()
+    private var live = LiveTranscript()
 
     private val seed: List<ChatItem> =
         if (isRealSource) emptyList() else ChatFixtures.threadFor(sessionId).items
@@ -259,6 +263,172 @@ class ChatState(
     /** 真源发送在途去重：回包（成功/失败）之前不再接受第二次发送。 */
     private var submitInFlight by mutableStateOf(false)
 
+    // FR-8.30 · no quote text in DraftStore, preferences or the text-only offline outbox.
+    private var quoteChannel by mutableStateOf<QuoteChannel?>(null)
+    private var quoteObserver: Job? = null
+    private var enabledSession by mutableStateOf<String?>(null)
+    var draftQuote by mutableStateOf<MessageQuote?>(null)
+        private set
+
+    val quoteSupported: Boolean
+        get() = !disposed && phase == ChatPhase.Ready && enabledSession == sessionId &&
+            quoteChannel?.activeSession?.value == sessionId
+
+    /** A lookup is a separate state, never a provisional MessageQuote or a text draft. */
+    var quoteCheckNotice by mutableStateOf<String?>(null)
+        private set
+    var quoteNeedsReopen by mutableStateOf(false)
+        private set
+
+    private class Lookup(val row: ChatMessage, val turn: String) {
+        @Volatile var cancelled = false
+    }
+    private var lookup by mutableStateOf<Lookup?>(null)
+    private val finishedHere = mutableStateMapOf<String, String>()
+    private val unknownOwner = mutableSetOf<String>()
+    private var remoteBusy by mutableStateOf(false)
+    // C-06 supplies the whole pending order, including peers. Hold identifiers only
+    // so a queue.updated preceding our receipt can still correct its initial position.
+    private var pendingPositions = emptyMap<Pair<String, String>, Int>()
+    private var generationInFlight by mutableStateOf(false)
+    private var uncertainSend by mutableStateOf(false)
+
+    private fun bindQuotes(binding: QuoteChannel?) {
+        lookup = null
+        quoteNeedsReopen = false
+        quoteCheckNotice = null
+        finishedHere.clear()
+        unknownOwner.clear()
+        remoteBusy = false
+        pendingPositions = emptyMap()
+        uncertainSend = false
+        val channel = binding?.takeIf { it.sessionId == sessionId }
+        if (quoteChannel != null && quoteChannel?.activeSession !== channel?.activeSession) {
+            // A replacement client is another identity even if the session string matches.
+            cancelQuote()
+            live = LiveTranscript()
+        }
+        quoteObserver?.cancel()
+        quoteChannel = channel
+        enabledSession = null
+        quoteObserver = channel?.let {
+            wireScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                it.activeSession.collect { active ->
+                    if (!disposed && quoteChannel === channel) enabledSession = active
+                }
+            }
+        }
+    }
+
+    private val quoteSources = derivedStateOf {
+        buildMap {
+            for (row in items) {
+                val message = (row as? ChatItem.Message)?.message ?: continue
+                val source = message.quoteSource ?: continue
+                if (message.state == MessageState.Completed && !message.superseded &&
+                    message.role != ChatRole.System
+                ) put(message.id, source)
+            }
+        }
+    }
+
+    private val lookupIdle = derivedStateOf {
+        !isStreaming && !submitInFlight && !uncertainSend && !generationInFlight && !remoteBusy &&
+            queue.isEmpty() && !hasPendingApproval && !hasPendingInput && editingId == null
+    }
+
+    fun canQuote(messageId: String): Boolean {
+        if (!quoteSupported || quoteCheckNotice != null) return false
+        if (messageId in quoteSources.value) return true
+        return messageId in finishedHere && lookupIdle.value && draftQuote == null
+    }
+
+    fun quote(messageId: String): Boolean {
+        if (!canQuote(messageId)) return false
+        quoteSources.value[messageId]?.let {
+            draftQuote = it
+            return true
+        }
+        val channel = quoteChannel ?: return false
+        val turn = finishedHere[messageId] ?: return false
+        val row = messages.singleOrNull { it.id == messageId } ?: return false
+        if (row.role != ChatRole.Assistant || row.state != MessageState.Completed || row.superseded ||
+            row.bodyText.isBlank() || row.id != LiveTranscript.liveRowId(turn)) return false
+        val request = Lookup(row, turn)
+        lookup = request
+        quoteCheckNotice = "正在核对原消息…"
+        wireScope.launch { resolveCompleted(channel, request) }
+        return true
+    }
+
+    private suspend fun resolveCompleted(channel: QuoteChannel, request: Lookup) {
+        fun current() = !disposed && lookup === request && !request.cancelled && quoteChannel === channel &&
+            phase == ChatPhase.Ready && lookupIdle.value && finishedHere[request.row.id] == request.turn
+        val seq = stateMutex.withLock {
+            if (current() && !live.hasSequenceGap && live.messageById(request.row.id) == request.row) live.lastSeq
+            else null
+        }
+        var reload = false
+        val verified = try {
+            if (seq == null) null
+            else channel.resolveAssistant(request.turn, request.row.bodyText, seq, ::current)
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            // Same-session attach can replace the sink. Do not seed stale rows, guess a
+            // cursor, cancel pending inputs, or retry an ambiguous RPC.
+            reload = true
+            null
+        }
+        stateMutex.withLock {
+            if (disposed || lookup !== request) return
+            val index = items.indexOfFirst { it is ChatItem.Message && it.message == request.row }
+            val usable = current() && index >= 0 && verified != null && channel.activeSession.value == sessionId &&
+                !live.hasSequenceGap && live.messageById(request.row.id) == request.row &&
+                quoteTargetIndex(verified.messageId) < 0
+            lookup = null
+            quoteNeedsReopen = reload
+            quoteCheckNotice = when {
+                reload -> "会话已变化，发送已暂停。请返回列表并重新打开会话"
+                request.cancelled -> null
+                !usable -> "无法核对原消息，请重新打开会话或取消引用"
+                else -> {
+                    live.bindLiveSource(request.row.id, verified)
+                    items[index] = ChatItem.Message(request.row.copy(quoteSource = verified))
+                    draftQuote = verified
+                    null
+                }
+            }
+            if (reload) lastNotice = quoteCheckNotice
+        }
+    }
+
+    fun cancelQuote() {
+        draftQuote = null
+        lookup?.cancelled = true
+        if (!quoteNeedsReopen) quoteCheckNotice = if (lookup == null) null else "正在取消引用…"
+    }
+
+    /** Index into items, not messages (tool cards occupy positions too). */
+    fun quoteTargetIndex(messageId: String): Int {
+        if (disposed || !vade.ui.protocol.quoteIdValid(messageId)) return -1
+        return items.indexOfFirst {
+            it is ChatItem.Message && it.message.role != ChatRole.System &&
+                (it.message.id == messageId || it.message.quoteSource?.messageId == messageId)
+        }
+    }
+
+    private fun markQuotedSourceChanged(id: String) {
+        draftQuote = draftQuote.markChanged(id)
+        for (i in items.indices) {
+            val row = items[i] as? ChatItem.Message ?: continue
+            val ref = row.message.quote ?: continue
+            if (ref.messageId == id && !ref.changed) {
+                items[i] = ChatItem.Message(row.message.copy(quote = ref.copy(changed = true)))
+            }
+        }
+    }
+
     /** 真源 `ui/queue.cancel` 在途的 client_msg_id（重复点 ✕ 只发一次）。 */
     private val queueCancelInFlight = mutableStateMapOf<String, Unit>()
 
@@ -327,7 +497,7 @@ class ChatState(
      * not content (上传中点发送不带未完成附件); it stays in the composer and keeps moving.
      */
     val canSend: Boolean
-        get() = !submitInFlight && (
+        get() = !submitInFlight && quoteCheckNotice == null && (draftQuote == null || quoteSupported) && (
             draft.isNotBlank() ||
                 staged.any { it.attachment.state == AttachmentState.Uploaded }
             )
@@ -399,6 +569,8 @@ class ChatState(
             if (disposed) return false
             stateMutex.withLock {
                 if (disposed) return false
+                fromSnapshot = snapshot.receivedClientIds
+                bindQuotes(snapshot.quoteChannel)
                 live.seed(snapshot.messages)
                 // 用投影器的行序重建：快照行 + 加载期间已经到达的 live 行，一次到位、不叠行。
                 // A3 · 已投影的工具卡一并重建（按 call_id 幂等；同回合的 live 行可定位时插回其行后）。
@@ -446,11 +618,59 @@ class ChatState(
      */
     fun applyLiveEvent(event: VadeEvent): List<ChatMessage> {
         if (disposed) return emptyList()
+        if (event.sessionId != null && event.sessionId != sessionId) return emptyList()
+        if (event is vade.ui.protocol.MessageEdited && event.payload.sessionId != sessionId) return emptyList()
+        val previousSeq = live.lastSeq
         val snapshot = this.applyLive(live, event)
+        if (event.seq > previousSeq) {
+            // Only accepted, attributed live events can make an id-less row a candidate.
+            // Never re-attach in response to a delta or completion.
+            if (event is vade.ui.protocol.TurnDelta && (event.sessionId != sessionId || !quoteSupported)) {
+                unknownOwner += event.payload.turnId
+            }
+            live.changedIds.forEach { finishedHere.remove(it) }
+            if (event is TurnCompleted && event.sessionId == sessionId && quoteSupported &&
+                event.payload.state == "completed" && event.payload.turnId !in unknownOwner &&
+                event.seq == live.lastSeq && !live.hasSequenceGap) {
+                val id = LiveTranscript.liveRowId(event.payload.turnId)
+                val row = live.messageById(id)
+                if (id in live.changedIds && row?.state == MessageState.Completed && row.bodyText.isNotBlank()) {
+                    finishedHere[id] = event.payload.turnId
+                }
+            }
+            if (event is TurnQueued) remoteBusy = true
+            if (event is vade.ui.protocol.QueueUpdated && event.payload.sessionId == sessionId) {
+                remoteBusy = event.payload.running != null || event.payload.pending.isNotEmpty()
+                if (isRealSource && event.sessionId == sessionId &&
+                    event.seq == live.lastSeq && !live.hasSequenceGap
+                ) updateQueuePositions(event.payload)
+            }
+        }
+        live.editedSourceIds.forEach(::markQuotedSourceChanged)
         projectTurnLifecycle(event)
         projectApprovalLifecycle(event)
         projectInputLifecycle(event)
         return snapshot
+    }
+
+    /** Position only. Never create a local bubble, grant a peer cancel, or infer a terminal. */
+    private fun updateQueuePositions(payload: vade.ui.protocol.QueueUpdatedPayload) {
+        val seen = mutableSetOf<String>()
+        val positions = mutableMapOf<Pair<String, String>, Int>()
+        payload.pending.forEachIndexed { index, entry ->
+            if (entry.turnId.isBlank() || entry.turnId == payload.running ||
+                entry.state != "queued" || !seen.add(entry.turnId)
+            ) return
+            val client = entry.clientMsgId?.takeIf { it.isNotBlank() } ?: return@forEachIndexed
+            positions[entry.turnId to client] = index + 1
+        }
+        pendingPositions = positions
+        for (i in queue.indices) {
+            val row = queue[i]
+            val turn = row.turnId ?: continue
+            val position = positions[turn to row.clientMsgId] ?: continue
+            if (row.queuePos != position) queue[i] = row.copy(queuePos = position)
+        }
     }
 
     /**
@@ -465,7 +685,13 @@ class ChatState(
     private fun projectTurnLifecycle(event: VadeEvent) {
         if (!isRealSource) return
         when (event) {
-            is TurnQueued -> adoptRealUserMessageId(event.payload)
+            is TurnQueued -> {
+                // An outbox row already represents this in-flight text. Defer its echo until
+                // the call returns, but retain proof of acceptance if the reply gets lost.
+                if (pendingTextId != null && event.payload.clientMsgId == pendingTextId) {
+                    pendingTextEvent = event.payload
+                } else adoptRealUserMessageId(event.payload)
+            }
             is TurnStarted -> {
                 runningTurnId = event.payload.turnId
                 dequeueTurn(event.payload.turnId)
@@ -524,7 +750,7 @@ class ChatState(
         if (row.message.id == realId) return
         val index = items.indexOf(row)
         if (index < 0) return
-        val renamed = row.message.copy(id = realId)
+        val renamed = row.message.copy(id = realId, quoteSource = quoteFrom(realId, row.message.bodyText))
         items[index] = ChatItem.Message(renamed)
         // 插在它自己的助手行之前（见 [LiveTranscript.insertBefore]）；助手行未到时即追加。
         live.insertBefore(renamed, LiveTranscript.liveRowId(payload.turnId))
@@ -692,6 +918,22 @@ class ChatState(
         staged += attachment
     }
 
+    /**
+     * FR-8.41: positions are zero-based in the current draft (target = final index).
+     * Preserve the exact request object and uploadId: progress and cancellation use
+     * identity, not the chip's original position. Never touches a sent message.
+     */
+    fun moveStaged(from: Int, to: Int): Boolean {
+        if (disposed || from !in staged.indices || to !in staged.indices || from == to) return false
+        val reordered = staged.toMutableList()
+        reordered.add(to, reordered.removeAt(from))
+        androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
+            staged.clear()
+            staged.addAll(reordered)
+        }
+        return true
+    }
+
     fun removeStaged(fileId: String) {
         // A removed uploader chip must also drop its request, so a still-running transfer
         // cannot resurrect it (same bookkeeping as cancelUpload).
@@ -818,7 +1060,7 @@ class ChatState(
 
     /** Opens the inline editor prefilled with the row's current text. */
     fun startEdit(messageId: String): Boolean {
-        if (!canEditMessage(messageId)) return false
+        if (quoteCheckNotice != null || !canEditMessage(messageId)) return false
         if (editingId != null && editingId != messageId) return false // one editor at a time
         editingId = messageId
         editDraft = messages.firstOrNull { it.id == messageId }?.bodyText ?: ""
@@ -872,9 +1114,11 @@ class ChatState(
                 original.copy(
                     parts = listOf(ContentPart.Text(text)) + original.attachments,
                     edited = true,
+                    quoteSource = quoteFrom(receipt.newMessageId, text),
                 ),
             )
         }
+        markQuotedSourceChanged(wireMessageId)
         editingId = null
         editDraft = ""
         if (isRealSource) {
@@ -912,7 +1156,7 @@ class ChatState(
      * refuses those up front instead of waiting for the error).
      */
     fun canRegenerate(messageId: String): Boolean {
-        if (isStreaming || queue.isNotEmpty()) return false
+        if (quoteCheckNotice != null || generationInFlight || isStreaming || queue.isNotEmpty()) return false
         val lastAssistantId = messages.lastOrNull { it.role == ChatRole.Assistant }?.id ?: return false
         if (messageId != lastAssistantId) return false
         val message = messages.firstOrNull { it.id == messageId } ?: return false
@@ -933,6 +1177,7 @@ class ChatState(
         // g-chat-send · 真源的行 id 是 `live:<turn_id>`：上帧必须还原成 core 的 turn_id
         //（快照行没有前缀，原样透传 —— 假源的合成 id 同样透传）。
         val turnId = messageId.removePrefix(LiveTranscript.LIVE_ID_PREFIX)
+        generationInFlight = true
         val receipt = try {
             turns.regenerate(sessionId, turnId, clientMsgId)
         } catch (error: CancellationException) {
@@ -940,6 +1185,8 @@ class ChatState(
         } catch (error: Exception) {
             lastNotice = "重新生成失败：${error.message ?: "通道异常"}"
             return false
+        } finally {
+            generationInFlight = false
         }
         val index = items.indexOfFirst { it is ChatItem.Message && it.message.id == messageId }
         if (index >= 0) {
@@ -1141,10 +1388,20 @@ class ChatState(
     fun submit(): String? {
         if (disposed) return null
         // 回包未归：同一时刻只允许一次 ui/submit 在途，双击发送不会铸出第二个气泡。
-        if (submitInFlight) return null
+        if (submitInFlight || quoteCheckNotice != null) return null
         val text = draft.trim()
         val ready = staged.filter { it.attachment.state == AttachmentState.Uploaded }
         if (text.isEmpty() && ready.isEmpty()) return null
+        val ref = draftQuote
+        val binding = quoteChannel
+        if (ref != null && (binding == null || !quoteSupported)) {
+            lastNotice = "当前会话未启用引用，请重新载入或取消引用"
+            return null
+        }
+        if (ref != null && ready.size + (if (text.isEmpty()) 1 else 2) > 20) {
+            lastNotice = "引用、正文和附件合计不能超过 20 项"
+            return null
+        }
         val clientMsgId = newClientMsgId()
         val messageId = "m-${sessionId}-${clientMsgId}"
         val parts = buildList {
@@ -1159,6 +1416,7 @@ class ChatState(
                 parts = parts,
                 state = if (busy) MessageState.Queued else MessageState.Completed,
                 badges = if (ready.any { it.part is ContentPart.Image }) listOf(COMPRESSED_NOTE) else emptyList(),
+                quote = ref,
                 clientMsgId = clientMsgId,
             ),
         )
@@ -1169,7 +1427,7 @@ class ChatState(
             // 真源：出网。**草稿留到回包**（成功才清、失败退回）—— 发送失败时用户的话
             // 必须还在输入框里，不能让一次网络抖动吃掉半天的草稿。
             submitInFlight = true
-            wireScope.launch { submitOverWire(messageId, clientMsgId, parts, text) }
+            wireScope.launch { submitOverWire(messageId, clientMsgId, parts, text, ref, binding, ready) }
             return clientMsgId
         }
         // 假源：本地脚本回合没有回包，按「立即成功」处理（行为与接线前逐字节相同）。
@@ -1198,17 +1456,28 @@ class ChatState(
         clientMsgId: String,
         parts: List<ContentPart>,
         text: String,
+        ref: MessageQuote?,
+        binding: QuoteChannel?,
+        ready: List<StagedAttachment>,
     ) {
         val receipt = try {
-            turns.submit(sessionId, parts, clientMsgId)
+            if (ref == null) turns.submit(sessionId, parts, clientMsgId)
+            else checkNotNull(binding).send(ref, parts, clientMsgId)
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
             stateMutex.withLock {
                 if (disposed) return
                 submitInFlight = false
+                if (error !is VadeException || error.code in setOf(
+                        VadeException.CLIENT_TIMEOUT_CODE, VadeException.TRANSPORT_CLOSED_CODE,
+                        VadeErrorCodes.TIMEOUT, VadeErrorCodes.UNAVAILABLE,
+                    )) uncertainSend = true
                 markSubmitFailed(echoRowId(clientMsgId) ?: messageId, error)
                 restoreDraftAfterFailure(text)
+                if (ref != null && binding === quoteChannel) {
+                    staged.addAll(0, ready.filterNot { it in staged })
+                }
             }
             return
         }
@@ -1216,40 +1485,99 @@ class ChatState(
             if (disposed) return
             submitInFlight = false
             clearDraftAfterSuccess(text)
-            clientMsgIdByTurnId[receipt.turnId] = clientMsgId
-            if (cancelledTurnIds.containsKey(receipt.turnId)) {
-                // P0-3 · 取消事件跑赢了回包：这条回合已经不在了，不许补一条「排队中」，
-                // 更不许把气泡留在屏上（它永远不会跑）。
-                queue.removeAll { it.clientMsgId == clientMsgId }
-                dropSubmitEcho(clientMsgId)
-                return
-            }
-            val row = live.messageById(LiveTranscript.liveRowId(receipt.turnId))
-            if (receipt.queuePos > 0 && row == null) {
-                val existing = queue.firstOrNull { it.clientMsgId == clientMsgId }
-                if (existing == null) {
-                    queue += QueuedTurn(
-                        messageId = echoRowId(clientMsgId) ?: messageId,
-                        clientMsgId = clientMsgId,
-                        text = bubbleText(echoRowId(clientMsgId) ?: messageId),
-                        queuePos = receipt.queuePos,
-                        turnId = receipt.turnId,
-                    )
-                } else if (existing.queuePos != receipt.queuePos) {
-                    queue[queue.indexOf(existing)] = existing.copy(
-                        queuePos = receipt.queuePos,
-                        turnId = receipt.turnId,
-                    )
+            if (ref != null && draftQuote?.messageId == ref.messageId) cancelQuote()
+            applySubmitReceipt(messageId, clientMsgId, receipt)
+        }
+    }
+
+    private var fromSnapshot by mutableStateOf(emptySet<String>())
+    private var pendingTextId: String? = null
+    private var pendingTextEvent: TurnQueuedPayload? = null
+
+    /** A lost acknowledgement is not permission to resubmit text under a new id. */
+    fun hasAcceptedText(clientMsgId: String): Boolean =
+        clientMsgId in fromSnapshot || clientMsgId in clientMsgIdByTurnId.values
+
+    /**
+     * Deliver one explicitly queued text without touching the current draft or staged files.
+     * Keep a single echo: the caller displays the pending row while this method is suspended.
+     * No second attach: associate the actual turn/queue receipt exactly as for an online send.
+     */
+    suspend fun submitPendingText(clientMsgId: String, text: String) {
+        require(clientMsgId.isNotBlank() && text.isNotBlank())
+        stateMutex.withLock {
+            check(isRealSource && !turns.synthetic && !disposed && phase == ChatPhase.Ready)
+            if (hasAcceptedText(clientMsgId)) return
+            check(!submitInFlight && pendingTextId == null && quoteCheckNotice == null)
+            pendingTextId = clientMsgId
+            submitInFlight = true
+        }
+        val parts = listOf(ContentPart.Text(text))
+        var ack: SubmitReceipt? = null
+        try {
+            ack = turns.submit(sessionId, parts, clientMsgId)
+        } finally {
+            // A timeout must release the send gate, but it must not discard a matching
+            // turn.queued that arrived before a lost reply. Never invent a queue position.
+            withContext(NonCancellable) {
+                stateMutex.withLock {
+                    val early = pendingTextEvent
+                    pendingTextId = null
+                    pendingTextEvent = null
+                    submitInFlight = false
+                    if (!disposed && ack == null && early == null) uncertainSend = true
+                    if (!disposed && (ack != null || early != null)) {
+                        val turnId = ack?.turnId ?: checkNotNull(early).turnId
+                        val messageId = "m-$sessionId-$clientMsgId"
+                        val echo = ChatItem.Message(ChatMessage(messageId, ChatRole.User, parts, clientMsgId = clientMsgId))
+                        val assistant = items.indexOfFirst {
+                            it is ChatItem.Message && it.message.id == LiveTranscript.liveRowId(turnId)
+                        }
+                        if (assistant < 0) items += echo else items.add(assistant, echo)
+                        if (early != null && early.turnId == turnId) adoptRealUserMessageId(early)
+                        applySubmitReceipt(messageId, clientMsgId, ack ?: SubmitReceipt(turnId, 0))
+                    }
                 }
-                setBubbleState(echoRowId(clientMsgId) ?: messageId, from = null, to = MessageState.Queued)
-            } else {
-                queue.removeAll { it.clientMsgId == clientMsgId }
-                setBubbleState(
-                    echoRowId(clientMsgId) ?: messageId,
-                    from = MessageState.Queued,
-                    to = MessageState.Completed,
+            }
+        }
+    }
+
+    /** Must run under stateMutex. */
+    private fun applySubmitReceipt(messageId: String, clientMsgId: String, receipt: SubmitReceipt) {
+        clientMsgIdByTurnId[receipt.turnId] = clientMsgId
+        if (cancelledTurnIds.containsKey(receipt.turnId)) {
+            // P0-3 · 取消事件跑赢了回包：这条回合已经不在了，不许补一条「排队中」，
+            // 更不许把气泡留在屏上（它永远不会跑）。
+            queue.removeAll { it.clientMsgId == clientMsgId }
+            dropSubmitEcho(clientMsgId)
+            return
+        }
+        val row = live.messageById(LiveTranscript.liveRowId(receipt.turnId))
+        if (receipt.queuePos > 0 && row == null && runningTurnId != receipt.turnId) {
+            val position = pendingPositions[receipt.turnId to clientMsgId] ?: receipt.queuePos
+            val existing = queue.firstOrNull { it.clientMsgId == clientMsgId }
+            if (existing == null) {
+                queue += QueuedTurn(
+                    messageId = echoRowId(clientMsgId) ?: messageId,
+                    clientMsgId = clientMsgId,
+                    text = bubbleText(echoRowId(clientMsgId) ?: messageId),
+                    queuePos = position,
+                    turnId = receipt.turnId,
+                )
+            } else if (existing.queuePos != position) {
+                queue[queue.indexOf(existing)] = existing.copy(
+                    queuePos = position,
+                    turnId = receipt.turnId,
                 )
             }
+            setBubbleState(echoRowId(clientMsgId) ?: messageId, from = null, to = MessageState.Queued)
+        } else {
+            queue.removeAll { it.clientMsgId == clientMsgId }
+            setBubbleState(
+                echoRowId(clientMsgId) ?: messageId,
+                from = MessageState.Queued,
+                to = MessageState.Completed,
+            )
         }
     }
 
@@ -2128,6 +2456,8 @@ class ChatState(
     fun dispose() {
         if (disposed) return
         disposed = true
+        cancelQuote()
+        quoteChannel = null
         wireScope.cancel()
         drafts.flush(sessionId)
     }
@@ -2220,7 +2550,9 @@ class ChatState(
 
     /** 通道/回包异常的徽标：分类走 [loadErrorCategoryOf]（非协议异常落 Retryable）。 */
     private fun wireFailureBadge(headline: String, error: Throwable): String =
-        failureBadge(
+        if (error is VadeException && error.code == VadeErrorCodes.BUDGET_EXCEEDED) {
+            "$headline：用量已达到预算上限，请查看用量或调整预算。"
+        } else failureBadge(
             headline,
             loadErrorCategoryOf(error),
             error.message?.takeIf { it.isNotBlank() } ?: error::class.simpleName ?: "通道异常",

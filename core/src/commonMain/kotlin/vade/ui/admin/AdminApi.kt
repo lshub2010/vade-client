@@ -9,9 +9,7 @@ import kotlinx.serialization.json.put
  * B1 · 管理面 API 的窄口。页面只认这个接口，不认 [AdminClient]，于是测试可以注入一个
  * 行为固定的假实现（`SkillsScreenStateTest` 就是这么做的），不需要起 socket。
  *
- * 本棒只列技能页真正会用的方法。**不做** preview/install（`POST /admin/api/skills/install*`
- * 在 core 里存在，但安装入口属于管理面浏览器侧；客户端技能页只消费「待审队列 → 批准/拒绝」
- * 与启停/回滚）。记忆方法先接上，供下一棒 B3 直接使用，不在本棒造页面。
+ * 技能预检仅上传明文 SKILL.md；不接受 URL、不保存令牌、不安装。
  *
  * 所有方法都返回 [AdminResult]：401/403/501 是**状态**，不是异常；页面必须能分别渲染。
  */
@@ -20,10 +18,16 @@ interface AdminApi {
     /** 当前有没有可写凭据。`false` = 只读/未授权，页面必须在组合期就不渲染写按钮。 */
     val writable: Boolean
 
-    // ---- 技能（core `skills.py:330-341` 的 9 条路由中本棒用到的 6 条） ----
+    // ---- 技能 ----
 
     /** `GET /admin/api/skills` — 列表（含 `pending`，见 `skills.py:206-208`）。 */
     suspend fun listSkills(): AdminResult<SkillList>
+
+    /** Only a specific bound owner, never a dynamically routed chat adapter, can accept a document. */
+    val skillPreviewTarget: String? get() = null
+
+    /** Core POSTs require write authorization even for this non-installing preview. */
+    suspend fun previewSkill(content: String): AdminResult<SkillPreview> = AdminResult.NotImplemented
 
     /** `GET /admin/api/skills/{name}` — 详情（含后端算好的 pending diff 与 history）。 */
     suspend fun getSkill(name: String): AdminResult<SkillDetail>
@@ -65,6 +69,11 @@ class HttpAdminApi(private val client: AdminClient) : AdminApi {
 
     override suspend fun listSkills(): AdminResult<SkillList> =
         client.get("/admin/api/skills", SkillList.wireSerializer)
+
+    override val skillPreviewTarget: String? get() = client.previewTarget()
+
+    override suspend fun previewSkill(content: String): AdminResult<SkillPreview> =
+        client.previewSkillText(content)
 
     override suspend fun getSkill(name: String): AdminResult<SkillDetail> =
         client.get("/admin/api/skills/${name.pathPart()}", SkillDetail.wireSerializer)

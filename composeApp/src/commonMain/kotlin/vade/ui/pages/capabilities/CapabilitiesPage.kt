@@ -1,5 +1,8 @@
 package vade.ui.pages.capabilities
 
+import vade.ui.pages.modules.LocalModuleHost
+import vade.ui.pages.modules.ModuleEntries
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -70,6 +73,7 @@ fun CapabilitiesPage(
 ) {
     val colors = VadeDesign.colors
     val state by source.capabilities.collectAsState()
+    val modules = LocalModuleHost.current
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     var expanded by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -99,6 +103,12 @@ fun CapabilitiesPage(
             item(key = "fixture-note", contentType = "note") { PageFixtureNote() }
         }
 
+        if (modules != null && (modules.error != null || modules.nav.note != null ||
+                modules.routes.any { it.canEnter(false) && (!modules.wide || it.page.entry == "capabilities") })) {
+            item(key = "module-pages", contentType = "pages") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { ModuleEntries(modules, panel = false) }
+            }
+        }
         when (val current = state) {
             CapabilitiesState.Loading -> item(key = "loading", contentType = "status") {
                 PageStatusCard(
@@ -261,7 +271,7 @@ private fun CapabilityRow(
                 DetailPair(
                     label = "页面",
                     value = if (module.pageCount > 0) {
-                        "${module.pageCount} 个模块页面（宿主随模块页一棒接入）"
+                        "${module.pageCount} 个模块页面"
                     } else {
                         "没有声明页面"
                     },

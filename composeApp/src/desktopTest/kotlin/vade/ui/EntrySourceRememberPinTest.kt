@@ -24,19 +24,17 @@ import kotlin.test.assertTrue
  */
 class EntrySourceRememberPinTest {
 
-    // 第 7 棒把三端入口统一成 `VadeApp()`：源不再由各平台入口自己建，
-    // 而是 VadeApp 内部 `remember` 持有（`sessionsSource ?: remember { FakeSessionsSource() }`）。
-    //
-    // 测试意图不变——「源必须只在组合期建一次」——但检查位置从三个入口挪到了一处。
-    // 原来三个平台各查一遍的那套断言，现在合并成这一条：只要 VadeApp 记住源，
-    // 三端就都记住了（它们只是把 VadeApp 放进各自的容器）。
+    // A0 moved Android launchers to :androidApp. The retained fallback uses
+    // the shared shell; the new launcher owns its own remembered connection.
+    private val sourceRoot = File(requireNotNull(System.getProperty("vade.src.root")))
+    private val android = sourceRoot.resolve("../../androidApp/src/main/kotlin/vade").normalize()
 
-    private fun codeOf(path: String): String =
-        java.io.File(java.io.File(".").absoluteFile, "src/$path").readText()
+    private fun codeOf(file: File): String = file.readText()
+        .replace(Regex("""/\*[\s\S]*?\*/|//[^\n]*"""), "")
 
     @Test
     fun vadeAppRemembersTheSessionsSource() {
-        val app = codeOf("commonMain/kotlin/vade/ui/app/VadeApp.kt")
+        val app = codeOf(sourceRoot.resolve("commonMain/kotlin/vade/ui/app/VadeApp.kt"))
         assertTrue(
             Regex("""sessionsSource\s*\?:\s*remember\s*\{""").containsMatchIn(app),
             "VadeApp 必须 `remember` 持有 sessionsSource：每次重组新建一个会让 " +
@@ -48,9 +46,9 @@ class EntrySourceRememberPinTest {
     fun platformEntriesDelegateToVadeAppWithoutBuildingTheirOwnSource() {
         // 三个入口都不许自己建源/建 client —— 那是 VadeApp 的职责。
         for (entry in listOf(
-            "androidMain/kotlin/vade/ui/MainActivity.kt",
-            "desktopMain/kotlin/vade/ui/Main.kt",
-            "wasmJsMain/kotlin/vade/ui/main.kt",
+            android.resolve("ui/MainActivity.kt"),
+            sourceRoot.resolve("desktopMain/kotlin/vade/ui/Main.kt"),
+            sourceRoot.resolve("wasmJsMain/kotlin/vade/ui/main.kt"),
         )) {
             val text = codeOf(entry)
             assertTrue(
@@ -62,5 +60,15 @@ class EntrySourceRememberPinTest {
                 "$entry 不该自己建 RealSessionSource —— 源由 VadeApp 持有",
             )
         }
+    }
+
+    @Test
+    fun androidRewriteRemembersAndDisposesItsConnection() {
+        val entry = codeOf(android.resolve("android/AndroidRewriteActivity.kt"))
+        assertTrue(entry.contains("rememberVadeConnection()"))
+        assertFalse(entry.contains("RealSessionSource("))
+        val connection = codeOf(android.resolve("android/integration/VadeConnection.kt"))
+        assertTrue(Regex("""remember\s*\([^)]*\)\s*\{\s*VadeConnection\(""").containsMatchIn(connection))
+        assertTrue(Regex("""onDispose\s*\{\s*connection\.close\(\)""").containsMatchIn(connection))
     }
 }

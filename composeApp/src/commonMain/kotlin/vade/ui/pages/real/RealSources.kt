@@ -80,7 +80,7 @@ class RealSources internal constructor(
     private val scope: CoroutineScope,
     /**
      * 第 11 棒 · 附件字节来源。`PendingAttachment` 只带 name/mime/size，字节由 shell 读
-     * （文件选择器 / 平台 IO）。**本棒没有选择器**：默认 [NoPickerByteSource] 会让上传
+     * （文件选择器 / 平台 IO）。Desktop/Web 由 WorkspaceHost 绑定选择器；其它宿主默认 [NoPickerByteSource] 会让上传
      * 在出网前明确失败（`选文件需后续棒次`），而不是编造字节。将来接选择器时，只需在
      * 构造真源的地方传一个真实现 —— 本类以下一行都不用改。
      */
@@ -127,7 +127,10 @@ class RealSources internal constructor(
         )
     }
 
-    private val lazyUploader = lazy { RealAttachmentUploader(blobBytes, lazyChannel.value) }
+    private val lazyUploader = lazy { uploaderFor(blobBytes) }
+
+    internal fun uploaderFor(bytes: BlobByteSource): AttachmentUploader =
+        RealAttachmentUploader(bytes, lazyChannel.value)
 
     /**
      * 关掉这条真源：先停本类的观察协程，再把连接关掉。

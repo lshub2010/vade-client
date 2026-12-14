@@ -1,25 +1,86 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-screen="pairing">
 <head>
     <meta charset="utf-8">
-    <!-- c7-wasm: viewport 只声明常规缩放参数，**不写** maximum-scale。
-         但「去 maximum-scale 就能双指缩放」是错的：canvas 铺满视口，浏览器按 canvas 自己的
-         touch-action 决定要不要缩放，而 CMP 1.12 给 canvas 设的是 `pan-x pan-y`（不含
-         pinch-zoom）。真正的修法在 main.kt 的 ensureCanvasTouchAction()：canvas 建好后把内联
-         touch-action 覆写成 `pan-x pan-y pinch-zoom`，再用 getComputedStyle 校验。
-         这里保持最朴素的 viewport，别再往 meta 上找开关。 -->
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Vade</title>
-    <style>
-        html, body { height: 100%; margin: 0; background: #f1f3f6; }
-        /* ComposeViewport appends its canvas to body; make it fill the viewport.
-           outline:none 只去掉浏览器默认描边：canvas 拿到焦点后由应用自己画焦点环。
-           这里也不写 canvas { touch-action: ... } —— CMP 设的是同名内联样式，样式表压不过它，
-           写了只会让人误以为生效了；真正的覆写在 main.kt 里。 */
-        canvas { outline: none; }
-    </style>
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+    <meta name="color-scheme" content="light dark">
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f6f7f9">
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0e1014">
+    <meta name="referrer" content="no-referrer">
+    <title>偕行 · Vade</title>
+    <link rel="icon" type="image/svg+xml" href="vade-mark.svg">
+    <link rel="stylesheet" href="workspace.css">
 </head>
 <body>
-<script src="composeApp.js"></script>
+<div id="web-shell">
+    <div id="offline" role="status" aria-live="polite" hidden>浏览器处于离线状态，本机服务仍可能可用。</div>
+    <div id="stage">
+        <aside id="guide" aria-labelledby="guide-title">
+            <div class="guide-copy">
+                <svg class="route" viewBox="0 0 384 256" fill="none" aria-hidden="true">
+                    <defs>
+                        <linearGradient id="ink" x1="78" y1="95" x2="306" y2="182" gradientUnits="userSpaceOnUse">
+                            <stop stop-color="currentColor" stop-opacity=".26"/>
+                            <stop offset="1" stop-color="currentColor"/>
+                        </linearGradient>
+                    </defs>
+                    <path d="M24 124h336M192 16v224" stroke="currentColor" stroke-opacity=".12" stroke-dasharray="2 5"/>
+                    <g stroke="currentColor" stroke-opacity=".15">
+                        <ellipse cx="192" cy="124" rx="161" ry="68" transform="rotate(-22 192 124)"/>
+                        <ellipse cx="192" cy="124" rx="144" ry="60" transform="rotate(-22 192 124)"/>
+                        <ellipse cx="192" cy="124" rx="126" ry="52" transform="rotate(-22 192 124)"/>
+                    </g>
+                    <path d="M89 96c26 0 52 98 90 98 37 0 54-128 117-128" stroke="url(#ink)" stroke-width="21" stroke-linecap="round"/>
+                    <path d="M89 96c26 0 52 98 90 98 37 0 54-128 117-128" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+                    <circle cx="89" cy="96" r="5" fill="currentColor"/>
+                    <circle cx="296" cy="66" r="17" stroke="currentColor" stroke-opacity=".4"/>
+                    <circle cx="296" cy="66" r="5" fill="var(--paper)"/>
+                </svg>
+                <h2 id="guide-title">在 Core 中找到配对码</h2>
+                <p>查看启动 Core 的终端，复制 <code>pair_code=</code> 后面的内容。配对码只能使用一次。</p>
+            </div>
+        </aside>
+        <main id="vade-app" aria-label="偕行工作区" aria-busy="true"></main>
+    </div>
+    <footer id="web-tools" aria-label="浏览器选项">
+        <span class="wordmark" aria-hidden="true"><img src="vade-mark.svg" alt="" width="18" height="18">Vade</span>
+        <button type="button" id="pairing-help" aria-haspopup="dialog" aria-controls="pairing-guide">如何配对</button>
+        <button type="button" id="keyboard-help" aria-haspopup="dialog" aria-controls="shortcuts">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="1.5" y="4" width="17" height="12" rx="3"/><path d="M5.5 8h.1m2.9 0h.1m2.9 0h.1m2.9 0h.1M7 12h6"/></svg>
+            快捷键
+        </button>
+        <button type="button" id="contrast" aria-pressed="false">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M10 3a7 7 0 0 1 0 14Z" fill="currentColor"/></svg>
+            降低透明度
+        </button>
+    </footer>
+</div>
+<div id="startup" role="status" aria-live="polite">
+    <img src="vade-mark.svg" alt="" width="52" height="52">
+    <h1>偕行 <span>Vade</span></h1>
+    <p id="boot-message">正在打开工作区…</p>
+    <button id="reload" type="button" hidden>重新加载</button>
+    <noscript>请启用 JavaScript 后重新加载。</noscript>
+</div>
+<dialog id="pairing-guide" aria-labelledby="pair-title">
+    <form method="dialog"><h2 id="pair-title">如何配对</h2><button class="close" aria-label="关闭配对说明">×</button></form>
+    <p>在启动 Core 的终端找到 <code>pair_code=</code>，复制等号后的配对码。</p>
+    <p>先确认浏览器地址是你信任的 Core，再填写配对码。配对码只能使用一次，请勿分享。</p>
+</dialog>
+<dialog id="shortcuts" aria-labelledby="keyboard-title">
+    <form method="dialog"><h2 id="keyboard-title">键盘快捷键</h2><button class="close" aria-label="关闭快捷键说明">×</button></form>
+    <dl>
+        <div><dt>搜索和命令</dt><dd><kbd class="mod">Ctrl</kbd><kbd>K</kbd></dd></div>
+        <div><dt>新建会话</dt><dd><kbd class="mod">Ctrl</kbd><kbd>N</kbd></dd></div>
+        <div><dt>切换页面</dt><dd><kbd class="mod">Ctrl</kbd><kbd>1–4</kbd></dd></div>
+        <div><dt>折叠会话列表</dt><dd><kbd class="mod">Ctrl</kbd><kbd>B</kbd></dd></div>
+        <div><dt>右面板（宽屏）</dt><dd><kbd class="mod">Ctrl</kbd><kbd>\</kbd></dd></div>
+        <div><dt>我的</dt><dd><kbd class="mod">Ctrl</kbd><kbd>,</kbd></dd></div>
+        <div><dt>关闭浮层或返回</dt><dd><kbd>Esc</kbd></dd></div>
+    </dl>
+    <p>先将焦点移到工作区。部分组合键由浏览器保留，可以改用页面中的按钮。</p>
+</dialog>
+<script src="workspace.js"></script>
+<script src="composeApp.js" id="client-bundle"></script>
 </body>
 </html>

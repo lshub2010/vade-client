@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import vade.ui.app.LocalWorkspaceMode
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -50,7 +52,6 @@ import top.yukonga.miuix.kmp.basic.Text
 import vade.ui.ds.components.GlassButton
 import vade.ui.ds.components.GlassCard
 import vade.ui.ds.components.GlassIconButton
-import vade.ui.ds.components.GlassSheet
 import vade.ui.ds.components.GlassTopBar
 import vade.ui.ds.motion.VadeMotion
 import vade.ui.ds.motion.rememberReducedMotion
@@ -251,7 +252,10 @@ fun SessionsPage(
             onDismiss = { menuTarget = null },
         )
 
-        SearchEntrySheet(visible = searchOpen, onDismiss = { searchOpen = false })
+        SearchEntrySheet(
+            visible = searchOpen, state = state, isDemo = source.isFake,
+            onOpen = onOpen, onDismiss = { searchOpen = false },
+        )
     }
 }
 
@@ -427,11 +431,12 @@ internal fun SessionRow(
     modifier: Modifier = Modifier,
 ) {
     val bounds = remember { RowBounds() }
+    val workspace = LocalWorkspaceMode.current != null
     Row(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = VadeDesign.spacing.space8)
-            .height(SESSION_ROW_HEIGHT)
+            .then(if (workspace) Modifier.heightIn(min = 68.dp) else Modifier.height(SESSION_ROW_HEIGHT))
             .rowBounds(bounds)
             .clip(RoundedCornerShape(if (selected) VadeDesign.radii.md else VadeDesign.radii.sm))
             .background(
@@ -464,14 +469,15 @@ internal fun SessionRow(
             )
             Spacer(Modifier.width(VadeDesign.spacing.space4))
         }
-        Column(Modifier.weight(1f).padding(start = VadeDesign.spacing.space4)) {
+        Column(Modifier.weight(1f).padding(start = VadeDesign.spacing.space4)
+            .padding(vertical = if (workspace) 10.dp else 0.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = session.title,
                     modifier = Modifier.weight(1f),
                     color = VadeDesign.colors.onSurface,
                     style = VadeDesign.typography.body.copy(fontWeight = FontWeight.SemiBold),
-                    maxLines = 1,
+                    maxLines = if (workspace) 2 else 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (session.updatedLabel.isNotEmpty()) {
@@ -629,35 +635,6 @@ private fun BodyCard(
                 }
             }
         }
-    }
-}
-
-/**
- * 搜索入口的占位（本棒只留入口，搜索页在下一棒）。
- *
- * 它同时是一份**契约说明**：三种「没有结果」必须分开 —— 远端搜索失败 / 未配对 / 方法不支持
- * 都不是「没有匹配」。下一棒实现搜索时按这三个分支画，别把失败画成空结果。
- */
-@Composable
-internal fun SearchEntrySheet(visible: Boolean, onDismiss: () -> Unit) {
-    GlassSheet(
-        visible = visible,
-        onDismissRequest = onDismiss,
-        title = SEARCH_LABEL,
-    ) {
-        Text(
-            text = "搜索页在第 3B 棒之后接入；本棒只保留入口。",
-            color = VadeDesign.colors.onSurface,
-            style = VadeDesign.typography.body,
-        )
-        Spacer(Modifier.height(VadeDesign.spacing.space8))
-        Text(
-            text = "接入时注意：远端搜索失败 ≠ 没有结果；未配对 ≠ 空结果；" +
-                "方法不支持（-32601）≠ 出错。三种情况各自报各自的，别合并成一句「没有匹配」。",
-            color = VadeDesign.colors.textSecondary,
-            style = VadeDesign.typography.caption,
-        )
-        Spacer(Modifier.height(VadeDesign.spacing.space16))
     }
 }
 

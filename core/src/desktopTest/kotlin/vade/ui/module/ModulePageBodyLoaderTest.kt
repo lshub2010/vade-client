@@ -2,16 +2,15 @@ package vade.ui.module
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.serialization.json.JsonObject
 import vade.ui.protocol.VadeErrorCodes
 import vade.ui.protocol.VadeException
 import vade.ui.protocol.VadeJson
 import vade.ui.protocol.harvestedTimeoutCancellationException
-import vade.ui.protocol.waitUntil
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.AfterTest
@@ -33,7 +32,14 @@ import kotlin.test.assertTrue
  */
 class ModulePageBodyLoaderTest {
 
-    private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+    // 与 ModulePageStateLoaderTest 一致：先检查 load() 同步写入的 Loading，
+    // 再由测试执行请求和回包。快源不能在断言前把 Loading 改成 Ready。
+    private val scheduler = TestCoroutineScheduler()
+    private val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(scheduler))
+
+    private fun settle() {
+        scheduler.advanceUntilIdle()
+    }
 
     @AfterTest
     fun tearDown() {
@@ -81,7 +87,7 @@ class ModulePageBodyLoaderTest {
     // ------------------------------------------------------------------ 一条打开 = 一帧
 
     @Test
-    fun oneOpenSendsOneFrameAndEndsReady() = runBlocking {
+    fun oneOpenSendsOneFrameAndEndsReady() {
         val fetcher = ScriptedFetcher()
         fetcher.step({ schema("页 A") })
         val loader = ModulePageBodyLoader(fetcher, scope)
@@ -91,7 +97,7 @@ class ModulePageBodyLoaderTest {
 
         // 同步进 Loading（切页后的第一帧不能挂着上一页的内容）。
         assertEquals(ModulePageBodyState.Loading(key("echo")), loader.state)
-        waitUntil { loader.state is ModulePageBodyState.Ready }
+        settle()
 
         val ready = assertIs<ModulePageBodyState.Ready>(loader.state)
         assertEquals(key("echo"), ready.key)
@@ -105,25 +111,22 @@ class ModulePageBodyLoaderTest {
     // ------------------------------------------------------------------ 失败 → 重试真的重发
 
     @Test
-    fun aFailedFetchIsObservableAndLoadingAgainResendsTheFrame() = runBlocking {
+    fun aFailedFetchIsObservableAndLoadingAgainResendsTheFrame() {
         val fetcher = ScriptedFetcher()
         fetcher.step({ throw VadeException(VadeErrorCodes.NOT_FOUND, "page echo not found") })
         fetcher.step({ schema("第二次") })
         val loader = ModulePageBodyLoader(fetcher, scope)
 
         loader.load(key("echo"), setOf("echo"))
-        waitUntil { loader.state is ModulePageBodyState.Failed }
+        settle()
         val failed = assertIs<ModulePageBodyState.Failed>(loader.state)
         assertEquals(VadeErrorCodes.NOT_FOUND, failed.failure.code, "C-04 名原样带出来，不吞")
         assertTrue(failed.failure.label.contains(VadeErrorCodes.NOT_FOUND), "一行可读：${failed.failure.label}")
 
         // 重试 = 同一个动作再调一次（宿主把这颗按钮接到 load 上）。
         loader.load(key("echo"), setOf("echo"))
-        // 不断言「中间态是 Loading」：`ScriptedFetcher` 的第二帧在 `load()` 返回前就可能已经
-        // 完成（CI 机器快、协程在同一个调度点跑完），那样中间态根本观察不到 —— 这条断言
-        // 在慢机器上绿、快机器上红，是测试自己的竞态，不是产品行为。
-        // 真正要钉的是「重试必须真重发一帧」+「最终拿到第二帧的结果」，下面两条已经在查。
-        waitUntil { loader.state is ModulePageBodyState.Ready }
+        assertEquals(ModulePageBodyState.Loading(key("echo")), loader.state, "重试先回到 Loading")
+        settle()
         assertEquals(2, fetcher.calls.get(), "重试必须真重发一帧")
         assertEquals(schema("第二次"), (loader.state as ModulePageBodyState.Ready).schema)
 
@@ -133,7 +136,7 @@ class ModulePageBodyLoaderTest {
     // ------------------------------------------------------------------ 两页不串（generation 守卫）
 
     @Test
-    fun aLateReplyForThePreviousPageCannotOverwriteTheNextOne() = runBlocking {
+    fun aLateReplyForThePreviousPageCannotOverwriteTheNextOne() {
         val slow = CompletableDeferred<Unit>()
         val fetcher = ScriptedFetcher()
         fetcher.step({ schema("页 A（慢）") }, slow)
@@ -141,7 +144,8 @@ class ModulePageBodyLoaderTest {
         val loader = ModulePageBodyLoader(fetcher, scope)
 
         loader.load(key("a"), setOf("a"))
-        waitUntil { fetcher.calls.get() == 1 }
+        settle()
+        assertEquals(1, fetcher.calls.get(), "第一帧已发出，回包尚未放行")
 
         // 用户立刻点了另一页（A 的回包还在路上）。
         loader.load(key("b"), setOf("b"))
@@ -150,13 +154,13 @@ class ModulePageBodyLoaderTest {
             loader.state,
             "换页的第一帧必须是新页的 Loading —— 带着上一页的 Ready 就是串页",
         )
-        waitUntil { loader.state is ModulePageBodyState.Ready }
+        settle()
         assertEquals(key("b"), (loader.state as ModulePageBodyState.Ready).key)
         assertEquals(schema("页 B（快）"), (loader.state as ModulePageBodyState.Ready).schema)
 
         // A 的迟到回包现在才到：它必须被丢弃，而不是盖掉 B。
         slow.complete(Unit)
-        Thread.sleep(150)
+        settle()
         val after = assertIs<ModulePageBodyState.Ready>(loader.state, "A 的迟到回包不得改写状态")
         assertEquals(key("b"), after.key)
         assertEquals(schema("页 B（快）"), after.schema)
@@ -166,7 +170,7 @@ class ModulePageBodyLoaderTest {
     }
 
     @Test
-    fun aLateFailureForThePreviousPageIsDroppedToo() = runBlocking {
+    fun aLateFailureForThePreviousPageIsDroppedToo() {
         val slow = CompletableDeferred<Unit>()
         val fetcher = ScriptedFetcher()
         fetcher.step({ throw VadeException(VadeErrorCodes.UNAVAILABLE, "transport died") }, slow)
@@ -174,13 +178,17 @@ class ModulePageBodyLoaderTest {
         val loader = ModulePageBodyLoader(fetcher, scope)
 
         loader.load(key("a"), setOf("a"))
-        waitUntil { fetcher.calls.get() == 1 }
+        settle()
+        assertEquals(1, fetcher.calls.get(), "第一帧已发出，回包尚未放行")
         loader.load(key("b"), setOf("b"))
-        waitUntil { loader.state is ModulePageBodyState.Ready }
+        settle()
 
+        assertEquals(key("b"), assertIs<ModulePageBodyState.Ready>(loader.state).key)
         slow.complete(Unit) // A 的失败回包迟到
-        Thread.sleep(150)
-        assertIs<ModulePageBodyState.Ready>(loader.state, "旧代失败不得把新页打成 Failed")
+        settle()
+        val after = assertIs<ModulePageBodyState.Ready>(loader.state, "旧代失败不得把新页打成 Failed")
+        assertEquals(key("b"), after.key)
+        assertEquals(schema("页 B"), after.schema)
 
         loader.dispose()
     }
@@ -188,17 +196,18 @@ class ModulePageBodyLoaderTest {
     // ------------------------------------------------------------------ dispose
 
     @Test
-    fun disposeDropsTheLateReplyInsteadOfWritingUiState() = runBlocking {
+    fun disposeDropsTheLateReplyInsteadOfWritingUiState() {
         val slow = CompletableDeferred<Unit>()
         val fetcher = ScriptedFetcher()
         fetcher.step({ schema("页 A") }, slow)
         val loader = ModulePageBodyLoader(fetcher, scope)
 
         loader.load(key("echo"), setOf("echo"))
-        waitUntil { fetcher.calls.get() == 1 }
+        settle()
+        assertEquals(1, fetcher.calls.get(), "第一帧已发出，回包尚未放行")
         loader.dispose()
         slow.complete(Unit)
-        Thread.sleep(150)
+        settle()
         assertEquals(
             ModulePageBodyState.Loading(key("echo")),
             loader.state,
@@ -209,14 +218,14 @@ class ModulePageBodyLoaderTest {
     // ------- g-model-refresh · 超时形取消 = 失败态，绝不卡死在 Loading（无重试出口）
 
     @Test
-    fun timeoutShapedCancellationIsAFailedStateNeverAStuckLoading() = runBlocking {
+    fun timeoutShapedCancellationIsAFailedStateNeverAStuckLoading() {
         val fetcher = ScriptedFetcher()
         fetcher.step({ throw harvestedTimeoutCancellationException() })
         val loader = ModulePageBodyLoader(fetcher, scope)
 
         loader.load(key("echo"), setOf("echo"))
         assertEquals(ModulePageBodyState.Loading(key("echo")), loader.state, "同步进 Loading")
-        waitUntil { loader.state is ModulePageBodyState.Failed }
+        settle()
 
         val failed = assertIs<ModulePageBodyState.Failed>(loader.state)
         assertEquals(key("echo"), failed.key)

@@ -2,6 +2,7 @@
 
 package vade.ui
 
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.key
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.window.ComposeViewport
@@ -13,19 +14,20 @@ import org.w3c.dom.HTMLElement
 import org.w3c.dom.NodeList
 import org.w3c.dom.events.Event
 import vade.ui.app.VadeApp
-import vade.ui.pages.real.rememberRealSources
+import vade.ui.app.WorkspaceHost
+import vade.ui.app.ConnectionGate
+import vade.ui.app.EntryEndpoint
 import vade.ui.platform.VadeFonts
 
 /**
- * Wasm entry point. ComposeViewport creates its own canvas inside the given DOM node, so
- * `index.html` only needs a body (same approach as spike/miuix/composeApp/src/wasmJsMain).
+ * Browser entry point. Keep the Compose viewport separate from the native
+ * browser controls so the two layers never cover one another or share focus.
  *
  * Query keys: `font=off|<path>`（跳过 / 覆盖随包的 CJK 子集 —— 回归与失败路径的开关，见
  * [installVadeSans]）。旧的 `?motion-probe` 分支随旧 UI（皮肤层 + 旧壳 + 运动探针）一起
  * 删除：新壳的动效由 `vade.ui.ds` 自己管，探针页不再有可量的对象。
  *
- * `prefers-reduced-motion` 不在这里安装：`rememberReducedMotion()`（wasmJs actual）每次
- * 组合直接读 matchMedia，入口不必、也不该提前把值冻成全局状态。
+ * 系统的动效 / 透明度偏好都在运行时更新，不在启动时冻结。
  */
 @OptIn(ExperimentalComposeUiApi::class)
 fun main() {
@@ -40,15 +42,43 @@ fun main() {
     // 字体：先把随包的 CJK 子集装进 typography，再建 viewport —— 首帧就有字形，
     // 不需要等 gstatic（断网也正常）。`?font=off` 跳过安装（回归/对照用，等于修复前），
     // `?font=<path>` 换一个 URL（验证失败回退路径用）。详见 VadeFontWasm.kt。
-    val fontSwitch = value("font")
+    // Diagnostics may point at another bundled font (including a missing
+    // one), but a shared URL must never send arbitrary third-party requests.
+    val fontSwitch = value("font")?.takeIf { path ->
+        path.matches(Regex("[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*")) &&
+            path.split('/').none { it == ".." }
+    }
     val startApp: () -> Unit = {
-        ComposeViewport(document.body!!) {
-            // 读 generation：字体若晚到，整棵树被重建，因为 CMP 不会仅凭字形字节到齐
-            // 就自己重绘（见 VadeFonts 的 KDoc）。
-            key(VadeFonts.generation) {
-                // 第 8 棒 · 真 core 的五个页面源（`?source=real&host=…&port=…` 或已配对）。
-                // remember 在组合里只建一次；没有真源配置时返回 null，VadeApp 走假源路径。
-                VadeApp(realSources = rememberRealSources())
+        val stage = document.getElementById("vade-app") as? HTMLElement ?: document.body!!
+        val location = window.location
+        val tls = location.protocol == "https:"
+        val port = location.port.toIntOrNull() ?: if (tls) 443 else 80
+        val origin = EntryEndpoint(
+            host = if (location.protocol == "http:" || tls) location.hostname.lowercase() else "",
+            port = port, tls = tls,
+        )
+        val demo = value("demo") == "1" || value("source") == "fixtures"
+        ComposeViewport(stage) {
+            AnnounceBrowserReady()
+            WorkspaceHost(
+                browser = true,
+                reduceTransparency = rememberBrowserSolidSurfaces(),
+                picker = if (demo) null else BrowserPicker,
+                browserUploads = if (demo) null else BrowserBlobChannel,
+            ) {
+                ConnectionGate(demo = demo, browserOrigin = origin, diagnosticSave = BrowserDiagnosticSave) { sources ->
+                    // Only publish the kind of screen; never mirror the current
+                    // address, incoming credentials or conversation titles in HTML.
+                    DisposableEffect(demo) {
+                        setBrowserScreen(if (demo) "demo" else "workspace")
+                        onDispose { setBrowserScreen("pairing") }
+                    }
+                    key(VadeFonts.generation) {
+                        // A fragment never reaches the origin; only exact, in-catalogue page routes resolve.
+                        val link = location.hash.removePrefix("#").takeIf { it.startsWith("vade://module/") }
+                        VadeApp(realSources = sources, moduleLink = link)
+                    }
+                }
             }
         }
         // c7-wasm：canvas 建好之后立刻把键盘焦点交给它、并放开双指缩放
@@ -81,7 +111,7 @@ fun main() {
  * 所以先按普通选择器找（未来 CMP 若改回 light DOM，这段仍然对），再穿透 shadow root 找。
  */
 private fun findComposeCanvas(): HTMLElement? {
-    val body = document.body ?: return null
+    val body = document.getElementById("vade-app") ?: document.body ?: return null
     (body.querySelector("canvas") as? HTMLElement)?.let { return it }
     val hosts: NodeList = body.querySelectorAll("div")
     for (i in 0 until hosts.length) {
@@ -95,6 +125,12 @@ private fun findComposeCanvas(): HTMLElement? {
 /** 找到 canvas 并 focus；返回「焦点是否真的落在 canvas 上」。 */
 private fun focusComposeCanvas(): Boolean {
     val canvas = findComposeCanvas() ?: return false
+    canvas.setAttribute("aria-label", "偕行工作区")
+    // Respect a user who tabbed into a control while Wasm was starting.
+    val before = document.activeElement
+    if (before != null && before != document.body && before != document.documentElement &&
+        before != canvas && document.getElementById("vade-app")?.contains(before) != true
+    ) return true
     // canvas 自带 tabindex，这里补一次只是为了不被宿主页面改掉（CMP 版本差异的兜底）。
     if (canvas.tabIndex != 0) canvas.tabIndex = 0
     runCatching { canvas.focus() }
@@ -183,14 +219,15 @@ private fun installCanvasFixes() {
         if (frames < 60) window.requestAnimationFrame { attempt() }
     }
     attempt()
-
     if (pointerFocusFallback != null) return
-    val listener: (Event) -> Unit = { _: Event ->
+    val listener: (Event) -> Unit = { event: Event ->
         pointerFocusFallback?.let { document.removeEventListener("pointerdown", it) }
         pointerFocusFallback = null
         val active = document.activeElement
         val idle = active == null || active == document.body || active == document.documentElement
-        if (idle) window.requestAnimationFrame { focusComposeCanvas() }
+        val node = event.target as? org.w3c.dom.Node
+        val inViewport = node != null && document.getElementById("vade-app")?.contains(node) == true
+        if (idle && inViewport) window.requestAnimationFrame { focusComposeCanvas() }
     }
     pointerFocusFallback = listener
     document.addEventListener("pointerdown", listener)

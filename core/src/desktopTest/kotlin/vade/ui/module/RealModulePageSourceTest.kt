@@ -5,6 +5,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import vade.ui.data.Sha256
 import vade.ui.data.VadeErrorCategory
 import vade.ui.data.VadeErrorMapping
 import vade.ui.protocol.FakeTransport
@@ -164,6 +165,76 @@ class RealModulePageSourceTest {
             assertEquals(state, source.loadState("m1", "i1", "p1"))
             client.close()
         }
+    }
+
+    @Test
+    fun twoDeclaredInstancesKeepIndependentBodiesAndState() = runBlocking {
+        val (client, _, transport) = connect()
+        try {
+            val registry = object : ModuleRegistryView {
+                override fun declarations() = listOf("east", "west").map { id ->
+                    ModuleDeclaration("reports", id, "Reports", true, "1.0",
+                        listOf(PageDeclaration("summary", "Summary", PageIcon.List, 1, false)))
+                }
+                override fun status(moduleId: String) = ModuleStatus(true, "1.0")
+            }
+            val source = RealModulePageSource(client, registry)
+            val reader: ModulePageSource = source
+            suspend fun page(instance: String): JsonObject {
+                val schema = """{"props":{"text":"$instance"},"type":"text"}"""
+                val digest = Sha256.hex(Sha256.digest(schema.encodeToByteArray()))
+                val call = async { source.fetchBody("reports", instance, "summary", setOf("summary")) }
+                val frame = transport.awaitSent()
+                assertEquals("ui/page.get", requestOf(frame).first)
+                assertEquals(instance, obj(requestOf(frame).second)["instance_id"]?.jsonPrimitive?.content)
+                transport.push(responseFrame(idOf(frame), """{"schema":$schema,"sha256":"$digest"}"""))
+                assertEquals(obj(schema), call.await())
+                return obj(schema)
+            }
+            val east = page("east")
+            assertEquals(east, reader.loadPage("reports", "east", "summary"))
+            assertNull(reader.loadPage("reports", "west", "summary"))
+            assertNull(reader.loadPage("reports", "summary")) // 两个声明，只有一份页面体。
+
+            suspend fun stateRequest(instance: String): Long {
+                val frame = transport.awaitSent()
+                val (method, params) = requestOf(frame)
+                assertEquals("ui/state.get", method)
+                assertEquals(instance, obj(params)["instance_id"]?.jsonPrimitive?.content)
+                return idOf(frame)
+            }
+            val first = async { source.fetchState("reports", "east", "summary") }
+            val firstId = stateRequest("east")
+            val second = async { source.fetchState("reports", "west", "summary") }
+            val secondId = stateRequest("west")
+            transport.push(responseFrame(secondId, """{"rev":1,"state":{},"fetched_at":42}"""))
+            val westState = second.await()
+            assertEquals(obj("{}"), westState)
+            assertNull(reader.loadState("reports", "east", "summary"))
+            val west = page("west")
+            transport.push(responseFrame(firstId, """{"rev":1,"state":{"count":5},"fetched_at":42}"""))
+            val eastState = first.await()
+            assertEquals(obj("""{"count":5}"""), eastState)
+
+            assertEquals(east, reader.loadPage("reports", "east", "summary"))
+            assertEquals(west, reader.loadPage("reports", "west", "summary"))
+            assertEquals(eastState, reader.loadState("reports", "east", "summary"))
+            assertEquals(westState, reader.loadState("reports", "west", "summary"))
+            assertNull(reader.loadPage("reports", "summary"))
+            assertEquals(4, transport.record.size, "同步读取不发额外请求")
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
+    fun staticSourceRetainsItsSingleInstanceEntryPoint() {
+        val source = ModulePageSources.demo()
+        val page = requireNotNull(source.loadPage("download", "queue"))
+        assertEquals(page, source.loadPage("download", "dl-1", "queue"))
+        assertTrue(source.loadState("download", "dl-1", "queue") != null)
+        assertNull(source.loadPage("download", "ch-1", "queue"))
+        assertNull(source.loadState("download", "ch-1", "queue"))
     }
 
     // ---- 发包前参数校验（空 pageId 零帧） ------------------------------------

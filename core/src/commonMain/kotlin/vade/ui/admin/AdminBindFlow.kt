@@ -125,8 +125,7 @@ private const val DEFAULT_DEVICE_LABEL = "device"
  * `h` 是明文 host，不带 scheme —— 管理面默认 TLS，所以连接默认 `https`（见
  * [AdminBindFlow.bind] 的 `scheme` 参数）。
  *
- * 不认识的查询参数（例如 schema 里可选的 `tls`）会被忽略：它不属于本棒的能力，但也不该
- * 让一条合法的未来 URI 解析失败。
+ * tls 是独立于身份指纹的传输 pin。保留它直到校验；不支持 pin 的客户端不能静默忽略。
  */
 data class BindUri(
     /** `host:port`（端口永远显式；IPv6 保留方括号）。 */
@@ -137,6 +136,7 @@ data class BindUri(
     val ticket: String,
     /** 只能是 [BIND_URI_VERSION]。 */
     val version: Int,
+    val tlsPin: String? = null,
 ) {
     /**
      * ticket 是单次凭据（10 分钟、用后即废），但仍不该进日志/崩溃上报。
@@ -206,7 +206,9 @@ fun parseBindUri(text: String): BindUri? {
     val host = params["h"]?.let(::canonicalHost) ?: return null
     val fp8 = params["fp"]?.let(::canonicalFp8) ?: return null
     val ticket = params["t"]?.let(::normalizeTicket) ?: return null
-    return BindUri(host = host, fp8 = fp8, ticket = ticket, version = BIND_URI_VERSION)
+    val pin = params["tls"]
+    if (pin != null && !Regex("[0-9a-f]{16}").matches(pin)) return null
+    return BindUri(host = host, fp8 = fp8, ticket = ticket, version = BIND_URI_VERSION, tlsPin = pin)
 }
 
 /**
@@ -498,7 +500,7 @@ class AdminBindFlow(
         scheme: String = AdminEndpoint.SCHEME_HTTPS,
         label: String = DEFAULT_DEVICE_LABEL,
         hardwareBacked: Boolean = false,
-    ): BindResult = bind(
+    ): BindResult = if (uri.tlsPin != null) protocol("带证书指纹的邀请需在原生管理入口核验") else bind(
         host = uri.host,
         ticket = uri.ticket,
         password = password,

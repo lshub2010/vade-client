@@ -2,6 +2,7 @@ package vade.ui.pages.activity
 
 import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.delay
+import vade.ui.protocol.TaskLogTailResult
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -31,9 +32,19 @@ interface ActivitySource {
 
     /** 重读一次（首读 / 重试都走这里）。 */
     suspend fun refresh()
+
+    /** Active tab only. Real sources release their cursor scope as the tab leaves composition. */
+    suspend fun whileVisible() { refresh() }
+
+    /** Read-only, explicitly opened task. Null = stale grant or source without a log channel. */
+    suspend fun logTail(entry: ActivityEntry, cursor: String?): TaskLogTailResult? = null
 }
 
-/** 一次任务 / 工具调用的运行状态。四个值互斥，页面各有各的标签与色调。 */
+/** Opaque lifetime identity; not an access token and never persisted or sent to Core. */
+@Immutable
+class ActivityGrant internal constructor()
+
+/** 一次任务 / 工具调用的运行状态。各值互斥，页面各有各的标签与色调。 */
 enum class ActivityStatus {
     /** 正在跑：有进度、可能还能停。 */
     Running,
@@ -46,6 +57,9 @@ enum class ActivityStatus {
 
     /** 跑完了，失败（行上带原因）。 */
     Failed,
+
+    /** Explicit server terminal state. A cancellation is not a failed task. */
+    Cancelled,
 }
 
 /** 时间线上的一步（工具调用、子代理一步、压缩事件…）。 */
@@ -79,6 +93,9 @@ data class ActivityEntry(
     val toolCount: Int = 0,
     val steps: List<ActivityStep> = emptyList(),
     val failureReason: String? = null,
+    val progressPct: Int? = null,
+    val logAvailable: Boolean = false,
+    val grant: ActivityGrant? = null,
 )
 
 /** 活动时间线的状态。 */

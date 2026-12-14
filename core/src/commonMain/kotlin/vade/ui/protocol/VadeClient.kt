@@ -317,6 +317,12 @@ class VadeClient(
 
     private val sessionMutex = Mutex()
 
+    // Draft RFC-0019. Reconnect remembers the request, never the grant. A grant is
+    // published only after the latest attach commits on the socket that sent it.
+    private var requestQuotesOnResume = false // guarded by sessionMutex
+    private val activeQuotes = MutableStateFlow<String?>(null)
+    internal val quoteSession: StateFlow<String?> = activeQuotes
+
     @Volatile
     private var attachedSessionId: String? = null
 
@@ -428,6 +434,7 @@ class VadeClient(
             }
         }
         closed = true
+        activeQuotes.value = null
         runCatching { transport?.close() }
         transport = null
         failPending(VadeException(VadeException.TRANSPORT_CLOSED_CODE, "client closed"))
@@ -491,6 +498,7 @@ class VadeClient(
             // `if (transport === newTransport) transport = null`）先清 transport、状态要到
             // 下一轮才变成 Reconnecting/Closed，中间那段 rpc 会如实抛「transport is gone」。
             // 那个窗口是「连接真的没了」，与本 bug（状态撒谎说已连上）性质不同。
+            activeQuotes.value = null
             transport = newTransport
             _state.value = VadeConnectionState.Connected
             val reader = scope.launch { readLoop(newTransport) }
@@ -507,7 +515,10 @@ class VadeClient(
             reader.join()
             keepalive?.cancel()
             runCatching { newTransport.close() }
-            if (transport === newTransport) transport = null
+            if (transport === newTransport) {
+                transport = null
+                activeQuotes.value = null
+            }
             failPending(VadeException(VadeException.TRANSPORT_CLOSED_CODE, "connection closed before the reply arrived"))
             if (closed) break
             attempt += 1
@@ -721,11 +732,18 @@ class VadeClient(
         snapshot.values.forEach { it.completeExceptionally(error) }
     }
 
-    private suspend fun rpc(method: String, paramsJson: JsonElement, timeoutMs: Long): JsonElement {
+    private suspend fun rpc(
+        method: String,
+        paramsJson: JsonElement,
+        timeoutMs: Long,
+        socket: VadeTransport?,
+        quoteSessionId: String?,
+        beforeQuoteRead: (() -> Unit)?,
+    ): JsonElement {
         // 读不到 transport 是一件事，`state` 是另一件事 —— 不要把两者拼成一句因果话。
         // 旧文案「not connected (state=Connected)」正是这么来的：两个字段读于不同时刻，
         // 于是消息自相矛盾。这里只陈述事实：没有可用的 transport，并附上当时的状态快照。
-        val t = transport
+        val t = socket
             ?: throw VadeException(
                 VadeException.TRANSPORT_CLOSED_CODE,
                 "transport is gone (state=${_state.value})",
@@ -740,7 +758,24 @@ class VadeClient(
             put("params", paramsJson)
         }
         try {
-            t.send(frame.toString())
+            if (quoteSessionId == null) {
+                t.send(frame.toString())
+            } else {
+                // Check and send in the same session critical section. Never retry,
+                // downgrade to text, or let a queued send move onto another socket.
+                sessionMutex.withLock {
+                    if (closed || t !== transport || activeQuotes.value != quoteSessionId ||
+                        visibleSessionId != quoteSessionId || attachedSessionId != quoteSessionId
+                    ) {
+                        throw VadeException(VadeErrorCodes.UNSUPPORTED, "当前会话未启用引用，请重新载入或取消引用")
+                    }
+                    beforeQuoteRead?.invoke()
+                    t.send(frame.toString())
+                }
+            }
+        } catch (e: VadeException) {
+            pendingRemove(id)
+            throw e
         } catch (ce: CancellationException) {
             pendingRemove(id)
             throw ce
@@ -767,9 +802,12 @@ class VadeClient(
         method: VadeMethod,
         paramsJson: JsonElement,
         timeoutMs: Long = config.requestTimeoutMs,
+        socket: VadeTransport? = transport,
+        quoteSessionId: String? = null,
+        beforeQuoteRead: (() -> Unit)? = null,
         decode: (JsonObject) -> R,
     ): R {
-        val result = rpc(method.wire, paramsJson, timeoutMs)
+        val result = rpc(method.wire, paramsJson, timeoutMs, socket, quoteSessionId, beforeQuoteRead)
         val obj = result as? JsonObject
         if (obj == null) {
             throw VadeException(VadeErrorCodes.PROTOCOL_MISMATCH, "result of ${method.wire} is not an object: $result")
@@ -811,6 +849,50 @@ class VadeClient(
         requireNotNull(attachInternal(params, resolveResume = true)) { "attach always begins" }
 
     /**
+     * Draft RFC-0019. One user-initiated lookup on the socket that supplied the chat.
+     * Same-session attach replaces its sink. Do not consume the snapshot or reset our
+     * receive cursor: session.attached (and any later events) may precede the response.
+     * A snapshot covering unseen events is NOT a lookup; require an explicit reload.
+     */
+    internal suspend fun quoteReader(session: String): suspend (Long, () -> Boolean) -> JsonObject {
+        val original = transport
+        var lease = sessionMutex.withLock { latestAttachTicket }
+        return { seq, current ->
+            val params = AttachParams(sessionId = session, forceSnapshot = true, resume = false, quoteV1 = true)
+            var ticket: Long? = null
+            val reply = try {
+                call(VadeMethod.UI_ATTACH, params.toJson(), socket = original, quoteSessionId = session,
+                    beforeQuoteRead = {
+                        // Called under sessionMutex together with the normal quote grant
+                        // and transport checks, immediately before sending the frame.
+                        check(session.isNotBlank() && seq > 0 && lastSeqFor(session) == seq &&
+                            attachInFlight.isEmpty() && createAttachInFlight == 0 && latestAttachTicket == lease && current())
+                        lease = beginAttachLocked(session)
+                        ticket = lease
+                    },
+                ) { envelope ->
+                    val snap = checkNotNull(envelope.obj("snapshot"))
+                    check(envelope.strStrict("session_id") == session &&
+                        snap.obj("session")?.strStrict("id") == session &&
+                        envelope["quote_v1"] == JsonPrimitive(true) &&
+                        envelope.lngStrict("from_seq") == seq && snap.lngStrict("from_seq") == seq)
+                    snap
+                }
+            } catch (failure: Throwable) {
+                ticket?.let { withContext(NonCancellable) { failAttachLocked(it, params) } }
+                throw failure
+            }
+            // Reuse normal ticket arbitration and cleanup. No snapshot cursor write.
+            val committed = withContext(NonCancellable) {
+                commitAttachLocked(checkNotNull(ticket), params,
+                    AttachResult(sessionId = session, fromSeq = seq, snapshot = null, quoteV1 = true), original)
+            }
+            check(committed && !closed && original === transport && activeQuotes.value == session)
+            reply
+        }
+    }
+
+    /**
      * 一次 attach 的完整状态机。返回 `null` 只有一种情况：重连 re-attach 发现已有用户
      * attach 在飞（P1-2，用户操作永远优先，这次重连直接放弃）。
      *
@@ -829,7 +911,9 @@ class VadeClient(
                 // 用户刚切过去的会话重新钉回旧的（P1-2）。
                 if (attachInFlight.isNotEmpty() || createAttachInFlight > 0) return null
                 val tracked = attachedSessionId ?: return null
-                val effective = AttachParams(sessionId = tracked, lastSeq = lastSeqFor(tracked))
+                val effective = AttachParams(
+                    sessionId = tracked, lastSeq = lastSeqFor(tracked), quoteV1 = requestQuotesOnResume,
+                )
                 beginAttachLocked(tracked) to effective
             } else {
                 val effective = if (resolveResume) resolveResumeLocked(params) else params
@@ -838,15 +922,25 @@ class VadeClient(
         }
         val ticket = begun.first
         val effective = begun.second
+        val socket = transport
         val result = try {
-            call(VadeMethod.UI_ATTACH, effective.toJson()) { AttachResult.fromJson(it) }
+            call(VadeMethod.UI_ATTACH, effective.toJson(), socket = socket) { obj ->
+                val reply = AttachResult.fromJson(obj)
+                val requested = effective.quoteV1 && !effective.sessionId.isNullOrBlank()
+                if (requested && (effective.sessionId != reply.sessionId ||
+                        reply.snapshot?.session?.id?.let { it != effective.sessionId } == true)
+                ) {
+                    throw VadeException(VadeErrorCodes.PROTOCOL_MISMATCH, "ui/attach session mismatch")
+                }
+                reply.copy(quoteV1 = requested && reply.quoteV1)
+            }
         } catch (t: Throwable) {
             // NonCancellable: 取消/失败也要把在途记账、可见门、core sink 收拾干净 ——
             // 页面销毁会取消 loadHistory，帧却已经发到 core，不摘就是整条连接寿命的孤儿。
             withContext(NonCancellable) { failAttachLocked(ticket, effective) }
             throw t
         }
-        val committed = withContext(NonCancellable) { commitAttachLocked(ticket, effective, result) }
+        val committed = withContext(NonCancellable) { commitAttachLocked(ticket, effective, result, socket) }
         if (!committed) {
             // P1-1 · 被淘汰的成功回包**不是**成功：core 那边这次 attach 的 sink 已经被
             // [retireDiscardedAttachLocked] 摘掉，客户端也没把它记成 attached。把这个
@@ -870,7 +964,12 @@ class VadeClient(
      * attach 目标/新当前会话的旧会话绝不摘：旧实现「发起时取 previous + 无条件发
      * detach(previous)」会在 A→B→A 的并发里误杀 A 刚发出的新 sink。
      */
-    private suspend fun commitAttachLocked(ticket: Long, params: AttachParams, result: AttachResult): Boolean =
+    private suspend fun commitAttachLocked(
+        ticket: Long,
+        params: AttachParams,
+        result: AttachResult,
+        socket: VadeTransport?,
+    ): Boolean =
         sessionMutex.withLock {
             if (ticket != latestAttachTicket) {
                 endAttachLocked(params.sessionId)
@@ -884,6 +983,10 @@ class VadeClient(
             // socket 上的 replay 帧落在「没有可见会话」的缝里。
             attachedSessionId = result.sessionId
             visibleSessionId = result.sessionId
+            requestQuotesOnResume = params.quoteV1 && params.sessionId == result.sessionId
+            activeQuotes.value = result.sessionId.takeIf {
+                result.quoteV1 && !closed && socket != null && socket === transport
+            }
             // 每个会话只接受自己的水位：快照是那一会话的**权威**起点（core 重启后计数可能
             // 比本地旧值低，所以按快照逐字覆盖，不是 max）。replay 分支一个字节都不动 ——
             // 旧水位继续有效，重放的事件按 seq 顺序接上。
@@ -961,6 +1064,7 @@ class VadeClient(
     private fun beginAttachLocked(sessionId: String?): Long {
         val ticket = ++attachTicket
         latestAttachTicket = ticket
+        activeQuotes.value = null
         if (sessionId == null) {
             // 创建请求：目标 id 还不知道，门留在原处（屏上还是旧会话）。窗口内**不再**
             // 放行「其它会话」的帧（旧启发式是一条注入路径）。
@@ -1013,6 +1117,8 @@ class VadeClient(
         sessionMutex.withLock {
             if (params.sessionId == attachedSessionId) {
                 attachedSessionId = null
+                requestQuotesOnResume = false
+                activeQuotes.value = null
                 // 只丢这一个会话的水位：别的会话各自的水位继续有效（P0-3 的另一半）。
                 seqBySession = seqBySession - params.sessionId
             }
@@ -1043,8 +1149,15 @@ class VadeClient(
     suspend fun uiDetach(params: DetachParams): OkResult = detach(params)
 
     /** `ui/submit` — ordered content parts, idempotent by [SubmitParams.clientMsgId]. */
-    suspend fun uiSubmit(params: SubmitParams): SubmitResult =
-        call(VadeMethod.UI_SUBMIT, params.toJson()) { SubmitResult.fromJson(it) }
+    suspend fun uiSubmit(params: SubmitParams): SubmitResult {
+        // Inspect the same immutable part sequence that is about to be encoded.
+        val request = params.copy(content = params.content.toList())
+        val quoted = request.content.firstOrNull() is ContentPart.QuotePart
+        return call(
+            VadeMethod.UI_SUBMIT, request.toJson(),
+            quoteSessionId = request.sessionId.takeIf { quoted },
+        ) { SubmitResult.fromJson(it) }
+    }
 
     /** `ui/interrupt` — stops the RUNNING turn. */
     suspend fun uiInterrupt(params: InterruptParams): OkResult =

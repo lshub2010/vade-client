@@ -1,6 +1,10 @@
 package vade.ui.pages.chat
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.decodeToImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import vade.ui.app.LocalWorkspaceImages
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -44,12 +48,12 @@ private val ThumbWidth = 196.dp
 /** 图片缩略图最高占位，超长竖图不把一条消息撑成一屏。 */
 private val ThumbMaxHeight = 220.dp
 
-/**
- * 行形态 7 · 附件（图片）：缩略图 + 点开预览。
- *
- * 本轮仍然**没有**真正的图片字节（`MockImage` 是占位：渐变 + 假排版，尺寸来自 part 的
- * width/height，所以屏幕上的长宽比是真的）。不假装已解码。
- */
+/** FR-8.40: actual locally normalized image, or honest type fallback if not cached. */
+@Composable
+private fun previewImage(id: String) = LocalWorkspaceImages.current?.get(id)?.let { bytes ->
+    remember(bytes) { runCatching { bytes.decodeToImageBitmap() }.getOrNull() }
+}
+
 @Composable
 internal fun ImageAttachmentCard(
     image: ContentPart.Image,
@@ -58,6 +62,8 @@ internal fun ImageAttachmentCard(
 ) {
     val colors = VadeDesign.colors
     val interaction = remember { MutableInteractionSource() }
+    val bitmap = previewImage(image.fileId)
+    val demo = LocalWorkspaceImages.current == null
     val ratio = if (image.width > 0 && image.height > 0) {
         image.width.toFloat() / image.height.toFloat()
     } else {
@@ -70,16 +76,20 @@ internal fun ImageAttachmentCard(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(min = 56.dp, max = ThumbMaxHeight)
                 .aspectRatio(ratio)
-                .heightIn(max = ThumbMaxHeight)
                 .clip(RoundedCornerShape(VadeDesign.radii.md))
                 .border(1.dp, colors.divider, RoundedCornerShape(VadeDesign.radii.md))
-                .clickable(interactionSource = interaction, indication = null) { onOpen(image) },
+                .clickable(enabled = bitmap != null || demo, interactionSource = interaction, indication = null) { onOpen(image) },
             contentAlignment = Alignment.BottomEnd,
         ) {
-            MockImage(Modifier.fillMaxSize())
+            when {
+                bitmap != null -> Image(bitmap, image.name, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                demo -> MockImage(Modifier.fillMaxSize())
+                else -> VadeIcon(VadeIcons.PageFile, image.mime, size = 28.dp, tint = colors.textSecondary)
+            }
             ChatPill(
-                text = "查看",
+                text = if (demo || bitmap != null) "查看" else "此端暂无预览",
                 color = colors.onSurface,
                 modifier = Modifier.padding(6.dp),
             )
@@ -174,7 +184,12 @@ internal fun UploadProgressRow(
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            VadeIcon(
+            val thumbnail = if (staged.attachment.mime.startsWith("image/"))
+                previewImage(staged.attachment.fileId) else null
+            if (thumbnail != null) {
+                Image(thumbnail, null, Modifier.size(56.dp).clip(RoundedCornerShape(8.dp)),
+                    contentScale = ContentScale.Crop)
+            } else VadeIcon(
                 vector = VadeIcons.PageFile,
                 contentDescription = null,
                 size = 18.dp,
@@ -208,20 +223,19 @@ internal fun UploadProgressRow(
                     vector = VadeIcons.Refresh,
                     contentDescription = "重试上传",
                     onClick = onRetry,
-                    size = 32.dp,
+                    size = 44.dp,
                     iconSize = 16.dp,
                     tint = colors.danger,
                 )
-            } else {
-                ChatIconAction(
+            }
+            ChatIconAction(
                     vector = VadeIcons.Close,
-                    contentDescription = "取消上传",
+                    contentDescription = if (staged.isUploaded() || failed) "移除附件" else "取消上传",
                     onClick = onCancel,
-                    size = 32.dp,
+                    size = 44.dp,
                     iconSize = 16.dp,
                     tint = colors.textSecondary,
                 )
-            }
         }
         // 进度条：槽 + 填充。失败态填满并转为 danger，不假装「0%」。
         Box(
@@ -290,6 +304,7 @@ internal fun ChatImagePreview(
             shape = RoundedCornerShape(VadeDesign.radii.xl),
             contentPadding = PaddingValues(VadeDesign.spacing.space16),
         ) {
+            Column {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 VadeIcon(
                     vector = VadeIcons.PageFile,
@@ -316,18 +331,21 @@ internal fun ChatImagePreview(
                 }
             }
             Spacer(Modifier.height(VadeDesign.spacing.space12))
-            MockImage(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(ratio)
-                    .clip(RoundedCornerShape(VadeDesign.radii.lg)),
-            )
+            val bitmap = previewImage(image.fileId)
+            val preview = Modifier.fillMaxWidth().heightIn(max = 560.dp).aspectRatio(ratio)
+                .clip(RoundedCornerShape(VadeDesign.radii.lg))
+            when {
+                bitmap != null -> Image(bitmap, image.name, preview, contentScale = ContentScale.Fit)
+                LocalWorkspaceImages.current == null -> MockImage(preview)
+                else -> DsText("此端暂无预览", color = colors.textSecondary)
+            }
             Spacer(Modifier.height(VadeDesign.spacing.space8))
             DsText(
                 text = "${formatBytes(image.size)} · ${image.width}×${image.height} · $COMPRESSED_NOTE",
                 style = VadeDesign.typography.micro,
                 color = colors.textSecondary,
             )
+            }
         }
     }
 }

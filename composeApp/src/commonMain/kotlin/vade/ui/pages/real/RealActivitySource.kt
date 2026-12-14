@@ -1,5 +1,29 @@
 package vade.ui.pages.real
 
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import vade.ui.pages.activity.ActivityGrant
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import vade.ui.data.RealSessionState
+import vade.ui.pages.activity.tailRequest
+import vade.ui.protocol.TaskLogTailResult
+import vade.ui.protocol.TaskStarted
+import vade.ui.protocol.TaskProgress
+import vade.ui.protocol.TaskStatus
+import vade.ui.protocol.TaskFinished
+import vade.ui.protocol.VadeClient
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -14,33 +38,8 @@ import vade.ui.protocol.TaskListParams
 import vade.ui.protocol.TaskState
 import vade.ui.protocol.TaskView
 
-/**
- * 真 [ActivitySource]：`task/list`（RFC-0007 §6.1）→ 时间线行。
- *
- * ## 为什么是 `task/list` 而不是事件流
- *
- * 活动页要的是「**已经发生过什么**」，是读，不是订阅：`task/list` 的 `subagent_runs` /
- * `tasks` 表是生命周期的真相（事件只是增量）。本棒不挂事件流，页面 `refresh()` 一次读一次，
- * 语义与假源逐字一致。实时刷新（turn.* / task.* 事件 → 重读）属于事件接线那一棒。
- *
- * ## core 字段 → 状态字段
- *
- * | core（`task/list`，[TaskView]） | 状态（[ActivityEntry]） | 说明 |
- * |---|---|---|
- * | `task_id` | `id` | 空串行直接丢 |
- * | `name` | `title` | 缺失时退 `summary`，再退 `task_id`（三者都是 core 的原话，不编） |
- * | `kind` + `state` | `summary` | 「子代理 · running」这类，**状态原词**保留，四态压缩后仍可核对 |
- * | `state` | `status` | 四态压缩见 [toStatus] |
- * | `started_at` | `timeLabel` | 用全仓唯一一份 [relativeLabel] |
- * | `elapsed_ms` | `durationLabel` | 运行中「已运行 X」，已结束「耗时 X」 |
- * | `session_id` / `child_session_id` | —— | 本状态类型只有 `sessionTitle`（要标题），不拿 id 冒充标题 |
- * | —— | `sessionTitle` | **恒空**：`task/list` 不带会话标题，编一个就是假数据 |
- * | —— | `toolCount` | 恒 `0`：`task/list` 没有工具计数（那是 `task/log_tail` 的内容） |
- * | —— | `steps` | 恒空：每一步的工具调用要 `task/log_tail`，列表页每行一次 RPC 不可接受 |
- *
- * `steps` 空 = 展开后只有失败原因或什么都没有，与状态类型的 KDoc 一致（「空表 = 展开只有
- * failureReason 或什么都没有」）；页面不会画一条空明细。
- */
+/** Current task/list is authoritative. Visible pages coalesce event invalidations;
+ * the only log read is for the explicitly opened row from this connection. */
 class RealActivitySource internal constructor(
     private val link: RealCoreLink,
 ) : ActivitySource {
@@ -51,17 +50,102 @@ class RealActivitySource internal constructor(
     /** 真源：页面不画「假数据」提示。 */
     override val isFake: Boolean get() = false
 
-    override suspend fun refresh() {
+
+    /** One cursor scope per connected, visible tab. Nothing retained after leaving it. */
+    private class Visible(val client: VadeClient, val scope: CoroutineScope) {
+        val grant = ActivityGrant()
+    }
+    private var active: Visible? = null
+    private val reads = Mutex()
+
+    override suspend fun whileVisible() {
+        try {
+            link.real.connect()
+        } catch (cause: Throwable) {
+            cause.rethrowIfCancelled()
+            val failure = sessionsFailureOf(cause)
+            _state.value = ActivityState.Failed(realFailureMessage(failure), failure.retryable)
+            return
+        }
+        link.real.state.collectLatest { state ->
+            val current = link.real.client
+            if (state !is RealSessionState.Connected || current == null) {
+                _state.value = if (state is RealSessionState.Reconnecting || state is RealSessionState.Disconnected) {
+                    ActivityState.Failed("连接已断开，重新连接后再读取活动记录", true)
+                } else ActivityState.Loading
+                return@collectLatest
+            }
+            val context = currentCoroutineContext()
+            val owner = Visible(current, CoroutineScope(context + SupervisorJob(context[Job])))
+            active = owner
+            try {
+                // Treat events only as invalidation. Collapse a whole burst to one authoritative task/list;
+                // never put event payloads directly into rows or fetch logs for unopened tasks.
+                val updates = Channel<Unit>(Channel.CONFLATED)
+                coroutineScope {
+                    launch(start = CoroutineStart.UNDISPATCHED) {
+                        current.events.collect { event ->
+                            if (event is TaskStarted || event is TaskStatus ||
+                                event is TaskProgress || event is TaskFinished) updates.trySend(Unit)
+                        }
+                    }
+                    refresh()
+                    for (ignored in updates) {
+                        delay(500)
+                        updates.tryReceive()
+                        refresh()
+                    }
+                }
+            } finally {
+                owner.scope.cancel()
+                if (active === owner) {
+                    active = null
+                    _state.value = ActivityState.Loading
+                }
+            }
+        }
+    }
+
+    private fun owns(owner: Visible) = active === owner && link.real.client === owner.client &&
+        link.real.state.value is RealSessionState.Connected
+
+    override suspend fun logTail(entry: ActivityEntry, cursor: String?): TaskLogTailResult? {
+        val owner = active ?: return null
+        fun allowed() = owns(owner) && entry.logAvailable && owner.grant === entry.grant &&
+            (_state.value as? ActivityState.Loaded)?.entries?.singleOrNull { it.id == entry.id }
+                ?.let { it.grant === owner.grant && it.logAvailable } == true
+        if (!allowed()) return null
+        // Both the row effect and tab/connection lifetime can terminate a long poll. Never
+        // reacquire the latest client when resuming a cursor issued by another connection.
+        val request = owner.scope.async {
+            if (!allowed()) null else owner.client.taskLogTail(entry.tailRequest(cursor))
+        }
+        return try {
+            val result = request.await()
+            currentCoroutineContext().ensureActive()
+            result.takeIf { allowed() }
+        } finally {
+            request.cancel()
+        }
+    }
+
+    override suspend fun refresh() = reads.withLock {
+        val owner = active ?: return@withLock
+        val client = owner.client
+        if (!owns(owner)) return@withLock
         // 已有行在屏上时不闪空（stale-while-revalidate，与会话列表同一条口径）。
         if (_state.value !is ActivityState.Loaded) _state.value = ActivityState.Loading
         try {
-            val client = link.client()
             val now = epochNowMs()
             val tasks = client.taskList(TaskListParams(limit = PAGE_LIMIT)).tasks
-            val entries = tasks.mapNotNull { it.toEntry(now) }
+            currentCoroutineContext().ensureActive()
+            if (!owns(owner)) return@withLock
+            val unique = tasks.groupingBy { it.taskId }.eachCount()
+            val entries = tasks.filter { unique[it.taskId] == 1 }.mapNotNull { it.toEntry(now) }
             _state.value = if (entries.isEmpty()) ActivityState.Empty else ActivityState.Loaded(entries)
         } catch (t: Throwable) {
             t.rethrowIfCancelled()
+            if (!owns(owner)) return@withLock
             val failure = sessionsFailureOf(t)
             // ActivityState.Failed 没有 kind 字段：把「不支持」写进文案，重试与否仍是 false，
             // 用户不会对着一个永远成功的按钮猛点。
@@ -83,17 +167,24 @@ class RealActivitySource internal constructor(
             ?: taskId
         val summaryLine = buildList {
             kind?.takeIf { it.isNotBlank() }?.let { add(KIND_LABELS[it] ?: it) }
-            // 顶层 summary 已当标题用了就不再重复；状态的**原词**永远带上（四态是压缩过的）。
+            // 顶层 summary 已当标题用了就不再重复；状态的**原词**永远带上（保留细分状态）。
             rawState?.let { add("状态 $it") }
             summary?.takeIf { it.isNotBlank() && it != headline }?.let { add(it) }
         }.joinToString(" · ")
+        val start = startedAt
+        val end = endedAt
+        val duration = if (status == ActivityStatus.Running || status == ActivityStatus.Queued) elapsedMs
+            else if (start != null && start >= 0 && end != null && end >= start) end - start else elapsedMs
         return ActivityEntry(
             id = taskId,
             title = headline,
             summary = summaryLine,
             status = status,
+            progressPct = pct?.takeIf { it in 0..100 },
+            logAvailable = logAvailable == true,
+            grant = active?.grant,
             timeLabel = startedAt?.let { relativeLabel(updatedAtMs = it, nowMs = nowMs) }.orEmpty(),
-            durationLabel = elapsedMs?.let { durationLabel(it, running = status == ActivityStatus.Running) }.orEmpty(),
+            durationLabel = duration?.let { durationLabel(it, running = status == ActivityStatus.Running) }.orEmpty(),
             sessionTitle = "",
             toolCount = 0,
             steps = emptyList(),
@@ -121,21 +212,13 @@ class RealActivitySource internal constructor(
     }
 }
 
-/**
- * `task.state`（RFC-0007 §4.2 七个值）→ 页面四态。
- *
- * 压缩规则（每一档都能在行上核对：`summary` 里带状态原词）：
- *  - `queued` / `waiting_approval` → [ActivityStatus.Queued]：都在「没开始跑」这一档；
- *  - `running` / `cancelling` → [ActivityStatus.Running]：还在飞，还可能被停；
- *  - `completed` → [ActivityStatus.Completed]；
- *  - `failed` / `cancelled` / 未知 → [ActivityStatus.Failed]：**未完成就是未完成**，
- *    绝不把 `cancelled` 或未认识的状态画成成功。
- */
-private fun TaskState.toStatus(): ActivityStatus = when (this) {
+/** Neither unknown outcomes nor in-progress cancellation count as successful termination. */
+internal fun TaskState.toStatus(): ActivityStatus = when (this) {
     TaskState.QUEUED, TaskState.WAITING_APPROVAL -> ActivityStatus.Queued
     TaskState.RUNNING, TaskState.CANCELLING -> ActivityStatus.Running
     TaskState.COMPLETED -> ActivityStatus.Completed
-    TaskState.FAILED, TaskState.CANCELLED, TaskState.UNKNOWN -> ActivityStatus.Failed
+    TaskState.CANCELLED -> ActivityStatus.Cancelled
+    TaskState.FAILED, TaskState.UNKNOWN -> ActivityStatus.Failed
 }
 
 /** `elapsed_ms` → 「已运行 2 分 04 秒」/「耗时 51 秒」。`<= 0` 不出标签（不编 0 秒）。 */

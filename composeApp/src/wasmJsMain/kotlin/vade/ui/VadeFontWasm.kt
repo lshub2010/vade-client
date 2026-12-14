@@ -1,3 +1,5 @@
+@file:OptIn(kotlin.js.ExperimentalWasmJsInterop::class)
+
 package vade.ui
 
 import androidx.compose.ui.text.font.FontFamily
@@ -55,9 +57,11 @@ internal fun installVadeSans(
     onDone: () -> Unit,
 ) {
     var finished = false
+    var deadline: Int? = null
     fun finish(installed: Boolean, why: String = "") {
         if (finished) return
         finished = true
+        deadline?.let { window.clearTimeout(it) }
         if (!installed) {
             println(
                 "[vade-font] FAILED to install '$url'$why — falling back to FontFamily.Default " +
@@ -68,6 +72,9 @@ internal fun installVadeSans(
     }
 
     fun install(buffer: ArrayBuffer) {
+        // A slow response must not reset navigation or an in-progress draft
+        // after the bounded fallback has already opened the app.
+        if (finished) return
         try {
             val bytes = Int8Array(buffer).toByteArray()
             VadeFonts.installSans(FontFamily(Font(VADE_SANS_FAMILY, bytes)))
@@ -78,6 +85,7 @@ internal fun installVadeSans(
         }
     }
 
+    deadline = window.setTimeout({ finish(false, ": timeout"); null }, 8_000)
     try {
         // A browser-relative fetch: same origin as index.html, so this works offline too.
         // `Promise.then` is typed `<S : JsAny?>` on wasm, hence the explicit `null` returns.
@@ -86,10 +94,16 @@ internal fun installVadeSans(
                 response.arrayBuffer().then { buffer: ArrayBuffer ->
                     install(buffer)
                     null
+                }.catch {
+                    finish(false, ": failed to read body")
+                    null
                 }
             } else {
                 finish(false, ": HTTP ${response.status}")
             }
+            null
+        }.catch {
+            finish(false, ": request failed")
             null
         }
     } catch (t: Throwable) {

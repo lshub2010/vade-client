@@ -62,6 +62,23 @@ tasks.withType<Test>().configureEach {
     inputs.dir(vadeUnauthorizedTextSources)
         .withPropertyName("vadeUnauthorizedTextSources")
         .withPathSensitivity(PathSensitivity.RELATIVE)
+    // CommonMainPlatformGuardTest follows the shared layer across the A0 split.
+    inputs.dir(layout.projectDirectory.dir("src/commonMain/kotlin"))
+        .withPropertyName("vadeUiCommonSources")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.dir(rootProject.layout.projectDirectory.dir("core/src/commonMain/kotlin"))
+        .withPropertyName("vadeCoreCommonSources")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+    // EntrySourceRememberPinTest also checks launcher source across the A0
+    // module boundary. Even a source-only change must invalidate the guard.
+    inputs.files(
+        layout.projectDirectory.file("src/desktopMain/kotlin/vade/ui/Main.kt"),
+        layout.projectDirectory.file("src/wasmJsMain/kotlin/vade/ui/main.kt"),
+        rootProject.layout.projectDirectory.file("androidApp/src/main/kotlin/vade/ui/MainActivity.kt"),
+        rootProject.layout.projectDirectory.file("androidApp/src/main/kotlin/vade/android/AndroidRewriteActivity.kt"),
+        rootProject.layout.projectDirectory.file("androidApp/src/main/kotlin/vade/android/integration/VadeConnection.kt"),
+    ).withPropertyName("vadeEntrySourceFiles")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
 }
 
 
@@ -103,6 +120,16 @@ val generateVadeBuildConfig = tasks.register("generateVadeBuildConfig") {
             """.trimIndent(),
         )
     }
+}
+
+// The A0 module split put the in-memory protocol fixtures in :core. Its test
+// output is intentionally not part of the production API. Compile just these
+// two helpers in desktopTest too; no second copy to maintain or tests to rerun.
+val syncDesktopTestFixtures = tasks.register<Sync>("syncDesktopTestFixtures") {
+    from(rootProject.layout.projectDirectory.dir("core/src/desktopTest/kotlin")) {
+        include("vade/ui/protocol/FakeTransport.kt", "vade/ui/data/RealSessionTestSupport.kt")
+    }
+    into(layout.buildDirectory.dir("generated/desktopTestFixtures"))
 }
 
 kotlin {
@@ -262,6 +289,7 @@ kotlin {
         // Guards the C-09 rule "business pages only talk to Skin": fails the build
         // if any file under core/ or destinations/ imports material3 directly.
         val desktopTest by getting
+        desktopTest.kotlin.srcDir(syncDesktopTestFixtures)
         desktopTest.dependencies {
             implementation(kotlin("test"))
             // A5 · render test for the 关于 subpage: runComposeUiTest on the JVM target.

@@ -19,6 +19,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.kyant.backdrop.isRenderEffectSupported
+import vade.ui.app.LocalWorkspaceMode
+import vade.ui.app.LocalReduceTransparency
+import vade.ui.ds.platform.backdropSupportOverride
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.LayerBackdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
@@ -86,6 +90,32 @@ fun GlassSurface(
     contentPadding: PaddingValues = PaddingValues(0.dp),
     content: @Composable BoxScope.() -> Unit,
 ) {
+    // Desktop/Web use only Gaussian blur. No lens, vibrancy or highlight shaders here,
+    // including after a theme change or when a sheet replaces its backdrop.
+    if (LocalWorkspaceMode.current != null) {
+        val reduce = LocalReduceTransparency.current
+        val supported = !reduce && backdrop != null && (backdropSupportOverride
+            ?: runCatching { isRenderEffectSupported() }.getOrDefault(false))
+        val color = if (tint == Color.Unspecified) VadeDesign.colors.surface else tint
+        val material = if (supported && backdrop != null) {
+            Modifier.drawBackdrop(
+                backdrop = backdrop,
+                shape = { shape },
+                effects = { blur(blurRadius.toPx()) },
+                highlight = null,
+                shadow = null,
+                onDrawSurface = { drawRect(color) },
+            )
+        } else {
+            Modifier.clip(shape).background(color.copy(alpha = 1f))
+        }
+        Box(
+            modifier.then(material).border(borderWidth, borderColor, shape).padding(contentPadding),
+            content = content,
+        )
+        return
+    }
+
     val glassEnabled = backdrop != null && isBackdropSupported()
     // lens() 只支持带 SDF 的形状；其它形状只画模糊，避免 draw 阶段抛异常。
     val lensSafe = shape is CornerBasedShape || shape is RoundedRectangularShape
