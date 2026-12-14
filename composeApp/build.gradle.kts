@@ -265,6 +265,8 @@ kotlin {
 
         desktopMain.dependencies {
             implementation(compose.desktop.currentOs)
+            // Compose's native UI thread is Swing; the console and desktop pickers use Dispatchers.Main.
+            implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.11.0")
             // CIO / OkHttp engines moved to :core (that is where `platformHttpClient()`
             // lives now); they reach this module transitively via `api(project(":core"))`.
         }

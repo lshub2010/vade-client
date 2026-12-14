@@ -76,6 +76,7 @@ fun ChatPage(
     animate: Boolean = true,
     connected: Boolean = true,
     advancedContent: (@Composable () -> Unit)? = null,
+    externalRuntime: Boolean = false,
 ) {
     val colors = VadeDesign.colors
     val density = LocalDensity.current
@@ -108,15 +109,7 @@ fun ChatPage(
     }
     DisposableEffect(state) { onDispose { scrollJob?.cancel() } }
 
-    ChatStreamTicker(state, animate)
-    ChatUploadTicker(state, animate)
-    key(state) { ChatUploadRunner(state, animate) }
-
-    LaunchedEffect(state) {
-        if (!state.isRealSource) return@LaunchedEffect
-        launch { state.collectLiveEvents() }
-        state.loadHistory()
-    }
+    if (!externalRuntime) ChatRuntime(state, animate)
 
     ChatFollowScrollEffects(viewport = viewport, state = state, animate = animate)
 
@@ -280,6 +273,20 @@ private fun AskUserBackLayer(state: ChatState) {
  * 流式 ticker：键是 `ChatState.streamingTickerKey`（派生标量）—— 每条 delta 写 `items`
  * 只让派生记录失效，布尔不翻转就不重启协程、不重组页面。
  */
+/** Chat effects survive dock remounts when a platform root owns this one composition. */
+@Composable
+internal fun ChatRuntime(state: ChatState, animate: Boolean = true) = key(state) {
+    ChatStreamTicker(state, animate)
+    ChatUploadTicker(state, animate)
+    ChatUploadRunner(state, animate)
+
+    LaunchedEffect(state) {
+        if (!state.isRealSource) return@LaunchedEffect
+        launch { state.collectLiveEvents() }
+        state.loadHistory()
+    }
+}
+
 @Composable
 private fun ChatStreamTicker(state: ChatState, animate: Boolean) {
     val streaming = state.streamingTickerKey

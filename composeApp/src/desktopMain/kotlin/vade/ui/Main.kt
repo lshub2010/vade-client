@@ -1,6 +1,11 @@
 package vade.ui
 
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.CompositionLocalProvider
+import vade.ui.app.LocalDesktopConsolePane
+import vade.ui.app.LocalCloseDesktopConsole
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
@@ -83,13 +88,21 @@ fun main(args: Array<String>) {
                         desktopLaunch = ::rawSourceStrings,
                         diagnosticSave = remember(window) { DesktopDiagnosticSave(window) },
                     ) { sources ->
-                        VadeApp(
-                            initialDest = dest,
-                            moduleLink = args.flag("--module-link=") ?: args.firstOrNull { it.startsWith("vade://module/") },
-                            initialPanelOpen = panelOpen,
-                            initialThemeMode = if (dark) VadeThemeMode.Dark else VadeThemeMode.FollowSystem,
-                            realSources = sources,
-                        )
+                        val consoleScope = rememberCoroutineScope()
+                        val localConsole = remember(sources) { DesktopLocalConsole(consoleScope) }
+                        DisposableEffect(localConsole) { onDispose { localConsole.stop(clear = true) } }
+                        CompositionLocalProvider(
+                            LocalDesktopConsolePane provides { DesktopLocalConsolePane(localConsole) },
+                            LocalCloseDesktopConsole provides { localConsole.stop(clear = true) },
+                        ) {
+                            VadeApp(
+                                initialDest = dest,
+                                moduleLink = args.flag("--module-link=") ?: args.firstOrNull { it.startsWith("vade://module/") },
+                                initialPanelOpen = panelOpen,
+                                initialThemeMode = if (dark) VadeThemeMode.Dark else VadeThemeMode.FollowSystem,
+                                realSources = sources,
+                            )
+                        }
                     }
                 }
             }

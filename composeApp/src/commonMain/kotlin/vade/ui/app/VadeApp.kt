@@ -227,6 +227,27 @@ fun VadeApp(
         // DraftStore 按会话 id 找回，所以这个状态不必跨页存活。
         // 第 9 棒：真源时把聊天通道换成真 gateway（同一条连接，见 RealChatTurnGateway）。
         val mode = LocalWorkspaceMode.current
+        val desktopDock = remember(mode) {
+            if (mode == WorkspaceMode.Desktop) DesktopDockState(SkinPreferenceBackend) else null
+        }
+        val closeDesktopConsole = LocalCloseDesktopConsole.current
+        LaunchedEffect(desktopDock, DockPane.Terminal in desktopDock?.layout?.visible.orEmpty()) {
+            if (desktopDock != null && DockPane.Terminal !in desktopDock.layout.visible) closeDesktopConsole?.invoke()
+        }
+        if (desktopDock != null) LaunchedEffect(source) { source.refresh() }
+        LaunchedEffect(desktopDock, initialPanelOpen) {
+            if (initialPanelOpen) desktopDock?.reveal(DockPane.Context)
+        }
+        LaunchedEffect(desktopDock, state.selectedTab) {
+            if (desktopDock != null) when (state.selectedTab) {
+                1 -> desktopDock.reveal(DockPane.Activity)
+                2 -> desktopDock.reveal(DockPane.Capabilities)
+                3 -> desktopDock.reveal(DockPane.Settings)
+            }
+        }
+        LaunchedEffect(desktopDock, state.selectedItemId, state.detailOpen) {
+            if (state.detailOpen && state.selectedItemId != null) desktopDock?.reveal(DockPane.Chat)
+        }
         val picker = LocalWorkspacePicker.current
         val browserUploads = LocalBrowserUploads.current
         val attachments = remember(realSources, mode, picker, browserUploads) {
@@ -234,6 +255,9 @@ fun VadeApp(
             else null
         }
         val detailChat = rememberSessionChat(selectedSession, realSources, attachments)
+        if (desktopDock != null && detailChat != null && state.detailOpen) {
+            vade.ui.pages.chat.ChatRuntime(detailChat)
+        }
 
         // 搜索与详情复用当前会话连接；显式注入的源（例如测试夹具）不触发远端查询。
         var searchOpen by remember(source) { mutableStateOf(false) }
@@ -244,7 +268,8 @@ fun VadeApp(
         val workspace = LocalWorkspaceMode.current != null
         var listHidden by remember { mutableStateOf(false) }
         LaunchedEffect(searchOpen, source) {
-            if (searchOpen && state.selectedTab != 0 && sessionsState is SessionsState.Loading) source.refresh()
+            if (desktopDock == null && searchOpen && state.selectedTab != 0 &&
+                sessionsState is SessionsState.Loading) source.refresh()
         }
         var navRailVisible by remember { mutableStateOf(true) }
         val panelPrefs = remember(workspace) { if (workspace) WorkspacePanelPrefs(SkinPreferenceBackend) else null }
@@ -293,6 +318,10 @@ fun VadeApp(
             val rootFocus = remember { FocusRequester() }
 
             BoxWithConstraints(Modifier.fillMaxSize()) {
+                val dockColumns = desktopDockSupportsColumns(maxWidth - 24.dp)
+                fun isDockPaneVisible(dock: DesktopDockState, pane: DockPane) =
+                    pane in dock.layout.visible && (dock.maximized == null || dock.maximized == pane) &&
+                        (dockColumns || dock.selected == pane)
                 val normalLayout = if (workspace) workspaceLayoutFor(
                     maxWidth, maxHeight, mode == WorkspaceMode.Desktop, panelPrefs?.width ?: PanelWidth.Normal,
                 ) else shellLayoutFor(maxWidth)
@@ -300,11 +329,25 @@ fun VadeApp(
                 val layout = if (listHidden && canHideList) normalLayout.copy(twoPane = false, listWidth = 0.dp)
                     else normalLayout
                 val expandedCommands = workspace && maxWidth >= 860.dp
-                val panelOpen = state.rightPanelOpen && layout.hasRightPanel
+                val panelOpen = desktopDock == null && state.rightPanelOpen && layout.hasRightPanel
                 val modules = rememberModuleHost(
                     if (workspace && sessionsSource == null) realSources?.session else null,
-                    connected, state, layout, sessionsState, selectedSession?.id, moduleLink,
+                    connected, state, if (desktopDock != null) layout.copy(hasRightPanel = true) else layout,
+                    sessionsState, selectedSession?.id, moduleLink,
+                    dockCatalogVisible = desktopDock?.let { dock ->
+                        isDockPaneVisible(dock, DockPane.Capabilities) || isDockPaneVisible(dock, DockPane.Context)
+                    } == true,
+                    dockMode = desktopDock != null,
+                    onOpenDockModule = if (desktopDock == null) null else { { desktopDock.reveal(DockPane.Context) } },
+                    onDockSession = if (desktopDock == null) null else { id ->
+                        state.openSession(id); desktopDock.reveal(DockPane.Chat)
+                    },
+                    onDockSettings = if (desktopDock == null) null else { { desktopDock.reveal(DockPane.Settings) } },
                 ) { rootFocus.requestFocus() }
+                val contextDocked = DockPane.Context in desktopDock?.layout?.visible.orEmpty()
+                LaunchedEffect(desktopDock, contextDocked, modules?.nav) {
+                    if (desktopDock != null && !contextDocked) modules?.nav?.clear()
+                }
                 // Clearing a focused subtree leaves the window with no shortcut receiver.
                 // Return focus before disposal, not when the next user starts typing.
                 val dismissPanel: () -> Unit = {
@@ -325,10 +368,17 @@ fun VadeApp(
                 }
                 val intake = rememberWorkspaceIntake(
                     detailChat, attachments,
-                    active = connected && state.selectedTab == 0 && (state.detailOpen || layout.twoPane) &&
+                    active = connected && (if (desktopDock != null) {
+                        state.detailOpen && isDockPaneVisible(desktopDock, DockPane.Chat)
+                    } else state.selectedTab == 0 && (state.detailOpen || layout.twoPane)) &&
                         !searchOpen && backStack.layerDepth <= (if (panelOpen) 1 else 0) &&
                         detailChat?.phase == vade.ui.chat.ChatPhase.Ready &&
                         detailChat.currentInput == null && detailChat.preview == null,
+                    // The desktop picker hooks the whole native window; don't let it listen
+                    // when an unrelated dock pane occupies part of the hit surface.
+                    listenToWindowDrop = desktopDock == null || desktopDock.maximized == DockPane.Chat ||
+                        desktopDock.layout.visible == listOf(DockPane.Chat) ||
+                        (!dockColumns && desktopDock.selected == DockPane.Chat),
                 )
 
                 val account = remember(realSources, connected, source) {
@@ -359,8 +409,15 @@ fun VadeApp(
                     // 层 = 右面板；页面 = 详情。栈空之后 BackHost 才会把返回交还系统。
                     // 页面内部还有自己的层（聊天页的预览 / 问答），它们在页面里登记。
                     BackLayer(enabled = panelOpen, onBack = dismissPanel)
-                    BackLayer(enabled = modules?.active == true && !searchOpen, onBack = { modules?.back?.invoke() }, priority = 1)
-                    BackPage(enabled = state.detailOpen, onBack = closeDetail)
+                    BackLayer(
+                        enabled = modules?.active == true && !searchOpen &&
+                            (desktopDock == null || (desktopDock.selected == DockPane.Context &&
+                                isDockPaneVisible(desktopDock, DockPane.Context))),
+                        onBack = { modules?.back?.invoke() }, priority = 1,
+                    )
+                    BackPage(enabled = state.detailOpen && (desktopDock == null ||
+                        (desktopDock.selected == DockPane.Chat && isDockPaneVisible(desktopDock, DockPane.Chat))),
+                        onBack = closeDetail)
                     BackHost(backStack)
 
                     Box(
@@ -374,26 +431,34 @@ fun VadeApp(
                                     // Esc = 返回（桌面 / Web 的系统返回形态）。焦点放在根节点上，
                                     // 预览阶段先于子节点收到按键，所以即使某个子节点后来拿了焦点，
                                     // Esc 仍然先落到返回栈（旧壳 `handleShellKeys` 的同一条规则）。
-                                    event.key == Key.Escape -> backStack.dispatch()
+                                    event.key == Key.Escape -> {
+                                        if (desktopDock?.selected == DockPane.Terminal && InputFocus.isTextInputFocused &&
+                                            !searchOpen) false else backStack.dispatch()
+                                    }
                                     // FR-8.74 · 输入框聚焦时全局快捷键一律让路（⌘/Ctrl+Enter 由
                                     // composer 自己处理，不走这里）。焦点在文字里时，这些组合键
                                     // 属于输入法与文本编辑。
                                     searchOpen || InputFocus.isTextInputFocused -> false
-                                    modules?.active == true && !layout.hasRightPanel -> false
+                                    desktopDock == null && modules?.active == true && !layout.hasRightPanel -> false
                                     else -> handleAppShortcut(
                                         event = event,
                                         state = state,
                                         layout = layout,
                                         onNewSession = newSession,
                                         onToggleRail = {
-                                            if (workspace && layout.hasRightPanel) togglePanel()
+                                            if (desktopDock != null) desktopDock.reveal(DockPane.Context)
+                                            else if (workspace && layout.hasRightPanel) togglePanel()
                                             else if (!workspace && layout.showsRail) navRailVisible = !navRailVisible
                                         },
                                         onToggleList = {
-                                            if (canHideList) toggleList()
+                                            if (desktopDock != null) desktopDock.reveal(DockPane.Sessions)
+                                            else if (canHideList) toggleList()
                                             else if (!workspace) state.togglePanel()
                                         },
                                         onSearch = { searchOpen = true },
+                                        selectTab = if (desktopDock == null) null else { tab ->
+                                            desktopDock.reveal(desktopPaneForTab(tab))
+                                        },
                                     )
                                 }
                             }
@@ -422,7 +487,67 @@ fun VadeApp(
                         val topBarScroll =
                             if (state.detailOpen && !layout.twoPane) reportedDetailOffset else reportedListOffset
 
-                        AppShell(
+                        if (desktopDock != null) DesktopWorkbench(
+                            dock = desktopDock,
+                            status = when {
+                                source.isFake -> "演示工作区"
+                                connected -> "Core 已连接"
+                                else -> "Core 未连接"
+                            },
+                            connected = connected && !source.isFake,
+                            newEnabled = LocalCanCreate.current,
+                            onNew = newSession,
+                            onSearch = { searchOpen = true },
+                            tools = { SkillProposalBadge(source = skillsSource, onClick = { desktopDock.reveal(DockPane.Skills) }) },
+                        ) { pane ->
+                            val noInsets = PaddingValues(0.dp)
+                            when (pane) {
+                                DockPane.Sessions -> SessionsPage(
+                                    source = source, modifier = Modifier.fillMaxSize(), selectedId = state.selectedItemId,
+                                    twoPane = dockColumns, showHeader = false, contentPadding = noInsets, autoRefresh = false,
+                                    onOpen = { session ->
+                                        state.openSession(session.id)
+                                        desktopDock.reveal(DockPane.Chat)
+                                    },
+                                    onNewSession = newSession,
+                                )
+                                DockPane.Chat -> DetailPane(
+                                    layout.copy(twoPane = true), noInsets, detailChat.takeIf { state.detailOpen },
+                                    selectedSession.takeIf { state.detailOpen }, connected, externalChatRuntime = true,
+                                )
+                                DockPane.Artifacts -> DesktopArtifactPane(detailChat) { desktopDock.reveal(DockPane.Chat) }
+                                DockPane.Tasks -> DesktopTaskPane(detailChat, terminal = false)
+                                DockPane.Terminal -> DesktopTerminalPane(detailChat)
+                                DockPane.Skills -> vade.ui.pages.skills.SkillsPage(
+                                    source = skillsSource, onBindAdmin = { desktopDock.reveal(DockPane.Settings) },
+                                )
+                                DockPane.Memory -> vade.ui.pages.memory.MemoryPage(
+                                    source = memorySource, onBindAdmin = { desktopDock.reveal(DockPane.Settings) },
+                                )
+                                DockPane.Activity -> ActivityPage(source = activitySource, modifier = Modifier.fillMaxSize())
+                                DockPane.Capabilities -> CapabilitiesPage(
+                                    source = capabilitiesSource, modifier = Modifier.fillMaxSize(),
+                                )
+                                DockPane.Settings -> ProfilePage(
+                                    account = LocalProfileAccount.current,
+                                    modifier = Modifier.fillMaxSize(),
+                                    themeMode = themeMode,
+                                    onThemeModeChange = { themeMode = it },
+                                    dynamicColor = dynamicColorOn,
+                                    onDynamicColorChange = { dynamicColorOn = it },
+                                    systemDark = systemDark,
+                                    skillsSource = skillsSource,
+                                    memorySource = memorySource,
+                                    notificationPrefs = notificationPrefs,
+                                )
+                                DockPane.Context -> SessionContextPanel(
+                                    selectedSession, sessionsState, source.isFake, connected,
+                                    prefs = panelPrefs, onSearch = { searchOpen = true },
+                                    onClose = { modules?.nav?.clear(); desktopDock.close(DockPane.Context) },
+                                    showPanelWidthControl = false,
+                                )
+                            }
+                        } else AppShell(
                             layout = layout,
                             selectedTab = state.selectedTab,
                             onSelectTab = { state.selectTab(it, layout) },
@@ -577,9 +702,10 @@ fun VadeApp(
                                 isDemo = source.isFake,
                                 remote = searchRemote,
                                 disconnected = realSources != null && !connected,
-                                onOpen = { item -> state.openSession(item.id) },
+                                onOpen = { item -> state.openSession(item.id); desktopDock?.reveal(DockPane.Chat) },
                                 onNewSession = if (LocalCanCreate.current) newSession else null,
-                                onDestination = { state.selectTab(it, layout) },
+                                onDestination = { if (desktopDock == null) state.selectTab(it, layout)
+                                    else desktopDock.reveal(desktopPaneForTab(it)) },
                                 onDismiss = { searchOpen = false },
                             )
                         }
@@ -592,6 +718,13 @@ fun VadeApp(
 
 /** 详情页顶栏标题（选中的会话行查不到时用，多字，不做单字占位）。 */
 private const val DetailTitle: String = "会话详情"
+
+private fun desktopPaneForTab(tab: Int): DockPane = when (tab) {
+    0 -> DockPane.Sessions
+    1 -> DockPane.Activity
+    2 -> DockPane.Capabilities
+    else -> DockPane.Settings
+}
 
 /**
  * FR-8.74 · 桌面快捷键（`⌘` 与 `Ctrl` 等价，一条代码路径）。
@@ -624,7 +757,11 @@ private fun handleAppShortcut(
     onToggleRail: () -> Unit,
     onToggleList: () -> Unit,
     onSearch: () -> Unit,
+    selectTab: ((Int) -> Unit)? = null,
 ): Boolean {
+    fun navigate(tab: Int) {
+        if (selectTab == null) state.selectTab(tab, layout) else selectTab(tab)
+    }
     val primary = event.isMetaPressed || event.isCtrlPressed
     if (!primary || event.isAltPressed || event.isShiftPressed) return false
     return when (event.key) {
@@ -639,22 +776,22 @@ private fun handleAppShortcut(
         }
 
         Key.One -> {
-            state.selectTab(0, layout)
+            navigate(0)
             true
         }
 
         Key.Two -> {
-            state.selectTab(1, layout)
+            navigate(1)
             true
         }
 
         Key.Three -> {
-            state.selectTab(2, layout)
+            navigate(2)
             true
         }
 
         Key.Four -> {
-            state.selectTab(3, layout)
+            navigate(3)
             true
         }
 
@@ -665,7 +802,7 @@ private fun handleAppShortcut(
 
         // `⌘,` 是 macOS 的「设置」；这里设置就是「我的」这一页（设置是它的子页集合）。
         Key.Comma -> {
-            state.selectTab(3, layout)
+            navigate(3)
             true
         }
 
@@ -1028,6 +1165,7 @@ private fun DetailPane(
     chat: ChatState?,
     session: SessionItem?,
     connected: Boolean = true,
+    externalChatRuntime: Boolean = false,
 ) {
     if (session == null && layout.twoPane && LocalWorkspaceMode.current != null) {
         val create = LocalNewSession.current
@@ -1050,6 +1188,7 @@ private fun DetailPane(
         chat = chat,
         connected = connected,
         showHeader = false,
+        externalChatRuntime = externalChatRuntime,
     )
 }
 
@@ -1070,6 +1209,7 @@ private fun SessionContextPanel(
     prefs: WorkspacePanelPrefs?,
     onSearch: () -> Unit,
     onClose: () -> Unit,
+    showPanelWidthControl: Boolean = true,
 ) {
     val colors = VadeDesign.colors
     val modules = LocalModuleHost.current
@@ -1099,7 +1239,7 @@ private fun SessionContextPanel(
                 GlassIconButton(onClick = onClose, size = 44.dp) {
                     VadeIcon(
                         vector = VadeIcons.Close,
-                        contentDescription = "关闭右面板",
+                        contentDescription = if (showPanelWidthControl) "关闭右面板" else "关闭会话详情",
                         size = 20.dp,
                         tint = colors.onSurface,
                     )
@@ -1140,7 +1280,7 @@ private fun SessionContextPanel(
                         }
                     }
                 }
-                if (prefs != null) WorkspacePanelControls(prefs)
+                if (prefs != null) WorkspacePanelControls(prefs, exposeWidth = showPanelWidthControl)
                 if (sessions is SessionsState.Loaded) {
                     GlassCard(modifier = Modifier.fillMaxWidth(), onClick = onSearch) {
                         Text("搜索会话", color = colors.primary, style = VadeDesign.typography.subtitle)
