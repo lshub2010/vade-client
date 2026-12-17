@@ -7,6 +7,17 @@ import vade.ui.data.StoredPairing
 import vade.ui.protocol.TlsTrustMode
 
 class WorkspaceEntryTest {
+    @Test
+    fun adminNavigationIsSeparateHttpsAndNeverAnApiOrCredentialUrl() {
+        val origin = EntryEndpoint("example.test", 8443, true)
+        assertEquals("https://example.test:8444", externalAdminAddress("https://example.test:8444/", origin))
+        assertEquals("https://other.test:443", externalAdminAddress("https://other.test:443", origin))
+        listOf("https://EXAMPLE.test:8443", "http://127.0.0.1:8444", "example.test:8444",
+            "https://x@example.test:8444", "https://example.test:8444/admin/api/login",
+            "https://example.test:8444/?token=fixture", "https://example.test:8444/#/login"
+        ).forEach { assertNull(externalAdminAddress(it, origin)) }
+    }
+
     private val origin = EntryEndpoint("core.example", 8443, true)
     private val saved = StoredPairing(origin.host, origin.port, origin.tls, TlsTrustMode.SystemChain, "test-pairing")
 

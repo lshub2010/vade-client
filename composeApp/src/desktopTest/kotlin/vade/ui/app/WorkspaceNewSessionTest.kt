@@ -30,8 +30,9 @@ class WorkspaceNewSessionTest {
             val fresh = sessionRow("new", 1_700_000_000_000)
             val other = sessionRow("other", 1_700_000_002_000)
             reply("session/list", """{"sessions":[$other,$fresh],"next_cursor":null}""")
-            reply("session/list", """{"sessions":[],"next_cursor":null}""")
             assertEquals("new", created.await())
+            assertEquals(1, transport.record.count { requestOf(it).first == "session/list" },
+                "Creation never needs to fetch archived conversations")
             val loaded = assertIs<SessionsState.Loaded>(source.sessions.value)
             val row = loaded.groups.flatMap { it.sessions }.single { it.id == "new" }
             assertFalse(row.isDraft)

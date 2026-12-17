@@ -4,6 +4,8 @@ package vade.ui
 
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
+import vade.ui.app.WebWorkspaceAdmin
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.window.ComposeViewport
 import kotlin.JsFun
@@ -14,6 +16,8 @@ import org.w3c.dom.HTMLElement
 import org.w3c.dom.NodeList
 import org.w3c.dom.events.Event
 import vade.ui.app.VadeApp
+import vade.ui.pages.modules.NavigationRequest
+import androidx.compose.runtime.mutableStateOf
 import vade.ui.app.WorkspaceHost
 import vade.ui.app.ConnectionGate
 import vade.ui.app.EntryEndpoint
@@ -44,7 +48,7 @@ fun main() {
     // `?font=<path>` 换一个 URL（验证失败回退路径用）。详见 VadeFontWasm.kt。
     // Diagnostics may point at another bundled font (including a missing
     // one), but a shared URL must never send arbitrary third-party requests.
-    val fontSwitch = value("font")?.takeIf { path ->
+    val fontSwitch = value("font")?.takeUnless { window.location.hash.startsWith("#vade:") }?.takeIf { path ->
         path.matches(Regex("[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*")) &&
             path.split('/').none { it == ".." }
     }
@@ -58,15 +62,31 @@ fun main() {
             port = port, tls = tls,
         )
         val demo = value("demo") == "1" || value("source") == "fixtures"
+        val firstLink = takeLinkFragment()?.let { NavigationRequest.launch(it) }
         ComposeViewport(stage) {
             AnnounceBrowserReady()
+            // Keep the request above fonts and the gate. Never replay it after re-pairing.
+            val navigation = remember { mutableStateOf(firstLink) }
+            DisposableEffect(Unit) {
+                val listener: (Event) -> Unit = {
+                    navigation.value = takeLinkFragment()?.let { NavigationRequest.current(it) }
+                }
+                window.addEventListener("hashchange", listener)
+                onDispose { window.removeEventListener("hashchange", listener) }
+            }
             WorkspaceHost(
                 browser = true,
                 reduceTransparency = rememberBrowserSolidSurfaces(),
                 picker = if (demo) null else BrowserPicker,
                 browserUploads = if (demo) null else BrowserBlobChannel,
+                bell = if (demo) null else remember { BrowserWorkspaceBell() },
+                composerImeGuard = { BrowserComposerImeGuard() },
             ) {
-                ConnectionGate(demo = demo, browserOrigin = origin, diagnosticSave = BrowserDiagnosticSave) { sources ->
+                ConnectionGate(
+                    demo = demo, browserOrigin = origin, diagnosticSave = BrowserDiagnosticSave,
+                    navigation = navigation.value,
+                    admin = remember(origin) { WebWorkspaceAdmin(origin, ::openIsolatedAdmin) },
+                ) { sources ->
                     // Only publish the kind of screen; never mirror the current
                     // address, incoming credentials or conversation titles in HTML.
                     DisposableEffect(demo) {
@@ -74,9 +94,7 @@ fun main() {
                         onDispose { setBrowserScreen("pairing") }
                     }
                     key(VadeFonts.generation) {
-                        // A fragment never reaches the origin; only exact, in-catalogue page routes resolve.
-                        val link = location.hash.removePrefix("#").takeIf { it.startsWith("vade://module/") }
-                        VadeApp(realSources = sources, moduleLink = link)
+                        VadeApp(realSources = sources, navigation = navigation.value)
                     }
                 }
             }
@@ -232,3 +250,24 @@ private fun installCanvasFixes() {
     pointerFocusFallback = listener
     document.addEventListener("pointerdown", listener)
 }
+
+// No credential, opener, referer, bridge or data-plane request. Let URL canonicalization
+// catch equivalent host spellings (e.g. bracketed IPv6) before leaving this tab.
+@JsFun("""(url) => {
+    const target = new URL(url);
+    if (target.protocol !== 'https:' || target.origin === location.origin ||
+        target.username || target.password || target.search || target.pathname !== '/' ||
+        !['#/login', '#/skills', '#/memory'].includes(target.hash)) return;
+    window.open(target.href, '_blank', 'noopener,noreferrer');
+}""")
+private external fun openIsolatedAdmin(url: String)
+
+// Replace, do not push. Do not emit raw fragments to page state, logs, or location.assign.
+@JsFun("""() => {
+    const h = location.hash;
+    if (!h.startsWith('#vade:')) return null;
+    try { history.replaceState(history.state, '', location.href.split('#')[0]); }
+    catch (_) { return ''; }
+    return h.length <= 191 && !location.search ? h.slice(1) : '';
+}""")
+private external fun takeLinkFragment(): String?

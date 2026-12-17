@@ -16,3 +16,7 @@ actual fun platformHttpClient(allowInsecureTls: Boolean): HttpClient {
         followRedirects = false
     }
 }
+
+internal actual val platformOwnsSessionCookie: Boolean = false
+
+internal actual fun sameOriginSessionProof(config: VadeClientConfig): String? = null

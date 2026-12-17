@@ -50,7 +50,7 @@ val NotificationSpecs: List<NotificationSpec> = listOf(
     NotificationSpec(
         kind = NotificationKind.TaskDone,
         title = "任务完成提醒",
-        subtitle = "一轮回复跑完时提醒；只在你不在这个会话里时出声。",
+        subtitle = "后台任务完成、失败或取消时提醒，活动列表仍会保留记录。",
     ),
     NotificationSpec(
         kind = NotificationKind.SkillProposal,

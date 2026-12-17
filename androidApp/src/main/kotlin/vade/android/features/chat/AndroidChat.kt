@@ -25,12 +25,16 @@ import vade.android.features.sessions.SessionStatePanel
 import vade.android.integration.VadeConnection
 import vade.ui.chat.*
 import vade.ui.icon.VadeIcons
+import vade.ui.navigation.GuardInboundRoute
 import vade.ui.pages.real.RealChatTurnGateway
 import vade.ui.pages.sessions.FailureKind
 import vade.ui.platform.Preferences
 
 @Composable
-fun AndroidChat(sessionId: String, connection: VadeConnection, modifier: Modifier = Modifier, onOpenAgents: (() -> Unit)? = null) {
+fun AndroidChat(
+    sessionId: String, connection: VadeConnection, sessionIsCurrent: () -> Boolean,
+    modifier: Modifier = Modifier, onOpenAgents: (() -> Unit)? = null,
+) {
     val source = connection.sources?.session
     if (source == null) {
         SessionStatePanel("连接后可查看会话", "会话记录仍保存在服务端。", modifier = modifier)
@@ -39,6 +43,7 @@ fun AndroidChat(sessionId: String, connection: VadeConnection, modifier: Modifie
     val drafts = connection.drafts
     var prepared by remember(sessionId, drafts) { mutableStateOf(false) }
     LaunchedEffect(sessionId, drafts) { prepared = drafts.prepare(sessionId) }
+    GuardInboundRoute { !prepared }
     if (!prepared) {
         SessionStatePanel("正在打开会话", "正在读取本机草稿。", modifier = modifier)
         return
@@ -69,6 +74,7 @@ fun AndroidChat(sessionId: String, connection: VadeConnection, modifier: Modifie
             }
         }
         LaunchedEffect(chat) { connection.conversations.mark(sessionId, false) }
+        GuardInboundRoute { chat.blocksIncomingRoute || outbox.draining || outbox.entries.isNotEmpty() }
         DisposableEffect(chat) {
             onDispose {
                 chat.staged.mapNotNull { it.pending }.forEach(connection.attachments::release)
@@ -83,12 +89,12 @@ fun AndroidChat(sessionId: String, connection: VadeConnection, modifier: Modifie
             launch { history.frames.collect(chat) }
             chat.loadHistory()
             snapshotFlow {
-                if (chat.phase == ChatPhase.Ready && chat.quoteCheckNotice == null &&
+                if (chat.allowsChanges && chat.phase == ChatPhase.Ready && chat.quoteCheckNotice == null &&
                     !outbox.draining) outbox.entries.firstOrNull() else null
             }.collect { next ->
                 if (next == null) return@collect
                 val current = { connection.connected && connection.sources?.session === source &&
-                    !chat.isDisposed && chat.phase == ChatPhase.Ready && chat.quoteCheckNotice == null }
+                    chat.allowsChanges && chat.phase == ChatPhase.Ready && chat.quoteCheckNotice == null }
                 if (!current()) return@collect
                 outbox.reconcile(chat::hasAcceptedText)
                 outbox.drain(current, chat::hasAcceptedText) { row ->
@@ -96,7 +102,9 @@ fun AndroidChat(sessionId: String, connection: VadeConnection, modifier: Modifie
                 }
             }
         }
-        AttachmentDestination(connection) { ChatSurface(chat, history, connection, modifier, outbox, onOpenAgents) }
+        AttachmentDestination(connection, source, chat, sessionIsCurrent) {
+            ChatSurface(chat, history, connection, modifier, outbox, onOpenAgents)
+        }
     }
 }
 
@@ -140,9 +148,9 @@ private fun ChatSurface(
     var finding by remember { mutableStateOf(false) }
     val actions = ConversationActions(outbox, { finding = true }, onOpenAgents)
     val pending = outbox.entries.isNotEmpty()
-    val ready = connection.connected && chat.phase == ChatPhase.Ready
+    val ready = connection.connected && chat.phase == ChatPhase.Ready && chat.allowsChanges
     var unseen by remember { mutableStateOf(false) }
-    val input = chat.currentInput
+    val input = chat.currentInput.takeIf { chat.allowsChanges }
     var answering by remember(input?.inputId) { mutableStateOf(input != null) }
 
     fun jump() {
@@ -232,7 +240,7 @@ private fun ChatSurface(
                                     else scope.launch { reveal("m:$target") }
                                 }
                             }
-                            is TranscriptRow.Tools -> ToolGroup(chat, row.calls, collapse, ready && connection.canApprove)
+                            is TranscriptRow.Tools -> ToolGroup(chat, row.calls, collapse, ready && connection.canApproveSession(chat.sessionId))
                         }
                     }
                     if (!auto && pending) item("outbox") { PendingTexts(outbox, ready) }
@@ -281,7 +289,6 @@ private fun ChatSurface(
             InputRequest(chat, it, ready, answering) { answering = false }
         }
     }
-    chat.preview?.let { image -> RemoteImagePreview(connection, image, chat::closePreview) }
 }
 
 

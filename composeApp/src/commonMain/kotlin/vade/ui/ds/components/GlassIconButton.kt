@@ -15,6 +15,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.kyant.shapes.Capsule
+import androidx.compose.foundation.shape.RoundedCornerShape
+import vade.ui.ds.theme.LocalAppearance
+import vade.ui.ds.theme.Skin
 import top.yukonga.miuix.kmp.theme.LocalContentColor
 import vade.ui.ds.motion.pressScale
 import vade.ui.ds.tokens.VadeDesign
@@ -56,7 +59,10 @@ fun GlassIconButton(
                 onClick = onClick,
             )
             .pressScale(interaction, enabled = enabled),
-        shape = Capsule(),
+        shape = when (LocalAppearance.current?.skin) {
+            Skin.Miuix, Skin.Material -> RoundedCornerShape(VadeDesign.radii.md)
+            else -> Capsule()
+        },
         tint = tint,
         contentPadding = PaddingValues(0.dp),
     ) {

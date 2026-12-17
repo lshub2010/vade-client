@@ -22,11 +22,11 @@ import com.kyant.backdrop.isRuntimeShaderSupported
  *
  * 所以阶梯有三档：
  *  - [VadeGlassTier.Refraction] —— 模糊 + 折射透镜（完整液态玻璃）；
- *  - [VadeGlassTier.Blur]       —— 只有模糊 + 提亮，**关掉 lens**（否则旧系统会在
+ *  - [VadeGlassTier.Blur]       —— 只有模糊 + 描边，**关掉 lens**（否则旧系统会在
  *    draw 阶段抛异常）；
  *  - [VadeGlassTier.Flat]       —— 完全不支持，降级为「半透明纯色 + 1dp 描边 + 顶部高光」。
  *
- * 契约：任何探测异常都收敛到 [VadeGlassTier.Flat]，**绝不把异常冒进组合**，
+ * 契约：模糊探测异常回落到 [VadeGlassTier.Flat]，仅折射探测异常回落到 [VadeGlassTier.Blur]，**绝不把异常冒进组合**，
  * 也绝不白屏 —— 降级后的层仍是一个完整、可读的层。
  */
 enum class VadeGlassTier {
@@ -50,15 +50,16 @@ enum class VadeGlassTier {
  * Android actual（内部就是 `SDK_INT >= 31` / `>= 33`），这里把 SDK_INT 再显式写一次，
  * 让「门槛在哪」在阅读本文件时不需要翻库源码。
  */
-fun vadeGlassTier(): VadeGlassTier {
-    return runCatching {
-        val renderEffect = Build.VERSION.SDK_INT >= 31 && isRenderEffectSupported()
-        when {
-            !renderEffect -> VadeGlassTier.Flat
-            Build.VERSION.SDK_INT >= 33 && isRuntimeShaderSupported() -> VadeGlassTier.Refraction
-            else -> VadeGlassTier.Blur
-        }
-    }.getOrDefault(VadeGlassTier.Flat)
+fun vadeGlassTier(hardware: Boolean = true): VadeGlassTier = resolveGlassTier(
+    Build.VERSION.SDK_INT, hardware, { isRenderEffectSupported() }, { isRuntimeShaderSupported() },
+)
+
+internal fun resolveGlassTier(
+    api: Int, hardware: Boolean, canBlur: () -> Boolean, canRefract: () -> Boolean,
+): VadeGlassTier = when {
+    !hardware || api < 31 || !runCatching(canBlur).getOrDefault(false) -> VadeGlassTier.Flat
+    api >= 33 && runCatching(canRefract).getOrDefault(false) -> VadeGlassTier.Refraction
+    else -> VadeGlassTier.Blur
 }
 
 /**

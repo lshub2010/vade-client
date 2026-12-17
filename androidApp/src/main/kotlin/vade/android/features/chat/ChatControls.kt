@@ -15,10 +15,12 @@ import top.yukonga.miuix.kmp.window.WindowDialog
 import top.yukonga.miuix.kmp.window.WindowListPopup
 import vade.android.design.glass.VadeLiquidTextButton
 import vade.android.design.tokens.VadeDesign
+import vade.ui.navigation.GuardInboundRoute
 
 /** Action menus are not selection lists: announce actions as buttons, never radio items. */
 @Composable
 internal fun ChatMenu(show: Boolean, dismiss: () -> Unit, content: @Composable () -> Unit) {
+    GuardInboundRoute { show }
     WindowListPopup(show = show, onDismissRequest = dismiss) {
         ListPopupColumn(content = content)
     }
@@ -53,6 +55,7 @@ internal fun ChatDialog(
     body: @Composable ColumnScope.() -> Unit,
     actions: @Composable () -> Unit,
 ) {
+    GuardInboundRoute { show }
     val t = VadeDesign.tokens
     WindowDialog(
         show = show,

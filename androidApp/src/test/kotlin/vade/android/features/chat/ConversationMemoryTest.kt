@@ -16,6 +16,21 @@ class ConversationMemoryTest {
     private var seq = 0
     private fun outbox(timeoutMs: Long = 10_000L) = TextOutbox({ "offline-${++seq}" }, timeoutMs)
 
+    @Test fun externalSessionCheckNeverDrainsOrDiscardsAnotherConversation() {
+        val memory = ConversationMemory()
+        val box = memory.outbox("s")
+        assertFalse(memory.hasPending("s"))
+        assertTrue(box.queueText("not sent"))
+        val initial = box.entries.single()
+        assertTrue(memory.hasPending("s"))
+        assertFalse(memory.hasPending("other"))
+        assertTrue(memory.hasPending("s"))
+        assertEquals(initial, box.entries.single())
+        assertFalse(box.draining)
+        memory.forget("s")
+        assertFalse(memory.hasPending("s"))
+    }
+
     @Test fun queueLimitsAndIdsAreIndependentOfUserText() {
         val box = outbox()
         val scalar = String(Character.toChars(0x20000))

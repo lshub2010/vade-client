@@ -66,3 +66,7 @@ private fun trustAllContext(): SSLContext =
     SSLContext.getInstance("TLS").apply {
         init(null, arrayOf<TrustManager>(trustAllManager), SecureRandom())
     }
+
+internal actual val platformOwnsSessionCookie: Boolean = false
+
+internal actual fun sameOriginSessionProof(config: VadeClientConfig): String? = null

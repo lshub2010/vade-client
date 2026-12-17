@@ -60,6 +60,9 @@ import vade.ui.icon.MetaIcons
 import vade.ui.icon.VadeIcon
 import vade.ui.icon.VadeIcons
 import vade.ui.meta.MetaColors
+import vade.ui.data.epochNowMs
+import vade.ui.pages.real.RealSessionsSource
+import vade.ui.pages.real.RealSessionsSource.View
 import kotlin.math.roundToInt
 
 /**
@@ -71,11 +74,10 @@ import kotlin.math.roundToInt
  *
  * ## 状态怎么画
  *
- * 顶部一条 [ListStatusBanner] 说现状（加载 / 空 / 失败 / 不支持 / 未配对），下面的主体
- * 按状态换形状：
+ * 每种状态只显示一处说明和一个主要操作，避免窄侧栏同时出现重复横幅和卡片：
  *  - [SessionsState.Loading] → 骨架屏（**不**画「还没有会话」）；
- *  - [SessionsState.Empty] → 引导卡 + 新建按钮（这是真答案，给下一步）；
- *  - [SessionsState.Failed] → 失败卡 + 说明；重试按钮在横幅上（可重试时才出现）；
+ *  - [SessionsState.Empty] → 单栏使用引导卡；双栏保留顶部简短提示，由主工作区提供新建入口；
+ *  - [SessionsState.Failed] → 失败卡 + 说明；可重试时才显示重试按钮；
  *  - [SessionsState.Unpaired] → 配对引导卡（首次运行 / 凭据被拒两套文案）。
  *
  * ## 长按
@@ -84,12 +86,12 @@ import kotlin.math.roundToInt
  * 组级菜单。菜单本体在 `GroupMenu.kt`，锚点是**这一行/这一头此刻的窗口矩形**
  * （`RowBounds`，普通引用，不写快照 —— 滚动时每帧每行写快照是旧实现的性能缺陷）。
  *
- * @param source 数据缝（本棒只有 [FakeSessionsSource]）。
+ * @param source 会话列表数据源。
  * @param selectedId 双栏时被选中的会话 id。
  * @param twoPane 双栏（只有双栏才画选中高亮：单栏时详情是压在列表上的下一层，高亮没有意义）。
  * @param onOpen 点一行。
  * @param onNewSession 外部的新建入口；`null` = 直接用 [SessionsSource.newSession]。
- * @param onSearch 外部搜索入口；`null` = 打开本页的占位说明（本棒不实现搜索页）。
+ * @param onSearch 外部搜索入口；`null` = 在当前页面搜索。
  * @param onPair 未配对状态的配对入口；`null` = 不画配对按钮（宿主还没有配对流程）。
  * @param groupActions 分组写动作；`null` = 尝试从 [source] 里取（假源自己实现了它）。
  */
@@ -118,17 +120,33 @@ fun SessionsPage(
     onSearch: (() -> Unit)? = null,
     onPair: (() -> Unit)? = null,
     groupActions: SessionGroupActions? = null,
+    autoRefresh: Boolean = true,
 ) {
-    val state by source.sessions.collectAsState()
+    val controls = LocalSessionControls.current?.takeIf { it.source === source }
+    val real = controls?.source
+    val view = real?.view
+    val archive = view == View.Archive
+    val live by source.sessions.collectAsState()
+    val archived = real?.archive?.collectAsState()?.value
+    val state = if (archive) archived ?: SessionsState.Loading else live
     val scope = rememberCoroutineScope()
-    val actions = groupActions ?: (source as? SessionGroupActions)
+    val actions = if (controls?.readOnly == true) null else groupActions ?: (source as? SessionGroupActions)
     val groups = (state as? SessionsState.Loaded)?.groups.orEmpty()
+    val timeOrder = real != null && view != View.Groups
+    val displayed = remember(groups, timeOrder) {
+        if (timeOrder) recentGroups(groups, epochNowMs()) else groups
+    }
+    LaunchedEffect(real, archive, controls?.owner) {
+        if (archive && real != null && controls?.owner != null) real.loadArchive()
+    }
 
     // 首读：页面不知道自己被谁包着，进来就读一次（与旧 loader 的 start() 同一语义）。
-    LaunchedEffect(source) { source.refresh() }
+    if (autoRefresh) LaunchedEffect(source) { source.refresh() }
 
-    var menuTarget by remember { mutableStateOf<GroupMenuTarget?>(null) }
-    var collapsed by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var menuTarget by remember(source, controls?.owner, view, controls?.readOnly) {
+        mutableStateOf<GroupMenuTarget?>(null)
+    }
+    var collapsed by remember(source, view) { mutableStateOf<Set<String>>(emptySet()) }
     var searchOpen by remember { mutableStateOf(false) }
 
     val unpaired = state is SessionsState.Unpaired
@@ -139,7 +157,9 @@ fun SessionsPage(
             scope.launch { source.newSession() }
         }
     }
-    val retry: () -> Unit = { scope.launch { source.refresh() } }
+    val retry: () -> Unit = {
+        scope.launch { if (archive && real != null) real.loadArchive() else source.refresh() }
+    }
 
     Box(modifier.fillMaxSize().background(VadeDesign.colors.background)) {
         Column(Modifier.fillMaxSize().padding(contentPadding)) {
@@ -164,7 +184,7 @@ fun SessionsPage(
                         }
                         GlassIconButton(
                             onClick = newSession,
-                            enabled = !unpaired,
+                            enabled = !unpaired && controls?.readOnly != true,
                             size = 40.dp,
                         ) {
                             VadeIcon(
@@ -178,36 +198,35 @@ fun SessionsPage(
                 )
             }
 
-            ListStatusBanner(
-                state = state,
-                fixture = source.isFake,
-                onRetry = if (state is SessionsState.Failed) retry else null,
-                onPair = onPair,
-            )
+            if (real != null) SessionFilters(real, retry)
+            if (state is SessionsState.Loading || state is SessionsState.Loaded ||
+                (state is SessionsState.Empty && !archive && twoPane)
+            ) {
+                ListStatusBanner(state = state, fixture = source.isFake)
+            }
 
             when (val current = state) {
                 SessionsState.Loading -> SkeletonList(Modifier.fillMaxSize())
 
-                SessionsState.Empty -> BodyCard(
+                SessionsState.Empty -> if (archive) BodyCard(
+                    modifier = Modifier.fillMaxSize(),
+                    icon = VadeIcons.Archive,
+                    title = "暂无已归档会话",
+                    body = "归档不会结束或删除会话。",
+                ) else if (!twoPane) BodyCard(
                     modifier = Modifier.fillMaxSize(),
                     icon = VadeIcons.Chat,
                     title = EMPTY_CARD_TITLE,
                     body = EMPTY_CARD_BODY,
-                    actionLabel = NEW_SESSION_ACTION,
-                    onAction = newSession,
+                    actionLabel = NEW_SESSION_ACTION.takeUnless { controls?.readOnly == true },
+                    onAction = newSession.takeUnless { controls?.readOnly == true },
                 )
 
                 is SessionsState.Failed -> BodyCard(
                     modifier = Modifier.fillMaxSize(),
                     icon = if (current.kind == FailureKind.Unsupported) VadeIcons.Pending else VadeIcons.Failed,
                     title = if (current.kind == FailureKind.Unsupported) UNSUPPORTED_TITLE else FAILED_TITLE,
-                    body = if (current.kind == FailureKind.Unsupported) {
-                        UNSUPPORTED_BODY
-                    } else if (current.retryable) {
-                        "点上面的「$RETRY」再读一次；还是失败就把 core 原话一起报上来。"
-                    } else {
-                        "重试不会变好：先按上面的说明修配置或权限，再回到这里。"
-                    },
+                    body = current.recoveryHint(),
                     actionLabel = if (current.kind == FailureKind.Read && current.retryable) RETRY else null,
                     onAction = if (current.kind == FailureKind.Read && current.retryable) retry else null,
                 )
@@ -216,7 +235,7 @@ fun SessionsPage(
                     modifier = Modifier.fillMaxSize(),
                     icon = if (current.lostRealData) VadeIcons.Refresh else VadeIcons.Person,
                     title = if (current.lostRealData) UNPAIRED_LOST_TITLE else UNPAIRED_FIRST_TITLE,
-                    body = if (current.lostRealData) UNPAIRED_CARD_LOST_BODY else UNPAIRED_CARD_FIRST_BODY,
+                    body = if (current.lostRealData) UNPAIRED_LOST_BODY else UNPAIRED_FIRST_BODY,
                     actionLabel = if (onPair != null) {
                         if (current.lostRealData) REPAIR else PAIR
                     } else {
@@ -226,7 +245,8 @@ fun SessionsPage(
                 )
 
                 is SessionsState.Loaded -> SessionsList(
-                    groups = current.groups,
+                    groups = displayed,
+                    folders = if (timeOrder) groups else null,
                     selectedId = selectedId,
                     twoPane = twoPane,
                     collapsed = collapsed,
@@ -266,6 +286,7 @@ fun SessionsPage(
 @Composable
 private fun SessionsList(
     groups: List<SessionGroup>,
+    folders: List<SessionGroup>?,
     selectedId: String?,
     twoPane: Boolean,
     collapsed: Set<String>,
@@ -301,7 +322,7 @@ private fun SessionsList(
                     group = group,
                     collapsed = group.id in collapsed,
                     onToggle = { onToggleCollapse(group.id) },
-                    onLongPress = { anchor -> onLongPressGroup(group, anchor) },
+                    onLongPress = if (folders == null) { { anchor -> onLongPressGroup(group, anchor) } } else null,
                 )
             }
             if (group.id !in collapsed) {
@@ -310,13 +331,14 @@ private fun SessionsList(
                         GroupEmptyRow(group = group)
                     }
                 }
-                items(group.sessions, key = { it.id }, contentType = { "session-row" }) { session ->
+                items(group.sessions, key = { "row-" + it.id }, contentType = { "session-row" }) { session ->
+                    val folder = if (folders == null) group else groupOf(session, folders)
                     SessionRow(
                         session = session,
                         selected = twoPane && session.id == selectedId,
-                        group = group,
+                        group = folder,
                         onClick = { onOpen(session) },
-                        onLongPress = { anchor -> onLongPressSession(session, group, anchor) },
+                        onLongPress = { anchor -> onLongPressSession(session, folder, anchor) },
                     )
                 }
             }
@@ -332,7 +354,7 @@ private fun GroupHeader(
     group: SessionGroup,
     collapsed: Boolean,
     onToggle: () -> Unit,
-    onLongPress: (IntRect) -> Unit,
+    onLongPress: ((IntRect) -> Unit)?,
 ) {
     val reduced = rememberReducedMotion()
     val bounds = remember { RowBounds() }
@@ -345,7 +367,7 @@ private fun GroupHeader(
         modifier = Modifier
             .fillMaxWidth()
             .rowBounds(bounds)
-            .combinedClickable(onClick = onToggle, onLongClick = { onLongPress(bounds.value) })
+            .combinedClickable(onClick = onToggle, onLongClick = onLongPress?.let { open -> { open(bounds.value) } })
             .padding(
                 start = VadeDesign.spacing.space16,
                 end = VadeDesign.spacing.space16,
@@ -473,7 +495,7 @@ internal fun SessionRow(
             .padding(vertical = if (workspace) 10.dp else 0.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = session.title,
+                    text = if (session.closed) "已结束 · ${session.title}" else session.title,
                     modifier = Modifier.weight(1f),
                     color = VadeDesign.colors.onSurface,
                     style = VadeDesign.typography.body.copy(fontWeight = FontWeight.SemiBold),
@@ -501,9 +523,12 @@ internal fun SessionRow(
                 )
             }
         }
-        if (session.unreadCount > 0) {
-            UnreadBadge(session.unreadCount)
+        if (session.unreadCount > 0) UnreadBadge(session.unreadCount)
+        if (LocalSessionControls.current?.source?.localUnread?.contains(session.id) == true) {
+            Box(Modifier.padding(horizontal = 4.dp).size(8.dp).clip(CircleShape)
+                .background(VadeDesign.colors.primary).semantics { contentDescription = "已标为未读（本次连接）" })
         }
+        SessionMore(session)
     }
 }
 
@@ -677,12 +702,6 @@ internal const val NEW_SESSION_ACTION: String = "新建会话"
 
 internal const val EMPTY_CARD_TITLE: String = "还没有会话"
 internal const val EMPTY_CARD_BODY: String = "新建一个会话，开始第一轮对话。"
-
-/** 未配对**卡片**的正文（与横幅那条不同：横幅说「为什么空」，卡片说「接下来会怎样」）。 */
-internal const val UNPAIRED_CARD_FIRST_BODY: String =
-    "配对成功后这里会自动加载真数据；在那之前不会有任何会话 —— 不是加载失败。"
-internal const val UNPAIRED_CARD_LOST_BODY: String =
-    "重新配对后，磁盘上的会话会重新出现；在那之前列表是空的，事件也会缺一段。"
 
 internal const val PINNED_LABEL: String = "已置顶"
 internal const val ARCHIVED_LABEL: String = "已归档"

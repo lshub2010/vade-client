@@ -37,6 +37,24 @@ class AppBackStackTest {
     }
 
     @Test
+    fun widePanelClosesBeforeAnInlineEditIsDiscarded() {
+        val stack = AppBackStack()
+        var editDraft = "unsaved edit"
+        val panel = stack.pushLayer(AppBackStack.PriorityDefault) {}
+        // Editing can start after the right panel is already visible.
+        stack.pushPage { editDraft = "" }
+
+        assertTrue(stack.dispatch())
+        assertEquals("unsaved edit", editDraft)
+        assertEquals(1, stack.pageDepth)
+        // The panel leaves composition before the next Back event.
+        stack.popLayer(panel)
+        assertTrue(stack.dispatch())
+        assertEquals("", editDraft)
+        assertFalse(stack.isHandling)
+    }
+
+    @Test
     fun pagesAreLifo() {
         val stack = AppBackStack()
         val order = mutableListOf<String>()

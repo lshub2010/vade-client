@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import vade.ui.chat.ApprovalOutcome
+import vade.ui.protocol.canReview
 import vade.ui.protocol.ApprovalDecision
 import vade.ui.protocol.ApprovalScope
 import vade.ui.protocol.InputKind
@@ -128,12 +129,111 @@ class ChatState(
     var phase: ChatPhase by mutableStateOf(if (isRealSource) ChatPhase.Loading else ChatPhase.Ready)
         private set
 
+    /** A snapshot fallback cannot release the outbox until projection catches up. */
+    var recoveredTextAttachment: vade.ui.protocol.TextAttachment? by mutableStateOf(null)
+        private set
+    var textResynced by mutableStateOf(false)
+        private set
+    val canDeliverPendingText get() = allowsChanges && isRealSource && phase == ChatPhase.Ready &&
+        !submitInFlight && quoteCheckNotice == null && currentInput == null &&
+        models?.changing != true && editingId == null
+
     /** 失败原因；[phase] 不是 [ChatPhase.Failed] 时为 null。 */
     var loadError: String? by mutableStateOf(null)
         private set
 
     /** 事件投影器 —— 与 `g-chatlive` 交付的是同一个 [LiveTranscript]，本类只负责喂。 */
-    private var live = LiveTranscript()
+    /** RFC-0021: permanently closed is not archived, detached, offline or deleted. */
+    var sessionClosed by mutableStateOf(false)
+        private set
+    var closingSession by mutableStateOf(false)
+        private set
+    var closeNeedsReload by mutableStateOf(false)
+        private set
+    var closeNotice by mutableStateOf<String?>(null)
+        private set
+    val allowsChanges get() = !disposed && !sessionClosed && !closingSession && !closeNeedsReload
+    val supportsSessionClose get() = turns.supportsClose
+    val models = turns.sessionModels(sessionId)
+    val canCloseSession get() = supportsSessionClose && allowsChanges && phase == ChatPhase.Ready &&
+        lookupIdle.value && models?.changing != true && staged.isEmpty() && quoteCheckNotice == null
+
+    /**
+     * Read synchronously by passive route admission/application. Keep in-flight and ambiguous
+     * actions on their owner; a draft alone does not represent the editor or the wire state.
+     */
+    val blocksIncomingRoute: Boolean
+        get() = !disposed && (phase == ChatPhase.Loading || draft.isNotEmpty() || editingId != null ||
+            editDraft.isNotEmpty() || editInFlight || editReadbackNeeded || draftQuote != null || quoteCheckNotice != null || quoteNeedsReopen ||
+            lookup != null || staged.isNotEmpty() || uploadingCount > 0 || sendingFiles || preview != null ||
+            submitInFlight || pendingTextId != null || uncertainSend || generationInFlight || interruptInFlight != null ||
+            closingSession || closeNeedsReload || queueCancelInFlight.isNotEmpty() || inputsInFlight.isNotEmpty() ||
+            hasPendingInput || hasPendingApproval || pendingDispatches.isNotEmpty() || models?.changing == true)
+
+    /** A confirmed close is monotonic. Replaying older snapshots can never revive an editor. */
+    fun observeClosedSession(id: String) {
+        if (disposed || id != sessionId || sessionClosed) return
+        sessionClosed = true
+        clearApprovalReviews()
+        closeNeedsReload = false
+        closeNotice = null
+        cancelEdit()
+        cancelQuote()
+        flushDraft()
+    }
+
+    /** The UI must ask for explicit confirmation first; no close on back/detach/timeout. */
+    suspend fun confirmSessionClose(): Boolean {
+        if (!canCloseSession) return false
+        closingSession = true
+        closeNotice = null
+        try {
+            turns.closeSession(sessionId)
+            observeClosedSession(sessionId)
+            return sessionClosed
+        } catch (cancel: CancellationException) {
+            if (!disposed && !sessionClosed) closeNeedsReload = true
+            throw cancel
+        } catch (error: Exception) {
+            if (disposed || sessionClosed) return sessionClosed
+            val remote = error as? VadeException
+            closeNotice = when (remote?.code) {
+                VadeErrorCodes.NOT_FOUND, VadeErrorCodes.UNSUPPORTED -> "当前 Core 不支持结束会话，或会话已不存在。"
+                VadeErrorCodes.READ_ONLY_SESSION -> "当前会话只读，请重新载入。"
+                VadeErrorCodes.PERMISSION_DENIED -> "当前连接没有结束权限，请重新打开会话。"
+                VadeErrorCodes.ORIGIN_MISMATCH -> "站点校验失败，请核对当前站点并重新配对。"
+                VadeErrorCodes.INVALID_ARGUMENT -> if (runCatching { remote.reason }.getOrNull() == "turn_active")
+                    "仍有运行或排队中的任务，请等待完成后再结束。" else "暂时无法结束这个会话。"
+                else -> {
+                    closeNeedsReload = true
+                    "结束结果未确认，请重新载入会话。"
+                }
+            }
+            return false
+        } finally { closingSession = false }
+    }
+
+    private fun newTranscript(): LiveTranscript = LiveTranscript().also { it.peerProjection = ::peerUser }
+
+    private fun peerUser(event: TurnQueued): ChatMessage? {
+        if (!isRealSource || event.sessionId != sessionId) return null
+        val p = event.payload
+        val messageId = p.userMessageId?.takeIf { it.isNotBlank() } ?: return null
+        // The local bubble keeps its client id, queue actions and upload metadata.
+        // Its wire id is adopted below by projectTurnLifecycle, never by a second echo.
+        if (p.clientMsgId != null && (p.clientMsgId == pendingTextId || items.any {
+                it is ChatItem.Message && it.message.clientMsgId == p.clientMsgId
+            })) return null
+        if (items.any { it is ChatItem.Message && (it.message.id == messageId ||
+                it.message.quoteSource?.messageId == messageId) }) return null
+        val row = event.peerUserRow(sessionId, quoteSupported)
+        if (row == null || row.incompleteProjection) {
+            lastNotice = "另一台设备发来了消息，重新进入会话可查看完整内容。"
+        }
+        return row
+    }
+
+    private var live = newTranscript()
 
     private val seed: List<ChatItem> =
         if (isRealSource) emptyList() else ChatFixtures.threadFor(sessionId).items
@@ -162,7 +262,18 @@ class ChatState(
         }
 
     /** Attachments staged in the composer but not yet "sent". Fake bytes; never read. */
-    val staged = mutableStateListOf<StagedAttachment>()
+    private val recoverFiles = isRealSource && preset == ChatPreset.Live && drafts !== DraftStore.shared
+    val staged = mutableStateListOf<StagedAttachment>().apply {
+        if (recoverFiles) addAll(drafts.files.restore(sessionId))
+    }
+    private var sendingFiles by mutableStateOf(false)
+    val canStageFiles: Boolean get() = allowsChanges && !sendingFiles && models?.changing != true
+
+    private fun rememberFiles() {
+        // Until the acknowledgement arrives the previous receipts are still
+        // needed, even if the screen is disposed mid-send.
+        if (recoverFiles && !sendingFiles && !disposed) drafts.files.save(sessionId, staged)
+    }
 
     /** RFC-0006 `turn.queued` rows, in submission order. */
     val queue = mutableStateListOf<QueuedTurn>()
@@ -224,6 +335,11 @@ class ChatState(
 
     private fun newClientMsgId(): String = clientMsgIds.next()
 
+    /** Reserve on the same counter as edits and ordinary sends. The suffix also separates
+     * independent paired windows that send during the very same millisecond. */
+    fun reserveTextId(): String = newClientMsgId() + "-" +
+        kotlin.random.Random.nextLong().toULong().toString(16).padStart(16, '0')
+
     /**
      * 真源 P1-2 · 状态容器的**写锁**。`wireScope` 跑在 [Dispatchers.Default]，而事件投影
      * 跑在页面的收集协程（Main）；两边都写 [items] / [queue] / [LiveTranscript]，而后者是
@@ -266,12 +382,13 @@ class ChatState(
     // FR-8.30 · no quote text in DraftStore, preferences or the text-only offline outbox.
     private var quoteChannel by mutableStateOf<QuoteChannel?>(null)
     private var quoteObserver: Job? = null
+    private var resumeObserver: Job? = null
     private var enabledSession by mutableStateOf<String?>(null)
     var draftQuote by mutableStateOf<MessageQuote?>(null)
         private set
 
     val quoteSupported: Boolean
-        get() = !disposed && phase == ChatPhase.Ready && enabledSession == sessionId &&
+        get() = allowsChanges && phase == ChatPhase.Ready && enabledSession == sessionId &&
             quoteChannel?.activeSession?.value == sessionId
 
     /** A lookup is a separate state, never a provisional MessageQuote or a text draft. */
@@ -306,7 +423,7 @@ class ChatState(
         if (quoteChannel != null && quoteChannel?.activeSession !== channel?.activeSession) {
             // A replacement client is another identity even if the session string matches.
             cancelQuote()
-            live = LiveTranscript()
+            live = newTranscript()
         }
         quoteObserver?.cancel()
         quoteChannel = channel
@@ -492,15 +609,17 @@ class ChatState(
         return turnId.takeIf { it != row.message.id }
     }
 
+    val draftBudget by derivedStateOf { ComposerBudget.forText(draft) }
+
     /**
      * Sendable = text, or at least one **finished** upload. An in-flight / failed chip is
      * not content (上传中点发送不带未完成附件); it stays in the composer and keeps moving.
      */
     val canSend: Boolean
-        get() = !submitInFlight && quoteCheckNotice == null && (draftQuote == null || quoteSupported) && (
-            draft.isNotBlank() ||
-                staged.any { it.attachment.state == AttachmentState.Uploaded }
-            )
+        get() = allowsChanges && models?.changing != true && draftBudget?.overLimit != true && !submitInFlight &&
+            staged.none { it.requiresSelection } && visionReview == null &&
+            quoteCheckNotice == null && (draftQuote == null || quoteSupported) &&
+            (draft.isNotBlank() || staged.any { it.attachment.state == AttachmentState.Uploaded })
 
     /**
      * H2 跟进 · composer 的输入态也是**派生标量**。
@@ -564,13 +683,32 @@ class ChatState(
         loadError = null
         return try {
             // 一次读拿全：消息 + 未作答问答（两次 attach = 同连接双 sink，见 ChatHistory）。
+            val observedEdit = editEpoch
             val snapshot = channel.snapshot(sessionId)
             // 快照在途期间页面可能已经销毁（切会话 / 退详情）：一个字段都不许写。
             if (disposed) return false
             stateMutex.withLock {
                 if (disposed) return false
+                resumeObserver?.cancel()
+                val observer = snapshot.resumed?.let { resumed ->
+                    wireScope.launch(start = CoroutineStart.LAZY) {
+                        resumed.collect { recovered ->
+                            stateMutex.withLock {
+                                if (!disposed && phase == ChatPhase.Ready && resumeObserver === coroutineContext[Job])
+                                    restoreReconnect(recovered)
+                            }
+                        }
+                    }
+                }
+                resumeObserver = observer
+                observer?.start()
                 fromSnapshot = snapshot.receivedClientIds
                 bindQuotes(snapshot.quoteChannel)
+                remoteBusy = snapshot.busy
+                if (snapshot.closed) observeClosedSession(sessionId)
+                closeNeedsReload = false
+                closeNotice = null
+                if (!editInFlight && editEpoch == observedEdit) editReadbackNeeded = false
                 live.seed(snapshot.messages)
                 // 用投影器的行序重建：快照行 + 加载期间已经到达的 live 行，一次到位、不叠行。
                 // A3 · 已投影的工具卡一并重建（按 call_id 幂等；同回合的 live 行可定位时插回其行后）。
@@ -580,7 +718,9 @@ class ChatState(
                 // 快照里的 `pending_inputs` 与消息同一份快照落地（f8）：重进会话 / 断线
                 // 重连之后问答卡必须回来，否则回合永远停在 `waiting_input` 却再也拿不到卡。
                 mergeSnapshotInputs(snapshot.pendingInputs)
+                recoverApprovals(snapshot)
                 phase = ChatPhase.Ready
+                recoveredTextAttachment = snapshot.textAttachment
             }
             true
         } catch (error: CancellationException) {
@@ -599,6 +739,64 @@ class ChatState(
             }
             false
         }
+    }
+
+    /** Reconcile an unsolicited reconnect snapshot in place, preserving drafts and controls. */
+    private fun restoreReconnect(snapshot: ChatHistory) {
+        val cursor = snapshot.cursor ?: return
+        if (snapshot.closed) observeClosedSession(sessionId)
+        recoverApprovals(snapshot)
+        val fresh = live.lastSeq <= cursor + 1
+        if (fresh) {
+            val uncertain = uncertainSend
+            bindQuotes(snapshot.quoteChannel)
+            uncertainSend = uncertain
+            remoteBusy = snapshot.busy
+            if (!snapshot.busy) {
+                runningTurnId = null
+                queue.toList().mapNotNull { it.turnId }.forEach(::dequeueTurn)
+            }
+            mergeSnapshotInputs(snapshot.pendingInputs)
+        }
+        // Even if a live frame overtook a workspace snapshot, its turn is a durable receipt.
+        if (fresh || snapshot.textAttachment?.snapshotRecovery == true) fromSnapshot = snapshot.receivedClientIds
+        for ((message, client) in snapshot.localEchoByMessage) {
+            val turn = snapshot.turnByMessage[message] ?: continue
+            if (client !in realUserMessageIdByClientMsgId) adoptRealUserMessageId(
+                TurnQueuedPayload(turn, "queued", client, null, null, null, message, "submit"))
+        }
+        val replace = fresh && snapshot.textAttachment?.snapshotRecovery == true &&
+            (live.lastSeq <= cursor || attachedSnapshotCursor == cursor)
+        live.recover(snapshot, replace)
+        // Do not drop unsent local echoes, approval/input widgets or in-flight tool cards.
+        val projected = live.messages
+        val byId = projected.associateBy { it.id }
+        if (replace) {
+            // Replace history, not the editor, a still-unconfirmed upload, or an approval card.
+            items.removeAll { item ->
+                val old = (item as? ChatItem.Message)?.message ?: return@removeAll false
+                old.id !in byId && old.id != editingId && (old.clientMsgId == null || hasAcceptedText(old.clientMsgId))
+            }
+        }
+        val shown = mutableSetOf<String>()
+        for (i in items.indices) {
+            val old = (items[i] as? ChatItem.Message)?.message ?: continue
+            shown += old.id
+            val changed = byId[old.id] ?: continue
+            if (changed != old) items[i] = ChatItem.Message(changed)
+        }
+        // Reverse insertion puts a missed user message before its (possibly live) answer.
+        var index = items.size
+        for (message in projected.asReversed()) {
+            if (message.id in shown) {
+                while (index > 0) {
+                    val next = items[--index] as? ChatItem.Message
+                    if (next?.message?.id == message.id) break
+                }
+            } else items.add(index, ChatItem.Message(message))
+        }
+        if (snapshot.textAttachment?.snapshotRecovery == true) textResynced = true
+        recoveredTextAttachment = snapshot.textAttachment
     }
 
     /** 失败态重试入口（页面按钮与测试共用同一条路径）。 */
@@ -620,7 +818,19 @@ class ChatState(
         if (disposed) return emptyList()
         if (event.sessionId != null && event.sessionId != sessionId) return emptyList()
         if (event is vade.ui.protocol.MessageEdited && event.payload.sessionId != sessionId) return emptyList()
+        // The event's inner id is mandatory even if the transport omits the outer id.
+        when (event) {
+            is vade.ui.protocol.SessionUpdated -> if (event.payload.state == "closed") observeClosedSession(event.payload.sessionId)
+            is vade.ui.protocol.SessionAttached -> if (event.payload.state == "closed") observeClosedSession(event.payload.sessionId)
+            is vade.ui.protocol.SessionClosed -> observeClosedSession(event.payload.sessionId)
+            else -> Unit
+        }
         val previousSeq = live.lastSeq
+        if (event.seq > previousSeq) {
+            attachedSnapshotCursor = (event as? vade.ui.protocol.SessionAttached)?.payload?.takeIf {
+                it.snapshot && it.sessionId == sessionId && it.state == "open" && it.fromSeq == event.seq - 1
+            }?.fromSeq
+        }
         val snapshot = this.applyLive(live, event)
         if (event.seq > previousSeq) {
             // Only accepted, attributed live events can make an id-less row a candidate.
@@ -648,7 +858,7 @@ class ChatState(
         }
         live.editedSourceIds.forEach(::markQuotedSourceChanged)
         projectTurnLifecycle(event)
-        projectApprovalLifecycle(event)
+        if (event.seq > previousSeq) projectApprovalLifecycle(event)
         projectInputLifecycle(event)
         return snapshot
     }
@@ -688,9 +898,18 @@ class ChatState(
             is TurnQueued -> {
                 // An outbox row already represents this in-flight text. Defer its echo until
                 // the call returns, but retain proof of acceptance if the reply gets lost.
-                if (pendingTextId != null && event.payload.clientMsgId == pendingTextId) {
-                    pendingTextEvent = event.payload
-                } else adoptRealUserMessageId(event.payload)
+                val client = event.payload.clientMsgId
+                val confirmed = event.sessionId == sessionId && event.payload.reason == "submit" &&
+                    event.payload.turnId.isNotBlank() && !event.payload.userMessageId.isNullOrBlank()
+                if (pendingTextId != null && client == pendingTextId) {
+                    if (!pendingWorkspaceText || confirmed) pendingTextEvent = event.payload
+                } else {
+                    if (confirmed && client != null && client == lateWorkspaceId) {
+                        clientMsgIdByTurnId[event.payload.turnId] = client
+                        lateWorkspaceId = null
+                    }
+                    adoptRealUserMessageId(event.payload)
+                }
             }
             is TurnStarted -> {
                 runningTurnId = event.payload.turnId
@@ -901,6 +1120,7 @@ class ChatState(
     // --- composer -------------------------------------------------------------
 
     fun updateDraft(text: String) {
+        if (!allowsChanges) return
         draft = text
         if (lastNotice != null && text.isNotEmpty()) lastNotice = null
     }
@@ -911,6 +1131,7 @@ class ChatState(
      * so the 上传中 state is real UI, not a hard-coded string.
      */
     fun attach(attachment: StagedAttachment = ChatFixtures.nextStaged(staged.size)) {
+        if (!allowsChanges) return
         if (staged.size >= MAX_PER_TURN) {
             lastNotice = "单轮最多 $MAX_PER_TURN 个附件（RFC-0004 §6.1）"
             return
@@ -931,6 +1152,7 @@ class ChatState(
             staged.clear()
             staged.addAll(reordered)
         }
+        rememberFiles()
         return true
     }
 
@@ -942,6 +1164,7 @@ class ChatState(
             cancelledUploads += id
         }
         staged.removeAll { it.attachment.fileId == fileId }
+        rememberFiles()
     }
 
     /** One progress step for every uploading chip. Returns true while any is still moving. */
@@ -982,7 +1205,13 @@ class ChatState(
 
     /** 空内容禁止重发：the confirm control stays disabled on whitespace-only drafts. */
     val canConfirmEdit: Boolean
-        get() = editingId != null && editDraft.isNotBlank()
+        get() = allowsChanges && !editInFlight && editingId != null &&
+            editBudget?.overLimit != true && editDraft.isNotBlank()
+
+    private var editEpoch = 0L
+    private var editInFlight by mutableStateOf(false)
+    private var editReadbackNeeded by mutableStateOf(false)
+    val editBudget by derivedStateOf { ComposerBudget.forText(editDraft) }
 
     // --- H4 · 「每行都要的标量」一次算清 ------------------------------------------
     //
@@ -1020,7 +1249,7 @@ class ChatState(
      */
     private val lastUserMessageIdState: State<String?> = derivedStateOf {
         val row = items.lastOrNull { it is ChatItem.Message && it.message.role == ChatRole.User }
-        (row as? ChatItem.Message)?.message?.id
+        (row as? ChatItem.Message)?.message?.takeUnless { it.incompleteProjection }?.id
     }
 
     /**
@@ -1035,6 +1264,7 @@ class ChatState(
      * `turn.queued.user_message_id` 一到（[adoptRealUserMessageId]）就换 id，这条随即放开。
      */
     fun canEditMessage(messageId: String): Boolean {
+        if (!allowsChanges) return false
         if ((queuePositionsState.value[messageId] ?: 0) > 0) return false
         if (messageId in unresolvedEchoIdsState.value) return false
         val lastUserId = lastUserMessageIdState.value ?: return false
@@ -1060,7 +1290,7 @@ class ChatState(
 
     /** Opens the inline editor prefilled with the row's current text. */
     fun startEdit(messageId: String): Boolean {
-        if (quoteCheckNotice != null || !canEditMessage(messageId)) return false
+        if (editInFlight || quoteCheckNotice != null || !canEditMessage(messageId)) return false
         if (editingId != null && editingId != messageId) return false // one editor at a time
         editingId = messageId
         editDraft = messages.firstOrNull { it.id == messageId }?.bodyText ?: ""
@@ -1085,6 +1315,7 @@ class ChatState(
      * `reason = edit_resubmit`). Failure keeps the editor open with the draft intact.
      */
     suspend fun confirmEdit(): Boolean {
+        if (!canConfirmEdit) return false
         val messageId = editingId ?: return false
         val text = editDraft.trim()
         if (text.isEmpty()) return false
@@ -1095,13 +1326,22 @@ class ChatState(
             ?.let { realUserMessageIdByClientMsgId[it] }
             ?: messageId
         val clientMsgId = newClientMsgId()
+        editEpoch++
+        editInFlight = true
         val receipt = try {
             turns.editResubmit(sessionId, wireMessageId, listOf(ContentPart.Text(text)), clientMsgId)
+                .also { editReadbackNeeded = false }
         } catch (error: CancellationException) {
+            // Desktop Escape closes the edit row and cancels its scope, NOT a request on Core.
+            if (isRealSource) editReadbackNeeded = true
             throw error
         } catch (error: Exception) {
+            if (isRealSource) editReadbackNeeded = true
             lastNotice = "重发失败：${error.message ?: "通道异常"}（原文未变，可重试）"
             return false
+        } finally {
+            editInFlight = false
+            editEpoch++
         }
         if (isRealSource && original.clientMsgId != null && receipt.newMessageId.isNotBlank()) {
             // core 把旧 message 指向新 id（rows are immutable）：下一次编辑的目标是新的这条，
@@ -1156,6 +1396,7 @@ class ChatState(
      * refuses those up front instead of waiting for the error).
      */
     fun canRegenerate(messageId: String): Boolean {
+        if (!allowsChanges) return false
         if (quoteCheckNotice != null || generationInFlight || isStreaming || queue.isNotEmpty()) return false
         val lastAssistantId = messages.lastOrNull { it.role == ChatRole.Assistant }?.id ?: return false
         if (messageId != lastAssistantId) return false
@@ -1222,6 +1463,54 @@ class ChatState(
     private val uploadRequests = mutableMapOf<String, PendingAttachment>()
     private val cancelledUploads = mutableSetOf<String>()
 
+    /** Pending local decisions and already uploaded images are both checked when the model changes. */
+    val visionReview: VisionReview? get() = staged.firstVisionReview(models?.snapshot)
+    val unknownVision: Boolean get() = models != null && models.snapshot?.current?.inputModalities == null &&
+        visionReview == null && staged.any { it.visionCandidate && it.attachment.state != AttachmentState.Failed }
+
+    /** Fresh consent applies only to this exact chip, disposition and model, never another queued selection. */
+    fun resolveVision(expected: VisionReview, asFile: Boolean): Boolean {
+        if (!canStageFiles || expected != visionReview) return false
+        if (asFile && !expected.asFileAllowed || !asFile && !expected.canResume) return false
+        val index = staged.indexOfFirst { it.uploadId == expected.uploadId }
+        if (index < 0) return false
+        val item = staged[index]
+        val request = item.pending ?: return false
+        val detail = if (asFile) "作为文件 · ${formatBytes(request.sizeBytes)}" else item.uploadedDetail
+        // An already accepted blob can be referenced as a file. Never upload or read it a second time.
+        if (item.attachment.state == AttachmentState.Uploaded) {
+            val image = item.part as? ContentPart.Image ?: return false
+            if (!asFile) return false
+            staged[index] = item.copy(
+                part = ContentPart.File(image.fileId, image.name, image.size, image.mime),
+                asFile = true, visionRejected = false, uploadedDetail = detail,
+                attachment = item.attachment.copy(detail = detail),
+            )
+        } else {
+            if (!item.awaitingVision || expected.uploadId !in uploadRequests) return false
+            staged[index] = item.copy(
+                awaitingVision = false, asFile = asFile, uploadedDetail = detail,
+                attachment = item.attachment.copy(state = AttachmentState.Uploading, progress = 0f, detail = null),
+            )
+        }
+        return true
+    }
+
+    /** A confirmed user-driven model change can re-check pending picks, but must not submit the draft. */
+    fun recheckImagesAfterModelChange() {
+        if (!canStageFiles) return
+        staged.indices.forEach { i ->
+            val item = staged[i]
+            if (item.visionRejected) staged[i] = item.copy(visionRejected = false)
+            if (item.awaitingVision && staged.reviewImage(item, models?.snapshot)?.canResume == true) {
+                staged[i] = item.copy(
+                    awaitingVision = false,
+                    attachment = item.attachment.copy(state = AttachmentState.Uploading, progress = 0f, detail = null),
+                )
+            }
+        }
+    }
+
     /** Uploader chips currently transferring (a11y hint / tests). */
     val uploadingCount: Int
         get() = staged.count { it.uploadId != null && it.attachment.state == AttachmentState.Uploading }
@@ -1233,6 +1522,7 @@ class ChatState(
      * fresh pick).
      */
     fun stageUpload(request: PendingAttachment): String? {
+        if (!canStageFiles) return null
         if (staged.size >= MAX_PER_TURN) {
             lastNotice = "单轮最多 $MAX_PER_TURN 个附件（RFC-0004 §6.1）"
             return null
@@ -1260,6 +1550,7 @@ class ChatState(
             uploadId = uploadId,
             pending = request,
         )
+        rememberFiles()
         return uploadId
     }
 
@@ -1269,8 +1560,32 @@ class ChatState(
      * that also turns any late event into a no-op, so a cancelled chip can never resurrect.
      */
     suspend fun runUpload(uploadId: String) {
+        if (!allowsChanges) return
         val request = uploadRequests[uploadId] ?: return
+        val pick = staged.firstOrNull { it.uploadId == uploadId } ?: return
+        if (pick.attachment.state != AttachmentState.Uploading || pick.awaitingVision) return
         try {
+            if (pick.visionCandidate && models != null) {
+                // Check the effective session selection before the byte source or blob endpoint is touched.
+                val resolved = models.refresh()
+                if (!allowsChanges || uploadRequests[uploadId] !== request) return
+                val index = staged.indexOfFirst { it.uploadId == uploadId }
+                if (index < 0) return
+                if (resolved == null && !models.legacyLink) {
+                    throw UploadFailedException("暂时无法核对模型，图片尚未上传，请重试。")
+                }
+                val item = staged[index]
+                val review = staged.reviewImage(item, resolved)
+                if (review != null) {
+                    staged[index] = item.copy(
+                        awaitingVision = true,
+                        attachment = item.attachment.copy(state = AttachmentState.Validating, detail = review.message),
+                    )
+                    return
+                }
+            }
+            // File disposition changes only the outgoing message part. The uploader still receives
+            // the original identity, MIME and dimensions so all image safety checks remain in force.
             val blobId = uploader.upload(request, uploadId) { progress ->
                 if (uploadId !in cancelledUploads && !disposed) updateUploadProgress(uploadId, progress)
             }
@@ -1291,11 +1606,13 @@ class ChatState(
         uploadRequests.remove(uploadId)
         cancelledUploads += uploadId
         staged.removeAt(index)
+        rememberFiles()
         return true
     }
 
     /** 失败重试：the SAME chip flips back to 上传中 0% — never a second chip. */
     fun retryUpload(uploadId: String): Boolean {
+        if (!allowsChanges) return false
         val index = staged.indexOfFirst { it.uploadId == uploadId }
         if (index < 0) return false
         val current = staged[index]
@@ -1327,7 +1644,7 @@ class ChatState(
         val index = staged.indexOfFirst { it.uploadId == uploadId }
         if (index < 0) return
         val current = staged[index]
-        val part = if (request.width != null && request.height != null) {
+        val part = if (!current.asFile && request.width != null && request.height != null) {
             ContentPart.Image(
                 fileId = blobId,
                 name = request.name,
@@ -1349,6 +1666,7 @@ class ChatState(
             part = part,
         )
         uploadRequests.remove(uploadId)
+        rememberFiles()
     }
 
     private fun failUpload(uploadId: String, message: String) {
@@ -1386,7 +1704,7 @@ class ChatState(
      * queue_pos）；失败落在气泡上（四类口径），绝不静默。假源路径逐字节不变。
      */
     fun submit(): String? {
-        if (disposed) return null
+        if (!allowsChanges || models?.changing == true || draftBudget?.overLimit == true || staged.any { it.requiresSelection } || visionReview != null) return null
         // 回包未归：同一时刻只允许一次 ui/submit 在途，双击发送不会铸出第二个气泡。
         if (submitInFlight || quoteCheckNotice != null) return null
         val text = draft.trim()
@@ -1420,6 +1738,7 @@ class ChatState(
                 clientMsgId = clientMsgId,
             ),
         )
+        sendingFiles = isRealSource && ready.isNotEmpty()
         staged.removeAll { it.attachment.state == AttachmentState.Uploaded }
         lastNotice = null
 
@@ -1475,8 +1794,15 @@ class ChatState(
                     )) uncertainSend = true
                 markSubmitFailed(echoRowId(clientMsgId) ?: messageId, error)
                 restoreDraftAfterFailure(text)
-                if (ref != null && binding === quoteChannel) {
-                    staged.addAll(0, ready.filterNot { it in staged })
+                if (sendingFiles) {
+                    // A failed submit does not consume a picked file. Nothing
+                    // retries automatically; a new send is always explicit.
+                    val rejected = error.isVisionRejection()
+                    staged.addAll(0, ready.filterNot { it in staged }.map {
+                        if (rejected && it.part is ContentPart.Image) it.copy(visionRejected = true) else it
+                    })
+                    sendingFiles = false
+                    rememberFiles()
                 }
             }
             return
@@ -1484,6 +1810,8 @@ class ChatState(
         stateMutex.withLock {
             if (disposed) return
             submitInFlight = false
+            sendingFiles = false
+            rememberFiles()
             clearDraftAfterSuccess(text)
             if (ref != null && draftQuote?.messageId == ref.messageId) cancelQuote()
             applySubmitReceipt(messageId, clientMsgId, receipt)
@@ -1493,6 +1821,8 @@ class ChatState(
     private var fromSnapshot by mutableStateOf(emptySet<String>())
     private var pendingTextId: String? = null
     private var pendingTextEvent: TurnQueuedPayload? = null
+    private var pendingWorkspaceText = false
+    private var lateWorkspaceId: String? = null
 
     /** A lost acknowledgement is not permission to resubmit text under a new id. */
     fun hasAcceptedText(clientMsgId: String): Boolean =
@@ -1503,19 +1833,25 @@ class ChatState(
      * Keep a single echo: the caller displays the pending row while this method is suspended.
      * No second attach: associate the actual turn/queue receipt exactly as for an online send.
      */
-    suspend fun submitPendingText(clientMsgId: String, text: String) {
+    suspend fun submitPendingText(
+        clientMsgId: String, text: String, deliver: (suspend () -> SubmitReceipt)? = null,
+    ) {
         require(clientMsgId.isNotBlank() && text.isNotBlank())
         stateMutex.withLock {
+            if (!allowsChanges) throw VadeException(VadeErrorCodes.READ_ONLY_SESSION, "当前会话不可写")
             check(isRealSource && !turns.synthetic && !disposed && phase == ChatPhase.Ready)
             if (hasAcceptedText(clientMsgId)) return
+            val budget = ComposerBudget.forText(text)
+            if (budget?.overLimit == true) throw VadeException(VadeErrorCodes.INVALID_ARGUMENT, budget.hint)
             check(!submitInFlight && pendingTextId == null && quoteCheckNotice == null)
             pendingTextId = clientMsgId
+            pendingWorkspaceText = deliver != null
             submitInFlight = true
         }
         val parts = listOf(ContentPart.Text(text))
         var ack: SubmitReceipt? = null
         try {
-            ack = turns.submit(sessionId, parts, clientMsgId)
+            ack = deliver?.invoke() ?: turns.submit(sessionId, parts, clientMsgId)
         } finally {
             // A timeout must release the send gate, but it must not discard a matching
             // turn.queued that arrived before a lost reply. Never invent a queue position.
@@ -1525,8 +1861,13 @@ class ChatState(
                     pendingTextId = null
                     pendingTextEvent = null
                     submitInFlight = false
-                    if (!disposed && ack == null && early == null) uncertainSend = true
-                    if (!disposed && (ack != null || early != null)) {
+                    pendingWorkspaceText = false
+                    if (!disposed && ack == null && early == null && !hasAcceptedText(clientMsgId)) {
+                        if (deliver == null) uncertainSend = true else lateWorkspaceId = clientMsgId
+                    }
+                    if (!disposed && (ack != null || early != null) &&
+                        (deliver == null || !hasAcceptedText(clientMsgId))) {
+                        if (lateWorkspaceId == clientMsgId) lateWorkspaceId = null
                         val turnId = ack?.turnId ?: checkNotNull(early).turnId
                         val messageId = "m-$sessionId-$clientMsgId"
                         val echo = ChatItem.Message(ChatMessage(messageId, ChatRole.User, parts, clientMsgId = clientMsgId))
@@ -1620,6 +1961,7 @@ class ChatState(
      * @return 取消是否**已发起**（真源出网是异步的，完成以队列条目消失为准）。
      */
     fun cancelQueued(clientMsgId: String): Boolean {
+        if (!allowsChanges) return false
         val entry = queue.firstOrNull { it.clientMsgId == clientMsgId } ?: return false
         if (isRealSource) {
             if (disposed) return false
@@ -1708,6 +2050,7 @@ class ChatState(
      * 下一个排队回合都由事件驱动）。在途去重：同一回合的重复 ■ 不发第二次。
      */
     fun stop(): Boolean {
+        if (!allowsChanges) return false
         if (disposed) return false
         if (isRealSource) {
             val turnId = realRunningTurnId() ?: return false
@@ -1856,10 +2199,8 @@ class ChatState(
      * monotonic). A real socket swap replaces it with the event's own timestamp — a source
      * change, not a view change (D98).
      *
-     * B6 · 本节从「纯本地投影」升级为**真出网**的入口：`decideApproval` 对带服务端
-     * `request_id` 的卡片走 `turns.decideApproval`（乐观更新 + 失败回滚），没有
-     * `request_id` 的卡片保持本地投影（见其 KDoc 的显式选择）。`projectApprovalLifecycle`
-     * 消费 `turn.approval_required` / `turn.approval_resolved`（真源事件；假源一行不动）。
+     * Real approvals remain pending until the matching Core event resolves them.
+     * Only the isolated demonstration can project a local decision.
      */
     private val approvals = mutableStateMapOf<String, ApprovalOutcome>()
     private val approvalDetailRows = mutableStateListOf<String>()
@@ -1871,15 +2212,159 @@ class ChatState(
     /**
      * 卡片 id → 服务端 `request_id`。**唯一真相**：只由 `turn.approval_required` 事件写入；
      * `decideApproval` 出网时**只认这里的值**，绝不拿本地 callId 冒充服务端 id。夹具 /
-     * 历史回放 / 假源卡片不在表里（`approvalRequestId` == null → 本地投影）。
+     * 历史回放没有本地审批权限。
      */
     private val approvalRequestIds = mutableStateMapOf<String, String>()
 
     /** 卡片 id → `turn.approval_required.expires_at`（unix ms）。超时 = deny 的读时依据。 */
-    private val approvalExpiresAt = mutableStateMapOf<String, Long>()
+    private val approvalExpiresAt = mutableStateMapOf<String, ApprovalDeadline>()
 
-    /** 本地乐观决定在途的卡片 —— resolved 覆盖或失败回滚后摘除（回滚不许覆盖服务端事实）。 */
-    private val optimisticDecisions = mutableSetOf<String>()
+    private val reviewGateway get() = turns as? ReviewBoundApprovals
+    private val reviewRequests = mutableStateMapOf<String, ApprovalReview>()
+    private val pendingDispatches = mutableStateMapOf<String, ApprovalReview>()
+
+    private var lastApprovalSeq = -1L
+    // Core can send session.attached (cursor+1) before the attach response itself.
+    private var attachedSnapshotCursor: Long? = null
+    private var lastSnapshotLease: Any? = null
+    private val retiredRequests = mutableSetOf<String>()
+    private val approvalTurns = mutableMapOf<String, String>()
+    private val approvalTools = mutableMapOf<String, String>()
+    private var reviewWatcher: Job? = null
+
+    private var lastReadMarker: Any? = null
+
+    private fun recoverReadOnly(snapshot: ChatHistory) {
+        val read = snapshot.readSnapshot ?: return
+        val marker = read.marker
+        if (marker.identity === lastReadMarker || marker.session != sessionId || !marker.current() ||
+            snapshot.cursor != read.cursor || read.cursor < 0L || !isRealSource || disposed ||
+            snapshot.approvalSnapshot != null || reviewGateway?.currentApprovalLease(sessionId) != null) return
+        lastReadMarker = marker.identity
+        if (read.reset) {
+            lastApprovalSeq = -1L
+            val announced = marker.fromSeq == read.cursor
+            attachedSnapshotCursor = read.cursor.takeIf { announced }
+            live.rewindSequence(if (announced) read.cursor + 1 else read.cursor)
+        }
+        if (read.cursor < lastApprovalSeq || (read.cursor < live.lastSeq &&
+            !(attachedSnapshotCursor == read.cursor && read.cursor == live.lastSeq - 1))) return
+        lastApprovalSeq = read.cursor
+        for (request in read.notices) restorePendingCard(request, null)
+    }
+
+    /** loadHistory rebuilds the tool rows from the transcript. The transcript
+     * only has the original Running row, not the approval overlay. Reapply the
+     * same pending request without fabricating a new card or reviving a result. */
+    private fun restorePendingCard(request: TurnApprovalRequiredPayload, lease: Any?) {
+        if (request.requestId in retiredRequests) return
+        val id = requestIdToCallId[request.requestId]
+        if (id == null) {
+            onApprovalRequired(request, lease)
+            return
+        }
+        if (approvalTurns[request.requestId] != request.turnId ||
+            approvalTools[request.requestId] != request.tool || approvals[id] != null) return
+        val deadline = approvalExpiresAt[id] ?: return
+        if (deadline.at != request.expiresAt) return
+        val index = items.indexOfFirst { it is ChatItem.Tool && it.call.id == id }
+        if (index < 0) {
+            items += ChatItem.Tool(ToolCall(
+                id = id, turnId = request.turnId, name = request.tool, argsPreview = null,
+                risk = request.risk, state = ToolRunState.PendingApproval,
+            ))
+        } else {
+            val tool = (items[index] as ChatItem.Tool).call
+            if (tool.turnId != request.turnId || !sameToolName(tool.name, request.tool) ||
+                (tool.state != ToolRunState.Running && tool.state != ToolRunState.PendingApproval)) return
+            items[index] = ChatItem.Tool(tool.copy(state = ToolRunState.PendingApproval, risk = request.risk))
+        }
+        if (lease != null && id !in pendingDispatches && id !in reviewRequests &&
+            !deadline.expired(clock()) && request.canReview(sessionId, clock())) {
+            bindApprovalReview(id, request, lease)
+        }
+    }
+
+    private fun recoverApprovals(snapshot: ChatHistory) {
+        recoverReadOnly(snapshot)
+        val gateway = reviewGateway ?: return
+        val owner = gateway.currentApprovalLease(sessionId)
+        // Disconnect or rotation invalidates the old review even when the new snapshot is empty.
+        reviewRequests.keys.toList().forEach { id ->
+            if (reviewRequests[id]?.lease !== owner) discardReview(id)
+        }
+        val incoming = snapshot.approvalSnapshot ?: return
+        if (!allowsChanges || turns.synthetic || incoming.sessionId != sessionId || incoming.lease !== owner ||
+            snapshot.cursor != incoming.cursor || incoming.cursor < 0 || incoming.lease === lastSnapshotLease) return
+        if (incoming.resetCursor) {
+            // Only the transport can mark an actual rollback, and only on the
+            // authenticated snapshot of a fresh lease, never a delayed replay.
+            lastApprovalSeq = -1L
+            val announced = incoming.announced?.fromSeq == incoming.cursor
+            attachedSnapshotCursor = incoming.cursor.takeIf { announced }
+            live.rewindSequence(if (announced) incoming.cursor + 1 else incoming.cursor)
+        }
+        if (incoming.cursor < lastApprovalSeq ||
+            (incoming.cursor < live.lastSeq && !(attachedSnapshotCursor == incoming.cursor &&
+                incoming.cursor == live.lastSeq - 1))) return
+        lastSnapshotLease = incoming.lease
+        lastApprovalSeq = incoming.cursor
+        for (request in incoming.requests) {
+            if (!request.canReview(sessionId, clock()) || request.requestId in retiredRequests) continue
+            restorePendingCard(request, incoming.lease)
+        }
+    }
+
+    private fun bindApprovalReview(callId: String, request: TurnApprovalRequiredPayload, lease: Any) {
+        if (reviewGateway?.currentApprovalLease(sessionId) !== lease) return
+        reviewRequests[callId] = ApprovalReview(request, lease)
+        // Session-level cleanup also runs when this card is not composed (another tab, off-screen).
+        if (reviewWatcher?.isActive == true) return
+        reviewWatcher = wireScope.launch {
+            while (reviewRequests.isNotEmpty()) {
+                kotlinx.coroutines.delay(500L)
+                reviewRequests.keys.toList().forEach { id ->
+                    if (approvalReview(id) == null) discardReview(id)
+                }
+            }
+        }
+    }
+
+    private fun discardReview(callId: String) {
+        reviewRequests.remove(callId)
+        pendingDispatches.remove(callId)
+    }
+
+    /** Invalidate on owner change even if the new owner reuses an identical request ID. */
+    fun clearApprovalReviews() {
+        reviewWatcher?.cancel()
+        reviewWatcher = null
+        lastSnapshotLease = null
+        reviewRequests.clear()
+        pendingDispatches.clear()
+    }
+
+    fun approvalReview(callId: String): ApprovalReview? {
+        val review = reviewRequests[callId] ?: return null
+        if (!allowsChanges || !isRealSource || turns.synthetic) return null
+        if (approvalOutcome(callId) != ApprovalOutcome.Pending) return null
+        if (approvalRequestId(callId) != review.request.requestId) return null
+        if (reviewGateway?.currentApprovalLease(sessionId) !== review.lease) return null
+        return review.takeIf { it.request.canReview(sessionId, clock()) }
+    }
+
+    fun approvalInFlight(callId: String): Boolean =
+        pendingDispatches[callId]?.let { it === approvalReview(callId) } == true
+
+    fun canDecideApproval(callId: String): Boolean =
+        allowsChanges && toolCallById(callId)?.state == ToolRunState.PendingApproval &&
+            approvalOutcome(callId) == ApprovalOutcome.Pending &&
+            (!isRealSource || (approvalReview(callId) != null && callId !in pendingDispatches))
+
+    fun forgetExpiredReview(callId: String) {
+        val end = approvalExpiresAt[callId] ?: return
+        if (end.expired(clock())) discardReview(callId)
+    }
 
     /** 服务端 `request_id` → 卡片 id。确定性：重放幂等，不依赖事件到达顺序。 */
     private fun approvalCallId(requestId: String): String = "approval:$requestId"
@@ -1901,7 +2386,7 @@ class ChatState(
         // 读时投影（不需要时钟驱动；resolved 事件晚到仍以服务端为准覆盖）。夹具卡片没有
         // expires_at，行为逐字节不变。
         val expiresAt = approvalExpiresAt[callId]
-        if (expiresAt != null && epochNowMs() >= expiresAt) return ApprovalOutcome.TimedOut
+        if (expiresAt?.expired(clock()) == true) return ApprovalOutcome.TimedOut
         return recorded ?: ApprovalOutcome.Pending
     }
 
@@ -1916,7 +2401,7 @@ class ChatState(
      * 起一个 60s 本地窗口（**只影响显示**，不写任何状态）。到点之后 [approvalOutcome]
      * 会读成 [ApprovalOutcome.TimedOut]（fail-closed），所以倒计时结束与灰化同一条真相。
      */
-    fun approvalDeadlineMs(callId: String): Long? = approvalExpiresAt[callId]
+    fun approvalDeadlineMs(callId: String): Long? = approvalExpiresAt[callId]?.at
 
     /** `⏷` detail expansion — tool name / batch / started-at rows under the args preview. */
     fun approvalDetailOpen(callId: String): Boolean = callId in approvalDetailRows
@@ -1925,77 +2410,48 @@ class ChatState(
         if (callId in approvalDetailRows) approvalDetailRows.remove(callId) else approvalDetailRows += callId
     }
 
-    /**
-     * ✓ 允许 / ✕ 拒绝 —— B6 起这是**真出网**的入口。
-     *
-     * ## 显式选择：没有 request_id 的卡片 = 只做本地投影
-     * 夹具 / 历史回放 / 假源卡片没有服务端 `request_id`（[approvalRequestId] == null）：
-     * 点下去只写本地投影、立刻返回 true，gateway **一次都不被碰**（出网 0 次，
-     * `ApprovalWireTest` 的探针钉住）。这是刻意保留的演示路径 —— 行为与接线前逐字节一致。
-     *
-     * ## 有 request_id 的卡片 = 乐观更新 + 失败回滚
-     * 点下去**先**本地变 Allowed/Denied（交互不等往返），然后经 [turns] 窄缝发
-     * `approval/decide`（scope 恒为 [ApprovalScope.ONCE] —— UI 先只发 once，参数位已留）。
-     * 失败回滚到 Pending 并给可读提示（[approvalFailureNotice]）：
-     *  - `APPROVER_INVALID` → 浏览器会话不能审批，请在设备端操作（**设计行为**，不是 bug）；
-     *  - `READ_ONLY_SESSION` → 只读会话；
-     *  - `NOT_FOUND` → 请求已过期或不存在；
-     *  - 超时/断线 → 可重试（回滚清掉在途标记，允许再点）。
-     *
-     * 双击/重复决定 = no-op：乐观写完成后 [approvalOutcome] 已不是 Pending，第二次点击在
-     * 入口就被拒 —— **不发第二次帧**。`turn.approval_resolved` 到达时以服务端为准覆盖本地。
-     */
-    fun decideApproval(callId: String, decision: Decision): Boolean {
-        val call = toolCallById(callId) ?: return false
-        if (call.state != ToolRunState.PendingApproval) return false
-        if (approvalOutcome(callId) != ApprovalOutcome.Pending) return false
-        val requestId = approvalRequestIds[callId]
-        approvals[callId] =
-            if (decision == Decision.Approve) ApprovalOutcome.Allowed else ApprovalOutcome.Denied
-        approvalDecidedAt[callId] = "T+${screenOpenMark.elapsedNow().inWholeSeconds}s"
-        if (requestId == null) return true // 夹具/回放/假源：只做本地投影（KDoc 的显式选择）
-        optimisticDecisions += callId
-        val wireDecision =
-            if (decision == Decision.Approve) ApprovalDecision.APPROVE else ApprovalDecision.DENY
-        wireScope.launch { decideApprovalOverWire(callId = callId, requestId = requestId, decision = wireDecision) }
-        return true
-    }
-
-    /** `approval/decide` 的出网与失败落地。成功时什么都不做（`turn.approval_resolved` 是唯一上屏者）。 */
-    private suspend fun decideApprovalOverWire(callId: String, requestId: String, decision: ApprovalDecision) {
-        try {
-            turns.decideApproval(requestId = requestId, decision = decision, scope = ApprovalScope.ONCE)
-        } catch (error: CancellationException) {
-            throw error
-        } catch (error: Exception) {
-            rollbackApproval(callId = callId, error = error)
+    /** Bind the click to the exact review rendered, not a newly fetched capability. */
+    fun decideApproval(callId: String, decision: Decision, reviewed: ApprovalReview? = null): Boolean {
+        if (!canDecideApproval(callId)) return false
+        if (!isRealSource) {
+            approvals[callId] = if (decision == Decision.Approve) ApprovalOutcome.Allowed else ApprovalOutcome.Denied
+            approvalDecidedAt[callId] = "T+${screenOpenMark.elapsedNow().inWholeSeconds}s"
+            return true
         }
-    }
-
-    /**
-     * 失败回滚：只有**本地乐观值**还在（[optimisticDecisions] 命中）才回滚 —— 若
-     * `turn.approval_resolved` 已先到（服务端已决），本地错误帧只是迟到，覆盖服务端事实
-     * 就是撒谎。
-     */
-    private fun rollbackApproval(callId: String, error: Exception) {
-        if (callId !in optimisticDecisions) return
-        optimisticDecisions.remove(callId)
-        approvals.remove(callId)
-        approvalDecidedAt.remove(callId)
-        lastNotice = approvalFailureNotice(error)
+        val gateway = reviewGateway ?: return false
+        val review = reviewed ?: return false
+        if (review !== approvalReview(callId)) return false
+        pendingDispatches[callId] = review
+        val wireDecision = if (decision == Decision.Approve) ApprovalDecision.APPROVE else ApprovalDecision.DENY
+        wireScope.launch {
+            try {
+                if (review !== approvalReview(callId) || pendingDispatches[callId] !== review) return@launch
+                gateway.decideReviewedApproval(
+                    sessionId, review.request.requestId, wireDecision, ApprovalScope.ONCE, review.lease,
+                )
+                // ACK is not a decision. Keep both actions disabled until the terminal event.
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (pendingDispatches[callId] === review && approvalReview(callId) === review) {
+                    pendingDispatches.remove(callId)
+                    lastNotice = approvalFailureNotice(error)
+                }
+            }
+        }
+        return true
     }
 
     /** B6 四类口径：三类语义错误各有指定文案，其余按冻结表分四类给「可重试」。 */
     private fun approvalFailureNotice(error: Exception): String {
-        val detail = error.message?.takeIf { it.isNotBlank() } ?: error::class.simpleName ?: "通道异常"
         return when {
             error is VadeException && error.code == VadeErrorCodes.APPROVER_INVALID ->
                 "审批未送达：浏览器会话不能审批，请在设备端操作（设计行为，不是故障）"
             error is VadeException && error.code == VadeErrorCodes.READ_ONLY_SESSION ->
-                "审批未送达：只读会话不能审批（$detail）"
+                "审批未送达：只读会话不能审批"
             error is VadeException && error.code == VadeErrorCodes.NOT_FOUND ->
                 "审批未送达：审批请求已过期或不存在，可刷新后重试"
-            else -> "审批未送达（${loadErrorCategoryOf(error).label}）：$detail，可重试"
+            else -> "审批未送达（${loadErrorCategoryOf(error).label}），可重试"
         }
     }
 
@@ -2006,9 +2462,11 @@ class ChatState(
      * 的全量参数就是泄漏；卡体沿用 `args_preview` 口径（本轮事件没有它 → 占位行）。
      */
     private fun projectApprovalLifecycle(event: VadeEvent) {
-        if (!isRealSource) return
+        if (!isRealSource || (event !is TurnApprovalRequired && event !is TurnApprovalResolved)) return
+        if (event.seq <= lastApprovalSeq) return
+        lastApprovalSeq = event.seq
         when (event) {
-            is TurnApprovalRequired -> onApprovalRequired(event.payload)
+            is TurnApprovalRequired -> onApprovalRequired(event.payload, reviewGateway?.eventApprovalLease(event))
             is TurnApprovalResolved -> onApprovalResolved(event.payload)
             else -> Unit
         }
@@ -2022,13 +2480,27 @@ class ChatState(
      * `approval:<request_id>`（子代理审批广播在父会话流里、`turn_id` 是子回合，父会话
      * 没有它的工具卡 —— 正是走降级的一类）。FULL args 不进卡片（见 [projectApprovalLifecycle]）。
      */
-    private fun onApprovalRequired(p: TurnApprovalRequiredPayload) {
-        if (requestIdToCallId.containsKey(p.requestId)) return // 重放/重复帧：幂等，不建第二张卡
+    private fun onApprovalRequired(p: TurnApprovalRequiredPayload, snapshotLease: Any?) {
+        if (p.requestId in retiredRequests) return
+        if (p.requestId.isBlank() || p.turnId.startsWith("page:")) return
+        if (p.sessionId != null && p.sessionId != sessionId) return
+        requestIdToCallId[p.requestId]?.let { existing ->
+            // A conflicting replay must not let stale details authorize a changed request.
+            if (reviewRequests[existing]?.request != p) discardReview(existing)
+            return
+        }
         val boundId = bindableToolCardId(p)
         val callId = boundId ?: approvalCallId(p.requestId)
+        approvalTurns[p.requestId] = p.turnId
+        approvalTools[p.requestId] = p.tool
         approvalRequestIds[callId] = p.requestId
         requestIdToCallId[p.requestId] = callId
-        approvalExpiresAt[callId] = p.expiresAt
+        approvalExpiresAt[callId] = ApprovalDeadline(p.expiresAt)
+        if (!turns.synthetic && allowsChanges && p.canReview(sessionId, clock())) {
+            snapshotLease?.let { lease ->
+                bindApprovalReview(callId, p, lease)
+            }
+        }
         if (boundId != null) {
             val index = items.indexOfFirst { it is ChatItem.Tool && it.call.id == boundId }
             if (index >= 0) {
@@ -2109,21 +2581,28 @@ class ChatState(
     }
 
     /**
-     * `turn.approval_resolved` 到达 → **服务端为准**：覆盖乐观值，并记下 `by`/`scope`
+     * `turn.approval_resolved` 到达 → **服务端为准**：写入唯一终态，并记下 `by`/`scope`
      * （归属行形如「admin 批准 · 本次会话内有效」——by 与决定方向、scope 都是服务端事实）。
      * A3 · request → 卡片的解析走 [requestIdToCallId]：绑定卡（工具卡的 call_id）与
      * 降级卡（`approval:<request_id>`）同一条路径收口。未知 request（父会话根本没见过它）
      * 不建卡、不崩。
      */
     private fun onApprovalResolved(p: TurnApprovalResolvedPayload) {
-        val callId = requestIdToCallId[p.requestId] ?: return
+        if (p.sessionId != null && p.sessionId != sessionId) return
+        if (p.requestId.isBlank() || p.turnId.isBlank()) return
+        if (approvalTurns[p.requestId]?.let { it != p.turnId } == true) return
+        val callId = requestIdToCallId[p.requestId]
         val outcome = when (p.decision) {
             ApprovalDecision.APPROVE.raw -> ApprovalOutcome.Allowed
-            ApprovalDecision.DENY.raw -> ApprovalOutcome.Denied
+            ApprovalDecision.DENY.raw -> if (
+                p.by == "system" && p.state == "running" &&
+                callId != null && approvalExpiresAt[callId]?.let { it.at > 0 && it.expired(clock()) } == true
+            ) ApprovalOutcome.TimedOut else ApprovalOutcome.Denied
             else -> return // 契约外的决定值：宁可保留现状，也不编一个终态
         }
+        if (!retiredRequests.add(p.requestId) || callId == null) return
         approvals[callId] = outcome
-        optimisticDecisions.remove(callId)
+        discardReview(callId)
         approvalDecidedAt[callId] = approvalResolvedLabel(p)
     }
 
@@ -2139,6 +2618,7 @@ class ChatState(
 
     /** Timeout projection: the same card flips to 「已超时」 without a user decision. */
     fun expireApproval(callId: String): Boolean {
+        if (isRealSource) return false
         val call = toolCallById(callId) ?: return false
         if (call.state != ToolRunState.PendingApproval) return false
         if (approvalOutcome(callId) != ApprovalOutcome.Pending) return false
@@ -2243,12 +2723,14 @@ class ChatState(
 
     /** 主按钮可用态（空输入 / 未勾选 / confirm 不走这里）。 */
     fun canSubmitInput(inputId: String): Boolean {
+        if (!allowsChanges) return false
         val input = pendingInputs.firstOrNull { it.inputId == inputId } ?: return false
         return answerValueOf(input) != null
     }
 
     /** 提交按钮 / ⌘Enter：组装值 → `turn/input`。成功后摘卡，失败留在原地可重试。 */
     fun submitInput(inputId: String): Boolean {
+        if (!allowsChanges) return false
         val input = pendingInputs.firstOrNull { it.inputId == inputId } ?: return false
         val value = answerValueOf(input) ?: run {
             lastNotice = when (input.kind) {
@@ -2264,6 +2746,7 @@ class ChatState(
 
     /** confirm 的两键：`true` = 是，`false` = 否（wire 是布尔，不是字符串）。 */
     fun submitConfirm(inputId: String, confirmed: Boolean): Boolean {
+        if (!allowsChanges) return false
         val input = pendingInputs.firstOrNull { it.inputId == inputId } ?: return false
         if (input.kind != InputKind.CONFIRM) return false
         return sendAnswer(inputId, InputValue.Flag(confirmed))
@@ -2274,6 +2757,7 @@ class ChatState(
      * 成功后摘卡 + 一行状态；失败留在原地（关掉了却没送到 = 屏上撒谎）。
      */
     fun cancelInput(inputId: String): Boolean {
+        if (!allowsChanges) return false
         if (pendingInputs.none { it.inputId == inputId }) return false
         if (inputId in inputsInFlight) return false
         inputsInFlight += inputId
@@ -2456,6 +2940,7 @@ class ChatState(
     fun dispose() {
         if (disposed) return
         disposed = true
+        clearApprovalReviews()
         cancelQuote()
         quoteChannel = null
         wireScope.cancel()
@@ -2635,4 +3120,10 @@ data class StagedAttachment(
     val uploadId: String? = null,
     /** The pick behind the chip — identity used to refuse duplicate staging. */
     val pending: PendingAttachment? = null,
+    /** A retained receipt, not a picker grant. Can only be removed/reselected. */
+    val requiresSelection: Boolean = false,
+    /** Only live, in-memory picks can carry these decisions. Draft recovery never restores consent. */
+    val awaitingVision: Boolean = false,
+    val asFile: Boolean = false,
+    val visionRejected: Boolean = false,
 )

@@ -52,6 +52,35 @@ class AppNavState(
     initialTab: Int = 0,
     panelOpen: Boolean = false,
 ) {
+    private var activityOrigin = false
+    internal var linkedSession by mutableStateOf(false)
+        private set
+
+    /** A single run deep link, never a cross-session breadcrumb history. */
+    internal class Parent(val id: String, val topPx: Int?, val fromActivity: Boolean)
+    private var parent: Parent? = null
+    internal var returning: Parent? by mutableStateOf(null)
+        private set
+
+    private fun forgetOrigin() {
+        activityOrigin = false
+        linkedSession = false
+        parent = null
+        returning = null
+    }
+
+    internal fun openRunChild(from: String, child: String, topPx: Int?): Boolean {
+        if (from != selectedItemId || !detailOpen || child.isBlank() || from == child) return false
+        val prior = Parent(from, topPx?.coerceAtLeast(0), activityOrigin)
+        openSession(child)
+        parent = prior
+        return true
+    }
+
+    internal fun consumed(anchor: Parent) {
+        if (returning === anchor) returning = null
+    }
+
     /** 当前一级 tab（下标对应 [VadeAppTabs]）。 */
     var selectedTab: Int by mutableIntStateOf(initialTab.coerceIn(0, VadeAppTabs.lastIndex))
         private set
@@ -84,6 +113,7 @@ class AppNavState(
      */
     fun selectTab(index: Int, layout: ShellLayout) {
         val target = index.coerceIn(0, VadeAppTabs.lastIndex)
+        if (target != selectedTab || !layout.twoPane) forgetOrigin()
         if (target != selectedTab) {
             selectedTab = target
             // 换 tab = 离开这一页：详情关闭。选中 id 保留（回到会话 tab 时列表仍能标出它），
@@ -110,24 +140,47 @@ class AppNavState(
         openDetail(id)
     }
 
+    /** A link may only focus a configured dock pane, even from the later focus effect. */
+    internal fun openLinkedSession(id: String) {
+        openSession(id)
+        linkedSession = true
+    }
+
+    /** One back action returns to Activity, unless another destination was explicitly selected. */
+    fun openActivitySession(id: String) {
+        openSession(id)
+        activityOrigin = true
+    }
+
     /** 打开详情（沿用当前选中条目）。 */
     fun openDetail() {
+        forgetOrigin()
         detailOpen = true
     }
 
     /** 打开某个条目的详情（同时记住选中）。 */
     fun openDetail(id: String) {
+        forgetOrigin()
         selectedItemId = id
         detailOpen = true
     }
 
     /** 关闭详情、回到列表；手机抽屉语义下**保留选中**。 */
     fun closeDetail() {
+        forgetOrigin()
         detailOpen = false
+    }
+
+    /** Never return from a child task to a transcript that has just been deleted. */
+    internal fun forgetDeleted(id: String) {
+        if (selectedItemId == id) clearSelection()
+        if (parent?.id == id) parent = null
+        if (returning?.id == id) returning = null
     }
 
     /** 清选中并关闭详情（侧栏 / 双栏的「退一层」）。 */
     fun clearSelection() {
+        forgetOrigin()
         detailOpen = false
         selectedItemId = null
     }
@@ -142,7 +195,15 @@ class AppNavState(
      */
     fun back(layout: ShellLayout) {
         if (!detailOpen) return
+        parent?.let { origin ->
+            openSession(origin.id)
+            activityOrigin = origin.fromActivity
+            returning = origin
+            return
+        }
+        val toActivity = activityOrigin
         if (layout.nav == NavMode.BottomBar) closeDetail() else clearSelection()
+        if (toActivity) selectedTab = 1
     }
 
     /** 开合右面板。 */

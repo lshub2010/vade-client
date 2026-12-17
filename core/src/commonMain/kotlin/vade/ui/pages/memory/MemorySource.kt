@@ -27,13 +27,16 @@ interface MemorySource {
     /** 是否假数据（决定页面画不画「假数据」提示）。 */
     val isFake: Boolean get() = false
 
+    /** A browser admin cookie can read but must never advertise a write path. */
+    val writable: Boolean get() = true
+    val inspection: vade.ui.admin.MemoryInspection? get() = null
+
     /** 按 [query] 重读一次（首读 / 换筛选 / 重试都走这里）。 */
     suspend fun refresh(query: MemoryQuery)
 
     /**
-     * 把一条会话级记忆提升为全局（core `memory/admin/promote`）。
-     *
-     * 这是**唯一**能改「层级」的动作，与 archive/restore 一样由 core 提供。
+     * 只允许暂存候选晋升为全局记忆。服务端可能生成新 ID 或合并到已有条目。
+     * 不是把已生效的 session 记忆改成 global。
      */
     suspend fun promote(id: String)
 
@@ -90,7 +93,12 @@ data class MemoryItem(
     val createdAtLabel: String = "",
     val namespace: String = "",
     val tags: List<String> = emptyList(),
-)
+    val recognized: Boolean = true,
+) {
+    val canPromote: Boolean get() = recognized && status == MemoryStatus.Staging
+    val canArchive: Boolean get() = recognized && status == MemoryStatus.Active
+    val canRestore: Boolean get() = recognized && status == MemoryStatus.Archived
+}
 
 /**
  * 检索条件。三个字段都可为空：
@@ -102,6 +110,10 @@ data class MemoryQuery(
     val text: String = "",
     val layer: MemoryLayer? = null,
     val status: MemoryStatus? = null,
+    val namespace: String = "",
+    val sinceSeconds: Long? = null,
+    val untilSeconds: Long? = null,
+    val cursor: String? = null,
 )
 
 /** 记忆列表的状态。 */
@@ -111,7 +123,9 @@ sealed interface MemoryState {
     data object Loading : MemoryState
 
     /** 读到了（可能是空，空也是一种答案 —— 页面按 [MemoryQuery] 决定文案）。 */
-    data class Loaded(val items: List<MemoryItem>) : MemoryState
+    data class Loaded(
+        val items: List<MemoryItem>, val next: String? = null, val query: MemoryQuery? = null,
+    ) : MemoryState
 
     /** 没有管理面凭据（401）。 */
     data class Unauthorized(val detail: String = "") : MemoryState
@@ -137,6 +151,9 @@ fun filterMemories(items: List<MemoryItem>, query: MemoryQuery): List<MemoryItem
     return items
         .asSequence()
         .filter { query.layer == null || it.layer == query.layer }
+        .filter { query.namespace.isBlank() || it.namespace == query.namespace.trim() }
+        .filter { query.sinceSeconds == null || it.createdAt / 1000 >= query.sinceSeconds }
+        .filter { query.untilSeconds == null || it.createdAt / 1000 <= query.untilSeconds }
         .filter { query.status == null || it.status == query.status }
         .filter { item ->
             needle.isEmpty() ||
@@ -225,7 +242,8 @@ class FakeMemorySource(
     override suspend fun promote(id: String) {
         val index = items.indexOfFirst { it.id == id }
         if (index < 0) return
-        items[index] = items[index].copy(layer = MemoryLayer.Global)
+        if (!items[index].canPromote) return
+        items[index] = items[index].copy(layer = MemoryLayer.Global, status = MemoryStatus.Active)
         publish()
     }
 
@@ -234,6 +252,7 @@ class FakeMemorySource(
         if (reason.isBlank()) return
         val index = items.indexOfFirst { it.id == id }
         if (index < 0) return
+        if (!items[index].canArchive) return
         items[index] = items[index].copy(status = MemoryStatus.Archived)
         publish()
     }
@@ -241,6 +260,7 @@ class FakeMemorySource(
     override suspend fun restore(id: String) {
         val index = items.indexOfFirst { it.id == id }
         if (index < 0) return
+        if (!items[index].canRestore) return
         items[index] = items[index].copy(status = MemoryStatus.Active)
         publish()
     }

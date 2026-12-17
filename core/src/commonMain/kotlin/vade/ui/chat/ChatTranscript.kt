@@ -24,6 +24,26 @@ data class ChatHistory(
     val receivedClientIds: Set<String> = emptySet(),
     /** Bound to this snapshot's client. Missing/old peers have no enabled channel. */
     val quoteChannel: QuoteChannel? = null,
+    val closed: Boolean = false,
+    val busy: Boolean = false,
+    /** Authoritative reconnect points. No new attach and no body replay cache. */
+    val resumed: Flow<ChatHistory>? = null,
+    val cursor: Long? = null,
+    val turnByMessage: Map<String, String> = emptyMap(),
+    val localEchoByMessage: Map<String, String> = emptyMap(),
+    /** Null for browsers, modules, legacy peers, and any snapshot without a verified lease. */
+    val approvalSnapshot: ApprovalSnapshot? = null,
+) {
+    // In-memory read model only: never a grant and never copied into local history.
+    internal var readSnapshot: ReadSnapshot? = null
+    internal var textAttachment: vade.ui.protocol.TextAttachment? = null
+}
+
+internal class ReadSnapshot(
+    val marker: vade.ui.protocol.AttachResult.SnapshotHeader,
+    val cursor: Long,
+    val reset: Boolean,
+    val notices: List<vade.ui.protocol.TurnApprovalRequiredPayload>,
 )
 
 /**

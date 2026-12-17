@@ -80,6 +80,8 @@ internal fun rememberSpeechAction(chat: ChatState, field: FocusRequester): (() -
     }
     if (!available) return null
     var explain by remember { mutableStateOf(false) }
+    var requesting by remember { mutableStateOf(false) }
+    vade.ui.navigation.GuardInboundRoute { requesting }
     var open by remember { mutableStateOf(false) }
     fun keyboard(reason: String) {
         Toast.makeText(context, reason, Toast.LENGTH_LONG).show()
@@ -87,6 +89,7 @@ internal fun rememberSpeechAction(chat: ChatState, field: FocusRequester): (() -
     }
     val requested = "android.voicePermissionRequested"
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        requesting = false
         if (granted) open = true
         else keyboard("未授权麦克风，已切回键盘。可在系统设置中开启。")
     }
@@ -98,8 +101,11 @@ internal fun rememberSpeechAction(chat: ChatState, field: FocusRequester): (() -
             ChatButton("继续", primary = true) {
                 explain = false
                 Preferences.write(requested, "yes")
-                runCatching { permission.launch(Manifest.permission.RECORD_AUDIO) }
-                    .onFailure { keyboard("无法请求麦克风权限，请使用键盘。") }
+                requesting = true
+                runCatching { permission.launch(Manifest.permission.RECORD_AUDIO) }.onFailure {
+                    requesting = false
+                    keyboard("无法请求麦克风权限，请使用键盘。")
+                }
             }
         },
     )

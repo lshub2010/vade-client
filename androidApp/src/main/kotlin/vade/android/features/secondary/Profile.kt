@@ -1,11 +1,12 @@
 package vade.android.features.secondary
 
 import android.content.Intent
-import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import vade.android.design.glass.VadeSwitchRow
 import vade.android.design.glass.VadeLiquidTextButton
+import vade.android.design.components.VadeChoice
 import vade.android.design.tokens.VadeDesign
 import vade.android.design.glass.VadeLiquidButton
 import vade.ui.icon.MetaIcons
@@ -17,14 +18,23 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.*
-import io.ktor.http.HttpMethod
-import kotlinx.serialization.json.*
+import kotlinx.coroutines.launch
 import vade.android.integration.VadeConnection
 import vade.ui.admin.*
 import vade.ui.pages.profile.NotificationSpecs
 import vade.ui.pages.profile.ProfileSwitchSpecs
 import vade.ui.platform.Preferences
+import vade.ui.ds.theme.LocalAppearance
+import vade.ui.ds.theme.NavigationStyle
+import vade.ui.ds.theme.Skin
+import vade.ui.pages.profile.VadeThemeMode
+import vade.android.design.glass.VadeGlassTier
+import vade.android.design.glass.vadeGlassTier
+import androidx.compose.ui.platform.LocalView
 
 @Composable internal fun Profile(connection: VadeConnection, go: (Destination) -> Unit, nativeAvailable: Boolean) {
     val label = connectionTitle(connection.connected, connection.busy, connection.connectionState,
@@ -40,11 +50,53 @@ import vade.ui.platform.Preferences
         Link(Destination.Models, VadeIcons.Model, "内核默认值与会话模型"),
         Link(Destination.Usage, VadeIcons.PageChart))
     NavGroup("管理", go,
-        Link(Destination.Bind, VadeIcons.Pending, admin),
+        Link(Destination.Bind, VadeIcons.Pending, if (connection.admin?.localModules == null)
+            "$admin · 登录后可在 Core 主机安装模块" else admin),
         Link(Destination.GlobalModel, VadeIcons.Model, "管理面授权后可修改"),
         Link(Destination.Devices, MetaIcons["phone"] ?: VadeIcons.Person),
         skillLink.copy(detail = ""), memoryLink.copy(detail = ""))
     AdminTopology(connection, go)
+    val owner = connection.admin
+    val client = connection.adminClient
+    owner?.policyAccess?.let { access ->
+        key(owner, client, access) {
+            Panel {
+                Section("全局设置")
+                NativePolicies(access, true) {
+                    client != null && connection.admin === owner && connection.adminClient === client &&
+                        connection.adminOwner.state.value.client === client
+                }
+            }
+        }
+    }
+    owner?.localModules?.let { access ->
+        key(owner, client, access) {
+            Panel {
+                Section("Core 本机模块")
+                LocalModuleControls(
+                    access = access,
+                    enabled = !connection.adminState.busy,
+                    current = {
+                        client != null && connection.admin === owner && connection.adminClient === client &&
+                            connection.adminOwner.state.value.client === client
+                    },
+                    note = { text, warning -> if (warning) Text(text) else Hint(text) },
+                    action = { label, ready, click ->
+                        VadeLiquidTextButton(label, enabled = ready, onClick = click)
+                    },
+                    secret = { value, change -> Input("管理员密码", value, true, secret = true, change = change) },
+                )
+            }
+        }
+    }
+    owner?.moduleInvites?.let { capability ->
+        key(owner, client, capability) {
+            ModuleInvitation(capability) {
+                client != null && connection.admin === owner && connection.adminClient === client &&
+                    connection.adminOwner.state.value.client === client
+            }
+        }
+    }
     NavGroup(null, go,
         Link(Destination.About, VadeIcons.PageFile, "版本、许可证与诊断摘要"),
         if (debuggable()) Link(Destination.Gallery, VadeIcons.Grid, "仅调试版可见") else null)
@@ -129,6 +181,47 @@ import vade.ui.platform.Preferences
         { disconnect = false }) { disconnect = false; connection.disconnect() }
 }
 
+@Composable
+private fun AccountControls(
+    form: AdminAccountForm, ready: Boolean, begin: () -> Unit, confirm: (AdminAccountReview) -> Unit,
+) {
+    DisposableEffect(form) { onDispose { form.cancel() } }
+    val review = form.pending
+    if (review != null) {
+        Confirm(review.action.title + "？", review.summary,
+            when (review.action) {
+                AdminAccountAction.Password -> "确认更改"
+                AdminAccountAction.LogoutCurrent -> "仅退出本机"
+                AdminAccountAction.LogoutAll -> "全部登出"
+            },
+            { if (form.pending === review) form.cancel() }) { confirm(review) }
+    } else if (form.editing) {
+        BackHandler { form.cancel() }
+        Section("更改管理员密码")
+        Input("旧密码", form.old, ready, secret = true, change = form::updateOld)
+        Input("新密码", form.next, ready, secret = true, change = form::updateNext)
+        Input("再次输入新密码", form.repeat, ready, secret = true, change = form::updateRepeat)
+        Hint(form.problem ?: "新密码需 12–256 个字符，至少 4 个不同字符，不能使用常见弱密码。")
+        Actions {
+            VadeLiquidTextButton("核对更改", enabled = ready && form.canReview, onClick = {
+                form.propose(AdminAccountAction.Password)
+            })
+            VadeLiquidTextButton("取消", enabled = ready, onClick = form::cancel)
+        }
+    } else {
+        Actions {
+            VadeLiquidTextButton("更改管理员密码", enabled = ready, onClick = { begin(); form.edit() })
+            VadeLiquidTextButton("退出本机管理登录", enabled = ready, onClick = {
+                begin(); form.propose(AdminAccountAction.LogoutCurrent)
+            })
+            VadeLiquidTextButton("登出全部设备", enabled = ready, onClick = {
+                begin(); form.propose(AdminAccountAction.LogoutAll)
+            })
+        }
+        form.notice?.let { Hint(it) }
+    }
+}
+
 @Composable internal fun BindAdmin(connection: VadeConnection) {
     val owner = connection.adminOwner
     val state = connection.adminState
@@ -170,6 +263,14 @@ import vade.ui.platform.Preferences
         address?.let { Text(it) }
         device?.let { Hint("本机设备：$it") }
         if (state.canLogin && address != null && device != null && !switching) {
+            val active = state.client
+            if (active != null) {
+                val account = remember(owner, active) { AdminAccountForm { owner.reviewAccount(active, it) } }
+                AccountControls(account, ready, begin = { password = "" }) { review ->
+                    op.run { account.confirm(review) { owner.confirmAccount(active, it) } }
+                }
+                if (account.editing || account.pending != null) return@Panel
+            }
             Input("管理员密码", password, ready, secret = true) { password = it }
             VadeLiquidButton(primary = true, enabled = ready && password.isNotEmpty(),
                 onClick = { login = true }) { Text("使用原设备密钥登录", color = VadeDesign.colors.onAccent) }
@@ -206,7 +307,7 @@ import vade.ui.platform.Preferences
     val identity = verified
     if (identity == null) Panel {
         Section("核对邀请")
-        Hint("只接受系统信任、主机名匹配的 HTTPS 证书。不支持默认明文或未受信任的自签名证书。")
+        Hint("只接受主机名匹配的 HTTPS。自签证书请使用带 tls 指纹的完整邀请，并通过可信渠道核对。")
         Hint("短码另需填写管理面地址和独立核对过的身份指纹。")
         Input("邀请链接或绑定码", invite, ready, secret = true) { invite = it }
         val pasted = parseBindInput(invite)
@@ -228,9 +329,9 @@ import vade.ui.platform.Preferences
                 certificate = try { owner.inspectCertificate(uri) }
                 catch (e: kotlinx.coroutines.CancellationException) { throw e }
                 catch (_: Exception) {
-                    throw UserIssue("无法核验证书。请核对网络、HTTPS 主机名和系统证书信任，未发送邀请。", true)
+                    throw UserIssue("无法核验证书。请核对网络、HTTPS 主机名和证书指纹，未发送绑定票。", true)
                 }
-                "已核验系统证书和主机名。"
+                "已核验证书和主机名。"
             }
         }) { Text("检查服务器证书", color = VadeDesign.colors.onAccent) }
     } else Panel {
@@ -250,7 +351,7 @@ import vade.ui.platform.Preferences
     }
     certificate?.let { cert ->
         Confirm("核对管理面和证书", "${cert.address}\n身份指纹：${cert.identityShort}\n证书 SPKI：${cert.leaf}\n" +
-            (if (cert.hasInvitationPin) "邀请中的证书指纹已匹配。"
+            (if (cert.hasInvitationPin) "邀请中的证书指纹已匹配。请通过独立可信渠道核对地址、身份指纹与 SPKI。"
              else "邀请没有附带证书指纹，请通过另一个可信渠道核对上方 SPKI。") +
             "确认后仅向该证书对应的管理面发送一次性邀请，核验服务器身份。", "核验身份", { certificate = null }) {
             certificate = null
@@ -281,28 +382,26 @@ import vade.ui.platform.Preferences
     }
 }
 
-@Composable internal fun PreferencesPage(onTheme: ((String) -> Unit)?, onBarStyle: ((String) -> Unit)?, inbox: SecondaryInbox) {
-    var theme by remember { mutableStateOf(Preferences.read("android.theme") ?: "system") }
-    if (onTheme != null || onBarStyle != null) Panel {
+@Composable internal fun PreferencesPage(inbox: SecondaryInbox) {
+    val appearance = LocalAppearance.current
+    if (appearance != null) Panel {
         Section("外观")
-        if (onTheme != null) {
-            Hint("主题")
-            Segments(listOf("system" to "跟随系统", "light" to "浅色", "dark" to "深色"), theme) { value ->
-                Preferences.write("android.theme", value)
-                theme = value
-                onTheme(value)
+        Hint("皮肤")
+        Segments(Skin.entries.map { it to it.label }, appearance.skin, appearance::chooseSkin)
+        Hint("导航样式")
+        Segments(NavigationStyle.entries.map { it to it.label }, appearance.bar, appearance::chooseBar)
+        Hint("大屏切换至侧栏时，沿用此处选择的样式。")
+        Hint("明暗")
+        Segments(listOf(VadeThemeMode.FollowSystem to "跟随系统", VadeThemeMode.Light to "浅色",
+            VadeThemeMode.Dark to "深色"), appearance.theme, appearance::chooseTheme)
+        if (appearance.skin == Skin.Glass || appearance.bar == NavigationStyle.FloatingBlur) {
+            when (vadeGlassTier(LocalView.current.isHardwareAccelerated)) {
+                VadeGlassTier.Flat -> Hint("当前设备不支持背景模糊，使用带描边的高对比度底色。")
+                VadeGlassTier.Blur -> Hint("当前设备使用模糊和描边，不启用折射。")
+                VadeGlassTier.Refraction -> Unit
             }
         }
-        if (onBarStyle != null) {
-            var bar by remember { mutableStateOf(Preferences.read("android.barStyle") ?: "floatingBlur") }
-            Hint("底部导航")
-            Segments(listOf("fixed" to "固定", "floating" to "悬浮", "floatingBlur" to "悬浮模糊"), bar) { value ->
-                Preferences.write("android.barStyle", value)
-                bar = value
-                onBarStyle(value)
-            }
-        }
-        Hint("外观与阅读偏好保存在这台设备上。")
+        Hint(if (appearance.temporary) "部分外观设置未能保存在本机，仅本次生效。" else "外观只保存在这台设备上。")
     }
     Panel {
         Section("阅读与输入")
@@ -357,65 +456,184 @@ import vade.ui.platform.Preferences
     }
 }
 
-private fun JsonObject.field(key: String) = (get(key) as? JsonPrimitive)?.contentOrNull
-
 @Composable internal fun Devices(admin: AdminClient, connection: VadeConnection, go: (Destination) -> Unit) {
-    val op = rememberMutation()
-    var revoke by remember { mutableStateOf<String?>(null) }
     val self = connection.adminState.deviceId
-    var refresh by remember { mutableIntStateOf(0) }
-    Feedback(op, go)
-    Panel {
-        Section("本机当前会话")
-        TransportLabel(connection.transport)
-        Hint("下列设备登记仅代表管理面授权，不能据此推断其他设备的消息加密方式。")
+    val access = connection.admin?.managementDevices
+    if (self == null || access == null || connection.adminClient !== admin) {
+        NeedsAdmin(go)
+        return
     }
-    VadeLiquidButton(onClick = { refresh++ }, enabled = !op.working) { Text("刷新设备", color = VadeDesign.colors.textPrimary) }
-    Remote(op.revision to refresh, go, { admin.get("/admin/api/devices", JsonObject.serializer()).valueOrThrow() }) { data ->
-        val devices = data["items"] as? JsonArray
-        when {
-            devices == null -> Hint("无法识别设备列表。")
-            devices.isEmpty() -> Hint("未找到已绑定设备。")
-            else -> {
-                Hint("已绑定 ${devices.size}" + (data.field("max")?.let { " / $it" } ?: ""))
-                devices.forEach { item ->
-                    val device = item as? JsonObject ?: return@forEach
-                    val id = device.field("device_id") ?: return@forEach
-                    Panel {
-                        Section((device.field("label")?.ifBlank { null } ?: id) + if (self == id) " · 本机" else "")
-                        Text(id)
-                        Hint(listOfNotNull(device.field("alg"), device.field("fp8"),
-                            when (device.field("hardware_backed")) {
-                                "true" -> "硬件保护"
-                                "false" -> "软件密钥"
-                                else -> "密钥保护方式未知"
-                            }).joinToString(" · "))
-                        if (device.field("hardware_backed") == "false")
-                            Text("此密钥未受硬件保护", color = VadeDesign.colors.warning, style = VadeDesign.typography.caption)
-                        listOfNotNull(device.field("platform"), device.field("app_version"))
-                            .joinToString(" · ").takeIf { it.isNotBlank() }?.let { Hint(it) }
-                        device.field("added_at")?.let { Hint("添加于 $it") }
-                        device.field("last_used_at")?.let { Hint("上次使用 $it") }
-                        if (!op.readOnly) VadeLiquidTextButton(text = "撤销访问",
-                            enabled = !op.working, onClick = { revoke = id })
+    key(access, admin, self) {
+        val directory = remember {
+            ManagementDevices(access, self, allowSelf = true) {
+                connection.adminClient === admin && connection.adminOwner.state.value.client === admin &&
+                    connection.adminState.deviceId == self
+            }
+        }
+        val scope = rememberCoroutineScope()
+        DisposableEffect(directory) { onDispose { directory.dispose() } }
+        LaunchedEffect(directory) { directory.refresh() }
+        Panel {
+            Section("本机当前会话")
+            TransportLabel(connection.transport)
+            Hint("下列登记仅代表管理授权。当前管理面未报告平台、应用版本，不能据此推断其他设备的消息加密方式。")
+        }
+        if (directory.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        directory.notice?.let { Hint(it) }
+        VadeLiquidButton(onClick = { scope.launch { directory.refresh() } },
+            enabled = !directory.busy && directory.pending == null) { Text("刷新设备", color = VadeDesign.colors.textPrimary) }
+        if (directory.maximum > 0) Hint("已绑定 ${directory.rows.size} / ${directory.maximum}")
+        for (record in directory.rows) key(record.id) {
+            Panel {
+                Section(record.label + if (record.self) " · 本机" else "")
+                Text("设备 ID：${record.id}")
+                if (record.hardwareClaim) Hint(record.protection)
+                else Text(record.protection, color = VadeDesign.colors.warning, style = VadeDesign.typography.caption)
+                Hint(record.times)
+                VadeLiquidTextButton(text = "撤销访问", enabled = directory.canPropose(record),
+                    onClick = { directory.propose(record) })
+            }
+        }
+        directory.question?.let { question ->
+            Confirm("撤销设备访问？", question, "确认撤销", directory::cancel) {
+                scope.launch {
+                    if (directory.confirm() && connection.adminClient === admin &&
+                        connection.adminState.deviceId == self) {
+                        connection.adminOwner.retireConfirmed(admin.baseUrl, self)
                     }
                 }
             }
         }
     }
-    revoke?.let { id ->
-        Confirm("撤销设备访问？", id + if (self == id) "\n本机需要重新绑定管理面。" else "\n该设备将失去管理权限。",
-            "撤销", { revoke = null }) {
-            revoke = null
-            op.run {
-                val ack = admin.send(HttpMethod.Post, "/admin/api/devices/${Uri.encode(id)}/revoke",
-                    AdminAck.wireSerializer, JsonObject(emptyMap())).valueOrThrow()
-                if (!ack.ok) throw UserIssue("内核未确认撤销，请刷新设备列表。")
-                if (self == id && connection.adminClient === admin) {
-                    val result = connection.adminOwner.retireConfirmed(admin.baseUrl, id)
-                    "已撤销设备访问。$result"
-                } else "已撤销设备访问"
-            }
+}
+
+@Composable
+private fun ModuleInvitation(access: ModuleInviteAccess, current: () -> Boolean) {
+    val form = remember(access) { ModuleInviteForm(access, current = current) }
+    var open by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    DisposableEffect(form) { onDispose { form.dispose() } }
+    LaunchedEffect(form, form.pending) {
+        while (form.pending) {
+            form.tick()
+            kotlinx.coroutines.delay(250)
         }
     }
+    Panel {
+        Section("模块配对")
+        if (!open) {
+            VadeLiquidTextButton("邀请模块接入", onClick = { open = true })
+        } else {
+            Hint("配对码仅显示一次，离开页面不会自动撤销。请只交给你信任的模块。")
+            Input("模块 ID，如 com.example.assistant", form.module, !form.busy && !form.pending, change = form::update)
+            Input("实例 ID（可选），如 worker-1", form.instance, !form.busy && !form.pending,
+                change = form::updateInstance)
+            Hint("留空即不限定实例。可使用小写字母、数字和短横线，不以短横线开头，最多 32 位。")
+            val question = form.confirmation
+            if (question != null) {
+                Hint(question)
+                Actions {
+                    VadeLiquidTextButton("确认", enabled = !form.busy, onClick = { scope.launch { form.confirm() } })
+                    VadeLiquidTextButton("取消", enabled = !form.busy, onClick = form::cancel)
+                }
+            } else if (form.pending) {
+                form.code?.let { Hint("一次性配对码：$it · 剩余 ${form.remaining} 秒") }
+                VadeLiquidTextButton("撤销本次邀请…", enabled = !form.busy, onClick = form::proposeRevoke)
+            } else {
+                VadeLiquidTextButton("为此模块签发 3 分钟配对码…", enabled = form.canIssue,
+                    onClick = form::proposeIssue)
+                VadeLiquidTextButton("收起", enabled = !form.busy, onClick = { open = false })
+            }
+            form.notice?.let { Hint(it) }
+        }
+    }
+}
+
+@Composable
+private fun NativePolicies(access: PolicyAccess, enabled: Boolean, current: () -> Boolean) {
+    val model = remember(access) { PolicyEditor(access, current) }
+    val scope = rememberCoroutineScope()
+    var open by remember(access) { mutableStateOf(false) }
+    var section by remember(access) { mutableStateOf("模型") }
+    val ready = enabled && !model.busy
+    DisposableEffect(model) { onDispose { model.dispose() } }
+    PolicyAction(if (open) "收起全局设置" else "默认模型与管理策略", ready) {
+        open = !open
+        if (open) scope.launch { model.refresh() } else model.cancel()
+    }
+    if (!open) return
+    Hint("只修改本次管理登录对应的 Core，不影响已单独选择模型的会话。")
+    model.notice?.let { Hint(it) }
+    if (model.busy) {
+        Hint("正在核验管理设置…")
+        return
+    }
+    val question = model.question
+    val selected = model.selected
+    val risk = model.proposedRisk
+    when {
+        question != null -> {
+            if (risk == null) Hint(question)
+            else PolicyWarning("风险设置，需二次确认：$question", Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            PolicyAction(risk?.confirmLabel ?: "确认修改", ready && model.canPropose) { scope.launch { model.confirm() } }
+            PolicyAction("取消", ready) { model.cancel() }
+        }
+        selected != null -> {
+            PolicyValue(selected, "${selected.name} · 当前：${selected.format()}")
+            if (selected.isChoice) {
+                var search by remember(selected) { mutableStateOf("") }
+                var page by remember(selected, search) { mutableIntStateOf(0) }
+                if (selected.choices.size > 6) {
+                    Input("搜索可用模型", search, ready) { search = it }
+                }
+                val matches = selected.choices.filter { selected.format(it).contains(search, ignoreCase = true) }
+                Hint("拟改为：${selected.format(model.draft)}")
+                if (matches.isEmpty()) Hint("没有匹配的选项。")
+                matches.drop(page * 6).take(6).forEach { choice ->
+                    VadeChoice(selected.format(choice), selected = choice == model.draft,
+                        enabled = ready && choice != model.draft) { model.update(choice) }
+                }
+                if (page > 0) PolicyAction("上一页", ready) { page-- }
+                if ((page + 1) * 6 < matches.size) PolicyAction("下一页", ready) { page++ }
+            } else {
+                Input("${selected.name}（${selected.range}）", model.draft, ready, change = model::update)
+                if (selected.group == "上下文") Hint("压缩后的目标占比应低于触发占比。")
+            }
+            if (risk != null) PolicyWarning("修改风险：${risk.explanation}")
+            PolicyAction("核对修改…", ready && model.canPropose) { model.propose() }
+            PolicyAction("取消", ready) { model.cancel() }
+        }
+        else -> {
+            val sections = model.rows.map { it.group }.distinct()
+            val shown = section.takeIf { it in sections } ?: sections.firstOrNull()
+            Actions {
+                sections.forEach { item ->
+                    VadeChoice(item, selected = shown == item, enabled = ready) { section = item }
+                }
+            }
+            model.sectionNote(shown)?.let { Hint(it) }
+            model.rows.filter { it.group == shown }.forEach { item ->
+                PolicyValue(item, item.summary)
+                if (item.writable) PolicyAction("修改${item.name}", ready) { model.edit(item) }
+            }
+            PolicyAction("刷新设置", ready) { scope.launch { model.refresh() } }
+        }
+    }
+}
+
+@Composable
+private fun PolicyValue(item: AdminPolicy, text: String) {
+    if (item.currentRisk == null) Hint(text) else PolicyWarning("当前风险设置：$text")
+}
+
+@Composable
+private fun PolicyWarning(text: String, modifier: Modifier = Modifier) {
+    // Keep risk text on the tested opaque surface, not on tinted glass.
+    val colors = VadeDesign.colors
+    Text(text, modifier.fillMaxWidth().background(colors.surface), style = VadeDesign.typography.body, color = colors.danger)
+}
+
+@Composable
+private fun PolicyAction(title: String, ready: Boolean, click: () -> Unit) {
+    VadeLiquidTextButton(title, enabled = ready, onClick = click)
 }

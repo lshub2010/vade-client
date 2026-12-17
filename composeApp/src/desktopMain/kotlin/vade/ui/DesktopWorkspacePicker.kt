@@ -30,6 +30,9 @@ import kotlinx.coroutines.withContext
 import org.jetbrains.skia.Codec
 import org.jetbrains.skia.Data
 import org.jetbrains.skia.EncodedImageFormat
+import vade.ui.admin.SkillImport
+import vade.ui.pages.skills.NativeArchivePage
+import vade.ui.pages.skills.SkillDocumentPicker
 import vade.ui.app.PickedAttachment
 import vade.ui.app.WorkspacePicker
 import vade.ui.app.WorkspaceSelection
@@ -40,7 +43,20 @@ import org.jetbrains.skia.Surface
 import org.jetbrains.skia.SamplingMode
 import vade.ui.chat.UploadFailedException
 
-internal class DesktopWorkspacePicker(private val window: Frame) : WorkspacePicker {
+internal class DesktopWorkspacePicker(private val window: Frame) : WorkspacePicker, SkillDocumentPicker,
+    NativeArchivePage by DesktopZipPage({ pickSkillZip(window) }) {
+    override suspend fun chooseSkill(): SkillImport? {
+        val path = withContext(Dispatchers.Main) {
+            val dialog = FileDialog(window, "选择要预检的 SKILL.md", FileDialog.LOAD)
+            try {
+                dialog.isMultipleMode = false
+                dialog.isVisible = true
+                dialog.files.singleOrNull()?.toPath()
+            } finally { dialog.dispose() }
+        } ?: return null
+        return withContext(Dispatchers.IO) { readSkillDocument(path) }
+    }
+
     override suspend fun pick(): WorkspaceSelection? {
         val files = withContext(Dispatchers.Main) {
             val dialog = FileDialog(window, "选择要上传到当前会话的附件", FileDialog.LOAD)
@@ -237,4 +253,15 @@ internal suspend fun readSelectedFile(path: Path): PickedAttachment {
             }
         }
     }
+}
+
+
+/** A separate picker route, not a staged chat attachment. Never infer permission to upload. */
+internal fun readSkillDocument(path: Path): SkillImport {
+    require(path.fileName.toString().endsWith(".md", ignoreCase = true))
+    require(Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS))
+    val bytes = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS).use {
+        it.readNBytes(SkillImport.MAX_TEXT + 1)
+    }
+    return checkNotNull(SkillImport.markdown(bytes))
 }

@@ -226,7 +226,7 @@ internal fun SessionDialogs(
 @Composable
 private fun Action(
     vector: ImageVector, title: String, enabled: Boolean,
-    destructive: Boolean = false, current: Boolean = false, click: () -> Unit,
+    destructive: Boolean = false, current: Boolean? = null, click: () -> Unit,
 ) {
     val t = VadeDesign.tokens
     val tint = when {
@@ -235,14 +235,14 @@ private fun Action(
         else -> t.colors.textPrimary
     }
     BasicComponent(
-        modifier = Modifier.semantics {
+        modifier = Modifier.heightIn(min = if (current == null) t.metrics.touchTargetMin else t.metrics.choiceMinHeight).semantics {
             if (!enabled) disabled()
-            if (current) selected = true
+            if (current != null) selected = current
         },
         startAction = { Icon(vector, null, Modifier.size(t.metrics.iconMd), tint = tint) },
-        endActions = { if (current) Icon(VadeIcons.Check, "当前分组", tint = t.colors.accent) },
+        endActions = { if (current == true) Icon(VadeIcons.Check, "当前分组", tint = t.colors.accent) },
         insideMargin = PaddingValues(horizontal = t.spacing.space8, vertical = t.spacing.space8),
-        enabled = enabled, role = Role.Button, onClick = click,
+        enabled = enabled, role = if (current == null) Role.Button else Role.RadioButton, onClick = click,
     ) {
         Text(title, style = t.typography.body, color = tint)
     }
@@ -256,13 +256,16 @@ private fun PickerSection(title: String, chosen: Boolean, enabled: Boolean, clea
         if (chosen) VadeLiquidTextButton(text = "清除$title",
             onClick = clear, enabled = enabled)
     }
-    FlowRow(Modifier.selectableGroup().fillMaxWidth(), horizontalArrangement = Arrangement.Center) { cells() }
+    FlowRow(Modifier.selectableGroup().fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(t.spacing.space4, Alignment.CenterHorizontally),
+        verticalArrangement = Arrangement.spacedBy(t.spacing.space4)) { cells() }
 }
 
 @Composable
 private fun PickerCell(chosen: Boolean, enabled: Boolean, label: String, click: () -> Unit, content: @Composable () -> Unit) {
     VadeLiquidButton(
         onClick = click, enabled = enabled, selected = chosen,
-        modifier = Modifier.semantics { contentDescription = label },
+        modifier = Modifier.size(VadeDesign.metrics.choiceMinHeight)
+            .semantics { contentDescription = label; role = Role.RadioButton },
     ) { content() }
 }

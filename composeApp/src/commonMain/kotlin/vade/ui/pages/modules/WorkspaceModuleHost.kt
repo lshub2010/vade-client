@@ -6,10 +6,12 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
@@ -17,8 +19,10 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import vade.ui.app.*
 import vade.ui.data.ModuleStatusChangedEvent
@@ -28,12 +32,15 @@ import vade.ui.ds.components.GlassSheet
 import vade.ui.ds.tokens.VadeDesign
 import vade.ui.icon.VadeIcons
 import vade.ui.module.*
+import vade.ui.navigation.GuardInboundRoute
 import vade.ui.pages.PageListCard
 import vade.ui.pages.PageRow
 import vade.ui.pages.PageSectionLabel
 import vade.ui.pages.PageText
 import vade.ui.pages.sessions.SessionsState
+import vade.ui.protocol.ContentPart
 import vade.ui.protocol.UiModulesResult
+import vade.ui.protocol.VadeClient
 
 internal val LocalModuleHost = compositionLocalOf<ModuleHost?> { null }
 
@@ -43,13 +50,14 @@ internal class ModuleNav {
     var revision by mutableIntStateOf(0)
     var note by mutableStateOf<String?>(null)
     var settings by mutableStateOf<String?>(null)
-    var linked by mutableStateOf(false)
-    fun clear() { stack = emptyList(); note = null }
+    var linked by mutableStateOf<CheckedNavigation.Module?>(null)
+    fun clear() { stack = emptyList(); note = null; settings = null; linked = null }
 }
 
 internal class ModuleHost(
     val nav: ModuleNav, val reader: ModuleReader?, val routes: List<ModuleRoute>,
     val error: String?, val revision: Long?, val wide: Boolean, val selected: String?,
+    val client: VadeClient?, val current: () -> Boolean,
     val start: (ModuleRoute) -> Unit, val navigate: (NavigateTarget) -> Unit, val back: () -> Unit,
 ) {
     val active get() = nav.stack.isNotEmpty()
@@ -59,7 +67,12 @@ internal class ModuleHost(
 @Composable
 internal fun rememberModuleHost(
     session: RealSessionSource?, connected: Boolean, state: AppNavState, layout: ShellLayout,
-    sessions: SessionsState, selected: String?, link: String?, focus: () -> Unit,
+    sessions: SessionsState, selected: String?, dockCatalogVisible: Boolean = false,
+    dockMode: Boolean = false,
+    onOpenDockModule: (() -> Unit)? = null,
+    onModuleSession: (String) -> Unit,
+    onModuleSettings: (String) -> Unit,
+    focus: () -> Unit,
 ): ModuleHost? {
     if (session == null) return null
     val nav = remember(session) { ModuleNav() }
@@ -78,7 +91,8 @@ internal fun rememberModuleHost(
         }
     }
     val wide = layout.hasRightPanel
-    val visible = state.rightPanelOpen || state.selectedTab == 2 || nav.stack.isNotEmpty() || (link != null && !nav.linked)
+    val visible = (if (dockMode) dockCatalogVisible else state.rightPanelOpen || state.selectedTab == 2) ||
+        nav.stack.isNotEmpty()
     LaunchedEffect(reader, nav.revision, visible) {
         if (!visible) {
             catalog = null
@@ -127,18 +141,25 @@ internal fun rememberModuleHost(
     fun open(route: ModuleRoute) {
         if (route !in routes || !route.canEnter(wide)) return
         focus()
-        if (wide && !state.rightPanelOpen) state.togglePanel()
+        if (wide && !dockMode && !state.rightPanelOpen) state.togglePanel()
+        nav.linked = null
         nav.stack = listOf(route.key)
         nav.note = null
+        onOpenDockModule?.invoke()
     }
-    LaunchedEffect(link, catalog, wide) {
+    LaunchedEffect(client, catalog, wide, nav.linked) {
+        val linked = nav.linked
+        if (linked != null && (linked.client !== client || !linked.current() || catalog?.let {
+                val key = linked.key
+                it.linkRoute(LinkTarget.Module(key.moduleId, key.pageId), wide)?.key != key
+            } == true)) {
+            nav.clear()
+            nav.note = "原页面已离线、撤回或不再唯一。"
+            focus()
+            return@LaunchedEffect
+        }
         if (catalog == null) return@LaunchedEffect
-        if (link != null && !nav.linked) {
-            nav.linked = true
-            val target = resolveModuleLink(link, routes, wide)
-            if (target == null || !wide) state.selectTab(2, layout)
-            if (target != null) open(target) else nav.note = "找不到唯一可用的模块页面，请从列表中选择。"
-        } else if (nav.stack.isNotEmpty()) {
+        if (nav.stack.isNotEmpty()) {
             val valid = nav.stack.takeWhile { key -> routes.any { it.key == key && it.canEnter(wide) } }
             if (valid != nav.stack) {
                 nav.stack = valid
@@ -159,25 +180,26 @@ internal fun rememberModuleHost(
                 }
                 is NavigateTarget.Session -> {
                     val id = target.sessionId ?: selected
-                    val loaded = (sessions as? SessionsState.Loaded)?.groups.orEmpty()
-                    if (id == null || loaded.none { g -> g.sessions.any { it.id == id } })
+                    if (id == null || sessions.visibleLinkSession(id) == null)
                         nav.note = "此会话不在已授权列表中。"
                     else {
-                        focus(); nav.clear(); state.closePanel(); state.openSession(id)
+                        onModuleSession(id)
                     }
                 }
                 is NavigateTarget.Settings -> {
-                    if (target.tab == "appearance" || target.tab == "about") {
-                        focus(); nav.clear(); state.closePanel()
-                        nav.settings = target.tab
-                        state.selectTab(3, layout)
-                    } else nav.note = "当前工作区尚未提供这个设置页。"
+                    onModuleSettings(target.tab)
                 }
             }
         }
     }
-    return ModuleHost(nav, reader, routes, error, catalog?.revision, wide, selected, ::open, navigate) {
+    // Block even the first composition of a withdrawn link: effects run *after* composition.
+    val linked = nav.linked
+    val usable = linked == null || (linked.client === client && linked.current() && catalog?.linkRoute(
+        LinkTarget.Module(linked.key.moduleId, linked.key.pageId), wide)?.key == linked.key)
+    return ModuleHost(nav, reader, if (usable) routes else emptyList(), error, catalog?.revision, wide, selected,
+        client, { connected && session.client === client }, ::open, navigate) {
         focus(); nav.stack = nav.stack.dropLast(1); nav.note = null
+        if (nav.stack.isEmpty()) nav.linked = null
     }
 }
 
@@ -228,12 +250,11 @@ internal fun ModuleDetail(host: ModuleHost) {
         reader == null -> ModuleHint("与 Core 的连接已断开，重连后重新读取。")
         host.error != null -> ModuleHint(host.error)
         route == null -> ModuleHint("正在读取模块清单…")
-        else -> key(reader, route, host.revision, nav.revision) {
+        else -> key(reader, route, host.revision, nav.revision, host.selected) {
             val path = nav.stack.mapNotNull { id -> host.routes.singleOrNull { it.key == id }?.page?.title }
             ModuleHint((listOf(route.title) + path.dropLast(1)).joinToString(" / "))
             PageText(route.page.title, style = VadeDesign.typography.subtitle)
             if (route.needsSession && host.selected == null) ModuleHint("需要先打开会话。")
-            ModuleHint("只读页面 · 只能浏览和跳转，不会提交消息或运行工具。")
             nav.note?.let { ModuleHint(it) }
             var attempt by remember { mutableIntStateOf(0) }
             var view by remember(host.selected, attempt) { mutableStateOf<ModuleDisplay>(ModuleDisplay.Loading) }
@@ -256,7 +277,9 @@ internal fun ModuleDetail(host: ModuleHost) {
                 is ModuleDisplay.Available -> {
                     if (page.warning) ModuleHint("部分字段不可用，已按空值显示。")
                     if (page.content == null) ModuleHint("当前没有可显示的内容。")
-                    else ModuleNode(page.content, host)
+                    else key(page.digest, attempt) {
+                        ActionSurface(page, route, host) { attempt++ }
+                    }
                 }
             }
         }
@@ -333,20 +356,53 @@ private fun ModuleNode(node: ResolvedNode, host: ModuleHost) {
 
 @Composable
 private fun ModuleComponent(part: ResolvedComponent, host: ModuleHost) {
+    val ui = LocalPageUi.current
+    val actions = ui.actions
     @Composable fun link(action: PageAction?, title: String = "查看", enabled: Boolean = true) {
-        val nav = action as? PageAction.Navigate
-        ModuleLink(title, enabled && nav != null) { nav?.let { host.navigate(it.target) } }
-        when (action) {
-            is PageAction.ToolCall -> ModuleHint("只读模式下无法调用工具。")
-            is PageAction.UiSubmit -> ModuleHint("只读模式下无法提交消息。")
+        val available = when (action) {
+            is PageAction.Navigate -> true
+            is PageAction.ToolCall -> actions.canTool
+            is PageAction.UiSubmit -> actions.canSend
+            null -> false
+        }
+        ModuleLink(title, enabled && available && actions.idle) {
+            when (action) {
+                is PageAction.Navigate -> host.navigate(action.target)
+                null -> Unit
+                else -> actions.prepare(action, ui.env.copy(inputs = ui.inputs.toMap()))
+            }
+        }
+        if (!available) when (action) {
+            is PageAction.ToolCall -> ModuleHint("调用工具需打开已授权的原生会话。")
+            is PageAction.UiSubmit -> ModuleHint("仅声明会话权限的页面可向当前已连接的会话发送消息。")
             else -> Unit
         }
     }
     when (part) {
         is ResolvedComponent.Button -> link(part.action, part.text, part.enabled)
         is ResolvedComponent.TextField -> GlassCard(modifier = Modifier.fillMaxWidth()) {
-            PageText(part.label ?: part.placeholder.orEmpty())
-            ModuleHint("只读模式下不可输入")
+            val id = part.inputId
+            val value = ui.inputs[id] ?: part.value
+            val canEdit = part.enabled && id != null && actions.idle && (actions.canTool || actions.canSend)
+            part.label?.let { PageText(it, style = VadeDesign.typography.caption) }
+            BasicTextField(
+                value = value,
+                onValueChange = { text ->
+                    if (id != null && canEdit) ui.inputs[id] = boundedModuleInput(text, part.maxLength)
+                },
+                enabled = canEdit,
+                singleLine = !part.multiline,
+                maxLines = if (part.multiline) 6 else 1,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(vertical = 10.dp),
+                textStyle = VadeDesign.typography.body.copy(color = VadeDesign.colors.onSurface),
+                cursorBrush = SolidColor(VadeDesign.colors.primary),
+                decorationBox = { field ->
+                    Box {
+                        if (value.isEmpty()) part.placeholder?.let { ModuleHint(it) }
+                        field()
+                    }
+                },
+            )
         }
         is ResolvedComponent.Card -> GlassCard(modifier = Modifier.fillMaxWidth()) {
             part.title?.let { PageText(it, style = VadeDesign.typography.subtitle) }
@@ -362,7 +418,8 @@ private fun ModuleComponent(part: ResolvedComponent, host: ModuleHost) {
         }
         is ResolvedComponent.Switch -> {
             PageText(part.label.orEmpty() + if (part.checked) " · 已开启" else " · 已关闭")
-            ModuleHint("只读开关，不能更改模块状态。")
+            // Wait for the next module state instead of flipping the switch optimistically.
+            if (part.action != null) link(part.action, if (part.checked) "关闭" else "开启", part.enabled)
         }
         is ResolvedComponent.ToolCallCard -> GlassCard(modifier = Modifier.fillMaxWidth()) {
             PageText(part.tool)
@@ -380,6 +437,111 @@ private fun ModuleComponent(part: ResolvedComponent, host: ModuleHost) {
             PageText(part.name)
             ModuleHint(part.mime + " · 仅查看信息")
             if (part.action != null) link(part.action)
+        }
+    }
+}
+
+/** Local input values are not navigation state, drafts, history or module state. */
+private class PageUi(val actions: WorkspacePageActions, val env: PageEnv, val inputs: MutableMap<String, String>)
+private val LocalPageUi = compositionLocalOf<PageUi> { error("Missing module page scope") }
+
+@Composable
+private fun ActionSurface(page: ModuleDisplay.Available, route: ModuleRoute, host: ModuleHost, refresh: () -> Unit) {
+    val client = host.client ?: return
+    val session = host.selected.orEmpty()
+    val closed by client.closedSessions.collectAsState()
+    val activeHost by rememberUpdatedState(host)
+    // attach is not itself a Compose State. Observe the existing client, never make a polling RPC.
+    var lease by remember(client) { mutableStateOf(client.currentApprovalLease(session), referentialEqualityPolicy()) }
+    var attached by remember(client) { mutableStateOf(client.attachedSession == session) }
+    LaunchedEffect(client) {
+        while (true) {
+            lease = client.currentApprovalLease(session)
+            attached = client.attachedSession == session
+            delay(300)
+        }
+    }
+    val inputs = remember(client, lease, attached, session in closed) { mutableStateMapOf<String, String>() }
+    // A changed state snapshot invalidates a staged action without wiping local edits.
+    key(page, client, lease, attached, session in closed) {
+        val actions = remember {
+            val revision = host.nav.revision
+            WorkspacePageActions(client, route, session) {
+                val now = activeHost
+                now.current() && now.client === client && now.route == route && now.selected == host.selected &&
+                    now.nav.revision == revision && now.revision == host.revision && now.error == null
+            }
+        }
+        DisposableEffect(actions) { onDispose { actions.dispose() } }
+        GuardInboundRoute { !actions.idle || inputs.isNotEmpty() }
+        if (actions.busy) ModuleHint("正在等待内核回执…")
+        actions.feedback?.let { ModuleHint(it) }
+        val ui = remember { PageUi(actions, page.env, inputs) }
+        CompositionLocalProvider(LocalPageUi provides ui) { ModuleNode(checkNotNull(page.content), host) }
+        val scope = rememberCoroutineScope()
+        actions.prompt?.let { prompt ->
+            LaunchedEffect(prompt) {
+                while (actions.valid(prompt)) delay(250)
+                actions.dismiss(prompt, expired = true)
+            }
+            if (actions.valid(prompt)) {
+                PageConfirmation(prompt, route, session, { actions.dismiss(prompt) }) { allow ->
+                    scope.launch {
+                        val before = actions.completed
+                        actions.confirm(prompt, allow)
+                        if (actions.completed != before) {
+                            host.nav.note = actions.feedback
+                            refresh()
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** The module cannot render this dialog, choose its buttons, or provide approval details. */
+@Composable
+private fun PageConfirmation(
+    prompt: WorkspacePrompt, route: ModuleRoute, session: String, cancel: () -> Unit, respond: (Boolean) -> Unit,
+) {
+    val review = prompt as? WorkspacePrompt.Decision
+    val details = review?.review?.details()
+    if (review != null && details == null) return
+    val (title, positive) = when (prompt) {
+        is WorkspacePrompt.Message -> "发送到当前会话？" to "确认发送"
+        is WorkspacePrompt.Tool -> "向内核请求调用工具？" to "确认调用"
+        is WorkspacePrompt.Decision -> "批准本次工具调用？" to "仅批准这一次"
+    }
+    Dialog(onDismissRequest = cancel) {
+        Column(Modifier.widthIn(max = 510.dp).fillMaxWidth().heightIn(max = 520.dp)
+            .clip(RoundedCornerShape(20.dp)).background(VadeDesign.colors.surface).padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            PageText(title, style = VadeDesign.typography.subtitle)
+            Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                PageText("模块：" + route.key.moduleId + "\n实例：" + route.key.instanceId +
+                    "\n页面：" + route.key.pageId)
+                if (review == null) PageText("会话：" + session)
+                when (prompt) {
+                    is WorkspacePrompt.Message -> prompt.params.content.forEachIndexed { i, part ->
+                        ModuleHint("第 ${i + 1} 段")
+                        PageText((part as ContentPart.TextPart).text)
+                    }
+                    is WorkspacePrompt.Tool -> {
+                        PageText("工具：" + prompt.params.moduleId + "/" + prompt.params.tool +
+                            "\n完整参数：" + prompt.params.args)
+                        prompt.hint?.let { ModuleHint("模块说明：" + it) }
+                    }
+                    is WorkspacePrompt.Decision -> PageText(checkNotNull(details))
+                }
+            }
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ModuleLink("取消", action = cancel)
+                if (review != null) ModuleLink("拒绝") { respond(false) }
+                ModuleLink(positive) { respond(true) }
+            }
         }
     }
 }

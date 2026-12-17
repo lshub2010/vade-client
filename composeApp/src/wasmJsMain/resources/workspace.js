@@ -7,6 +7,22 @@
     const root = document.documentElement;
     const get = (id) => document.getElementById(id);
     const app = get("vade-app");
+    // Compose Web 1.13 captures edits on beforeinput and replays them next frame.
+    // Let Compose own replacements: the native echo can shorten its backing node
+    // before it restores the old selection. Read only selection ownership, not
+    // the text. In Chromium the selection lives inside Compose's shadow root.
+    app.addEventListener("beforeinput", event => {
+        if (root.dataset.screen !== "workspace" || !event.cancelable || event.defaultPrevented ||
+            event.isComposing || event.inputType !== "insertText" || event.data == null) return;
+        const field = event.composedPath()[0];
+        if (!(field instanceof HTMLDivElement) || !field.isContentEditable ||
+            field.getAttribute("spellcheck") !== "false" || field.style.pointerEvents !== "none") return;
+        const selection = field.getRootNode().getSelection?.() || window.getSelection();
+        if (selection && !selection.isCollapsed &&
+            field.contains(selection.anchorNode) && field.contains(selection.focusNode)) {
+            event.preventDefault(); // The original event still reaches Compose.
+        }
+    }, true);
     const contrast = get("contrast");
     const key = "vade.web.reduceTransparency.v1";
     const accessibility = matchMedia("(prefers-reduced-transparency: reduce), (forced-colors: active), (prefers-contrast: more), (update: slow)");

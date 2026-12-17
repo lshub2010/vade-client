@@ -1,37 +1,183 @@
 name: Release build
 
-# 每次发布（release published）自动构建三端产物并挂到该 Release 上。
-# 也可手动触发：Actions → Release build → Run workflow，填一个已存在的 tag。
+# Build and validate a commit before tagging. Never rebuild during promotion.
 on:
-  release:
-    types: [published]
   workflow_dispatch:
     inputs:
-      tag:
-        description: "已存在的 tag（例如 v0.0.1-alpha）"
+      phase:
+        type: choice
+        options: [candidate, publish]
+        default: candidate
         required: true
+        description: "Stage artifacts, or promote independently reviewed bytes"
+      candidate_run_id:
+        description: "Publish only: successful candidate run ID for this commit"
+        type: string
+      manifest_sha256:
+        description: "Publish only: independently verified candidate manifest SHA-256"
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: release-build-${{ github.event.release.tag_name || inputs.tag }}
+  group: release-build-${{ github.ref }}
   cancel-in-progress: false
 
 env:
   GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx3g -Dorg.gradle.daemon=false"
+  VADE_RUST_TOOLCHAIN: "1.100.1"
+  VADE_NDK_VERSION: "28.2.13676358"
 
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Require a matching beta revision
+        env:
+          PHASE: ${{ inputs.phase }}
+          REVIEWED: ${{ inputs.manifest_sha256 }}
+          CANDIDATE: ${{ inputs.candidate_run_id }}
+        run: |
+          set -euo pipefail
+          tag="v$(sed -n 's/^vadeVersion=//p' gradle.properties | tr -d '\r')"
+          [[ "$tag" =~ ^v[0-9]+[.][0-9]+[.][0-9]+-beta([.][0-9]+)?$ ]]
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -s "docs/release/$tag.md"
+          python3 -c 'from tools.client_release import check_release_sources; check_release_sources()'
+          if [[ "$PHASE" == publish ]]; then
+            test "$GITHUB_REF_TYPE" = tag
+            test "$GITHUB_REF_NAME" = "$tag"
+            [[ "$CANDIDATE" =~ ^[1-9][0-9]*$ && "$REVIEWED" =~ ^[0-9a-f]{64}$ ]]
+          else
+            [[ "$PHASE" == candidate && -z "$CANDIDATE" && -z "$REVIEWED" ]]
+          fi
+
+  android:
+    needs: version
+    if: inputs.phase == 'candidate'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_BUILD_JOBS: "2"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      VADE_PROTOCOL_DIR: ${{ github.workspace }}/contracts/vade/protocol
+      VADE_TEST_ROOT: ${{ github.workspace }}/contracts/vade
+      VADE_TEST_PYTHON: ${{ github.workspace }}/contracts/vade/.venv/bin/python
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.6.1"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.VADE_RUST_TOOLCHAIN }}
+          targets: aarch64-linux-android,x86_64-linux-android,armv7-linux-androideabi,i686-linux-android
+
+      - name: Install Android SDK and pinned NDK
+        run: |
+          SDKMANAGER=$(command -v sdkmanager || echo "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager")
+          # Use a runner with authorized SDK licenses; do not accept new terms at release time.
+          "$SDKMANAGER" --channel=3 "platforms;android-37.2" "build-tools;37.0.0" "ndk;$VADE_NDK_VERSION"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$VADE_NDK_VERSION" >> "$GITHUB_ENV"
+
+      - name: Verify and record build revisions
+        run: |
+          test "$(git -C contracts/vade rev-parse HEAD)" = "$(git rev-parse HEAD:contracts/vade)"
+          mkdir -p androidApp/build/reports/android-ci
+          {
+            echo "client_checkout=$(git rev-parse HEAD)"
+            echo "core_checkout=$(git -C contracts/vade rev-parse HEAD)"
+            echo "core_protocol_tree=$(git -C contracts/vade rev-parse HEAD:protocol)"
+            echo "ndk=$VADE_NDK_VERSION"
+            rustc --version
+            sha256sum contracts/vade/protocol/core/Cargo.lock
+          } | tee androidApp/build/reports/android-ci/versions.txt
+
+      - name: Build host bindings and all four Android Noise ABIs
+        run: |
+          rm -rf androidApp/.noise androidApp/build/noise androidApp/build/test-results/testDebugUnitTest
+          # Android builds in the script are offline. Prefetch the locked graph
+          # for every target; a host build alone may leave Android crates missing.
+          cargo fetch --locked --manifest-path "$VADE_PROTOCOL_DIR/core/Cargo.toml"
+          tools/build-android-noise.sh
+
+      - name: Prepare matching Core Python environment and binding
+        run: |
+          python -m venv contracts/vade/.venv
+          "$VADE_TEST_PYTHON" -m pip install -r contracts/vade/requirements-dev.txt
+          # Reuse the exact generator and host library that produced Kotlin.
+          (
+            cd androidApp/build/noise/core
+            target/debug/uniffi-bindgen generate \
+              --library "$GITHUB_WORKSPACE/androidApp/.noise/host/libvade_protocol.so" \
+              --language python --no-format --out-dir "$VADE_PROTOCOL_DIR/core/python"
+          )
+          cp androidApp/.noise/host/libvade_protocol.so contracts/vade/protocol/core/python/
+          PYTHONPATH="$VADE_PROTOCOL_DIR/core/python" "$VADE_TEST_PYTHON" -c \
+            'import vade_protocol as p; assert p.protocol_version() == 1; print(p.version(), p.protocol_version())'
+
+      - name: Test native Noise against live Core and assemble debug APK
+        run: |
+          test -x "$VADE_TEST_PYTHON"
+          test -f "$VADE_TEST_ROOT/core/tests/e2e/test_blob_token_ws.py"
+          test -f "$VADE_TEST_ROOT/core/tests/e2e/test_native_approval_ws.py"
+          # Force execution: the external Core checkout/env is not a Gradle test input.
+          gradle :androidApp:testDebugUnitTest :androidApp:assembleDebug -PrequireNoise=true \
+            --rerun-tasks --no-build-cache --no-daemon --console=plain
+
+      - name: Require all Noise tests including live Core (no skips)
+        run: |
+          python3 tools/check-android-test-results.py --mode noise \
+            androidApp/build/test-results/testDebugUnitTest \
+            | tee androidApp/build/reports/android-ci/tests.txt
+
+      - name: Verify Noise APK contents and signature
+        run: |
+          apk=androidApp/build/outputs/apk/debug/androidApp-debug.apk
+          python3 tools/check-android-noise-apk.py --mode noise "$apk" \
+            --readelf "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" \
+            | tee androidApp/build/reports/android-ci/apk.txt
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --verbose "$apk" \
+            | tee androidApp/build/reports/android-ci/signature.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-android-noise
+          path: androidApp/build/outputs/apk/debug/androidApp-debug.apk
+          if-no-files-found: error
+          retention-days: 2
+
   build:
-    name: 构建 Android / Windows / Web 产物
+    name: Assemble the four beta artifacts without publishing
+    needs: android
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
       - name: 检出源码（含契约 submodule）
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.release.tag_name || inputs.tag }}
+          persist-credentials: false
           submodules: recursive
 
       - name: 安装 JDK 21
@@ -44,6 +190,10 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "9.6.1"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
 
       - name: 准备 Android SDK（用 runner 预装，只补缺失组件）
         shell: pwsh
@@ -61,11 +211,11 @@ jobs:
           Write-Host "sdk=$sdk"
           Write-Host "sdkmanager=$($sm.FullName)"
 
-          # 非交互接受许可
-          (1..30 | ForEach-Object { "y" }) | & $sm.FullName --sdk_root=$sdk --licenses 2>&1 | Out-Null
-          # compileSdk 37 需要的两个组件（本机实测包名）
-          & $sm.FullName --sdk_root=$sdk --install "platforms;android-37.0" "build-tools;37.0.0" 2>&1 |
+          # Use only SDK licenses already authorized for this runner.
+          # KMP 仍会配置 Android 模块；与 compileSdk 的 minorApiLevel 保持一致。
+          & $sm.FullName --sdk_root=$sdk --channel=3 --install "platforms;android-37.2" "build-tools;37.0.0" 2>&1 |
             Select-Object -Last 5
+          if ($LASTEXITCODE -ne 0) { throw "Android SDK 37.2 安装失败" }
           Write-Host "platforms:"; Get-ChildItem "$sdk\platforms" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name
           Write-Host "build-tools:"; Get-ChildItem "$sdk\build-tools" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name
 
@@ -88,16 +238,36 @@ jobs:
           "appver=$appver" >> $env:GITHUB_OUTPUT
           Write-Host "version=$v appver=$appver"
 
-      # 注意：这里**不跑** desktopTest。Compose 桌面 UI 测试在无桌面会话的 runner 上会挂住
-      # （实测 19 分钟仍在 in_progress）。测试是本机门禁的事（见 docs/DEVELOPING.md），
-      # 发布流水线只负责产出可分发文件。
-      # APK 由 `:androidApp`（com.android.application）产出。A0 拆分后 `:composeApp`
-      # 只是 KMP library，`assembleDebug` 不再产出 APK（旧路径只剩上一次的残留文件）。
-      - name: 构建 APK
-        run: gradle :androidApp:assembleDebug --console=plain --stacktrace
+      # Windows 只运行不需要窗口的原生库加载测试；Compose 交互测试仍在 Linux xvfb 运行。
+      - name: 下载本轮 Linux 任务已校验的 APK
+        uses: actions/download-artifact@v4
+        with:
+          name: verified-android-noise
+          path: verified-android
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.VADE_RUST_TOOLCHAIN }}
+
+      - name: 构建桌面设备协议并验证 JVM 加载
+        run: |
+          python tools/build-desktop-noise.py
+          if ($LASTEXITCODE -ne 0) { throw "Desktop Noise 生成失败" }
+          gradle :composeApp:desktopTest --tests '*DesktopNoiseTest.packagedUniFfiRoundTripsAndUnlocksTheSamePublicKey' -PrequireDesktopNoise=true --console=plain
 
       - name: 构建桌面可移植目录
-        run: gradle :composeApp:createDistributable --console=plain --stacktrace
+        run: gradle :composeApp:createDistributable -PrequireDesktopNoise=true --console=plain --stacktrace
+
+      - name: 从打包启动器校验原生协议与签名、加密、TLS 组件
+        shell: pwsh
+        run: |
+          $exe = Resolve-Path "composeApp/build/compose/binaries/main/app/vade-ui/vade-ui.exe"
+          $check = Start-Process -FilePath $exe.Path -ArgumentList "--verify-install" -PassThru
+          if (-not $check.WaitForExit(60000)) {
+            $check.Kill()
+            throw "打包程序自检超时"
+          }
+          if ($check.ExitCode -ne 0) { throw "打包程序自检失败" }
 
       - name: 准备 WiX（打 MSI 用；缺失则尝试安装）
         shell: pwsh
@@ -109,8 +279,7 @@ jobs:
           }
 
       - name: 构建 MSI
-        continue-on-error: true
-        run: gradle :composeApp:packageMsi --console=plain --stacktrace
+        run: gradle :composeApp:packageMsi -PrequireDesktopNoise=true --console=plain --stacktrace
 
       - name: 构建 wasm 站点
         run: gradle :composeApp:wasmJsBrowserDistribution --console=plain --stacktrace
@@ -122,47 +291,89 @@ jobs:
           $appver = "${{ steps.ver.outputs.appver }}"
           New-Item -ItemType Directory -Force -Path out | Out-Null
 
-          $apk = "androidApp/build/outputs/apk/debug/androidApp-debug.apk"
+          $apk = "verified-android/androidApp-debug.apk"
           if (-not (Test-Path $apk)) { throw "APK 未生成：$apk" }
           Copy-Item $apk "out/vade-ui-$ver-android.apk"
 
           $appDir = "composeApp/build/compose/binaries/main/app/vade-ui"
           if (Test-Path $appDir) {
+            python tools/verify_desktop_noise.py $appDir
+            if ($LASTEXITCODE -ne 0) { throw "桌面安装包缺少已验证的设备协议库" }
             Compress-Archive -Path "$appDir/*" -DestinationPath "out/vade-ui-$ver-windows-x64.zip" -Force
-          } else { Write-Warning "可移植目录缺失：$appDir" }
+            python tools/check_windows_archive.py "$appDir" "out/vade-ui-$ver-windows-x64.zip"
+            if ($LASTEXITCODE -ne 0) { throw "Windows 免安装 ZIP 与应用目录不一致" }
+          } else { throw "可移植目录缺失：$appDir" }
 
           $msi = "composeApp/build/compose/binaries/main/msi/vade-ui-$appver.msi"
           if (Test-Path $msi) {
             Copy-Item $msi "out/vade-ui-$ver-windows-x64.msi"
-          } else { Write-Warning "MSI 缺失（WiX 可能不可用）：$msi" }
+          } else { throw "MSI 缺失：$msi" }
 
           $wasmDir = "composeApp/build/dist/wasmJs/productionExecutable"
-          if (-not (Test-Path $wasmDir)) {
-            $idx = Get-ChildItem -Path "composeApp/build/dist" -Recurse -Filter index.html -ErrorAction SilentlyContinue | Select-Object -First 1
-            if ($idx) { $wasmDir = $idx.Directory.FullName }
-          }
-          if (Test-Path $wasmDir) {
-            Compress-Archive -Path "$wasmDir/*" -DestinationPath "out/vade-ui-$ver-web.zip" -Force
-          } else { Write-Warning "wasm 站点目录缺失" }
+          if ((Test-Path "$wasmDir/index.html") -and (Get-ChildItem $wasmDir -Recurse -Filter '*.wasm')) {
+            python tools/pack_web.py "$wasmDir" "out/vade-ui-$ver-web.zip"
+            if ($LASTEXITCODE -ne 0) { throw "Web ZIP 布局或内容检查失败" }
+          } else { throw "生产 Wasm 站点缺失" }
 
-          Get-ChildItem out | ForEach-Object { "{0}  {1:N0} bytes" -f $_.Name, $_.Length }
-          if (-not (Get-ChildItem out)) { throw "没有产出任何文件" }
+      - name: Record candidate provenance
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="v$(sed -n 's/^vadeVersion=//p' gradle.properties | tr -d '\r')"
+          digest=$(python tools/client_release.py create --tag "$tag" --client "$GITHUB_SHA" --run "$GITHUB_RUN_ID" out)
+          echo "Candidate run: $GITHUB_RUN_ID; client: $GITHUB_SHA; manifest SHA-256: $digest" >> "$GITHUB_STEP_SUMMARY"
+          echo "Non-store debug-signed Android APK; not proof of an in-place upgrade or device acceptance." >> "$GITHUB_STEP_SUMMARY"
 
-      - name: 挂到 Release
-        if: github.event_name == 'release'
-        shell: pwsh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vade-client-${{ github.sha }}-${{ github.run_id }}
+          path: out/*
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    if: inputs.phase == 'publish'
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: client-beta
+    permissions:
+      actions: read
+      contents: write
+    env:
+      CANDIDATE: ${{ inputs.candidate_run_id }}
+      REVIEWED: ${{ inputs.manifest_sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          submodules: recursive
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Verify the producing workflow, repository and commit
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = "${{ github.event.release.tag_name }}"
-          Get-ChildItem out | ForEach-Object {
-            Write-Host "upload $($_.Name)"
-            gh release upload $tag $_.FullName --clobber
-          }
-
-      - name: 留档（手动触发也能下载）
-        uses: actions/upload-artifact@v4
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CANDIDATE" |
+            jq -e '.repository.full_name == env.GITHUB_REPOSITORY and .path == ".github/workflows/release.yml"
+              and .event == "workflow_dispatch" and .conclusion == "success" and .head_sha == env.GITHUB_SHA'
+      - uses: actions/download-artifact@v4
         with:
-          name: vade-ui-${{ steps.ver.outputs.version }}
-          path: out/*
-          if-no-files-found: error
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.candidate_run_id }}
+          name: vade-client-${{ github.sha }}-${{ inputs.candidate_run_id }}
+          path: out
+      - name: Verify reviewed bytes, then create one prerelease without replacing existing assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python tools/client_release.py verify --tag "$GITHUB_REF_NAME" --client "$GITHUB_SHA" --run "$CANDIDATE" --sha256 "$REVIEWED" out
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
+          notes="$RUNNER_TEMP/release-notes.md"
+          cp "docs/release/$GITHUB_REF_NAME.md" "$notes"
+          printf '\nClient: %s  \nCore: %s  \nManifest SHA-256: %s\n' "$GITHUB_SHA" "$(git rev-parse HEAD:contracts/vade)" "$REVIEWED" >> "$notes"
+          gh release create "$GITHUB_REF_NAME" --verify-tag --prerelease --title "Vade Client $GITHUB_REF_NAME" --notes-file "$notes" out/*

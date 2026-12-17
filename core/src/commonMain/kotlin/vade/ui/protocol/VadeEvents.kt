@@ -112,6 +112,9 @@ data class TurnQueuedPayload(
     val userMessageId: String?,
     /** submit | regenerate | edit_resubmit. */
     val reason: String?,
+    /** RFC-0022. The transport strips this optional projection without a live grant. */
+    val userMessage: JsonObject? = null,
+    val userMessageTruncated: Boolean = false,
 ) {
     val stateEnum: TurnState get() = TurnState.fromRaw(state)
 
@@ -125,6 +128,12 @@ data class TurnQueuedPayload(
             parentTurnId = o.strStrict("parent_turn_id"),
             userMessageId = o.strStrict("user_message_id"),
             reason = o.strStrict("reason"),
+            // A malformed extension degrades to a pointer, never a dropped queue event.
+            userMessage = (o["user_message"] as? JsonObject)?.takeIf {
+                "user_message_truncated" !in o || o["user_message_truncated"] == JsonPrimitive(true) ||
+                    o["user_message_truncated"] == JsonPrimitive(false)
+            },
+            userMessageTruncated = o["user_message_truncated"] == JsonPrimitive(true),
         )
     }
 }
@@ -250,8 +259,8 @@ data class TurnApprovalRequiredPayload(
             turnId = o.reqStr("turn_id"),
             requestId = o.reqStr("request_id"),
             tool = o.reqStr("tool"),
-            args = o.el("args") ?: JsonNull,
-            risk = o.strStrict("risk") ?: "low",
+            args = if (o.hasCompleteApprovalArgs()) o.el("args") ?: JsonNull else JsonNull,
+            risk = o.strStrict("risk") ?: "",
             expiresAt = o.lngStrict("expires_at") ?: 0,
             sessionId = o.strStrict("session_id"),
             taskId = o.strStrict("task_id"),
@@ -921,6 +930,7 @@ data class SessionUpdatedPayload(
     val unread: Int?,
     /** unix ms — last activity. */
     val updatedAt: Long?,
+    val state: String? = null,
 ) {
     companion object {
         fun fromJson(o: JsonObject): SessionUpdatedPayload = SessionUpdatedPayload(
@@ -934,6 +944,7 @@ data class SessionUpdatedPayload(
             archivedAt = o.lngStrict("archived_at"),
             unread = o.intStrict("unread"),
             updatedAt = o.lngStrict("updated_at"),
+            state = o.strStrict("state"),
         )
     }
 }
@@ -1153,7 +1164,11 @@ data class TurnToolCall(override val seq: Long, override val coalesced: Boolean,
 
 data class TurnToolResult(override val seq: Long, override val coalesced: Boolean, val payload: TurnToolResultPayload, override val sessionId: String? = null) : VadeEvent()
 
-data class TurnApprovalRequired(override val seq: Long, override val coalesced: Boolean, val payload: TurnApprovalRequiredPayload, override val sessionId: String? = null) : VadeEvent()
+data class TurnApprovalRequired(override val seq: Long, override val coalesced: Boolean, val payload: TurnApprovalRequiredPayload, override val sessionId: String? = null) : VadeEvent() {
+    /** Captured as the event enters the transport. A copy or replay does not inherit a new lease. */
+    var approvalLeaseToken: Any? = null
+        internal set
+}
 
 data class TurnApprovalResolved(override val seq: Long, override val coalesced: Boolean, val payload: TurnApprovalResolvedPayload, override val sessionId: String? = null) : VadeEvent()
 

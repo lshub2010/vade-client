@@ -1,5 +1,8 @@
+@file:OptIn(kotlin.js.ExperimentalWasmJsInterop::class)
+
 package vade.ui.protocol
 
+import kotlin.JsFun
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.websocket.WebSockets
 
@@ -16,3 +19,20 @@ import io.ktor.client.plugins.websocket.WebSockets
  */
 actual fun platformHttpClient(allowInsecureTls: Boolean): HttpClient =
     HttpClient { install(WebSockets) }
+
+internal actual val platformOwnsSessionCookie: Boolean = true
+
+internal actual fun sameOriginSessionProof(config: VadeClientConfig): String? =
+    if (config.tls) sessionProof("https://${config.host}:${config.port}") else null
+
+@JsFun("""(origin) => {
+    try {
+        if (location.protocol !== 'https:' || new URL(origin).origin !== location.origin) return null;
+        const prefix = '__Host-ac_csrf=';
+        const values = document.cookie.split(';').map(x => x.trim()).filter(x => x.startsWith(prefix));
+        if (values.length !== 1) return null;
+        const value = values[0].slice(prefix.length);
+        return /^[A-Za-z0-9_-]{16,256}$/.test(value) ? value : null;
+    } catch (_) { return null; }
+}""")
+private external fun sessionProof(origin: String): String?

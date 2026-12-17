@@ -83,6 +83,12 @@ data class AttachParams(
     val resume: Boolean = true,
     /** Draft RFC-0019: negotiated only on an explicit, existing chat session. */
     val quoteV1: Boolean = false,
+    /** RFC-0022. Separate, opt-in and per live sink; never implied by quote_v1. */
+    val queuedUserV1: Boolean = false,
+    /** Local request only. VadeClient adds the wire field on a verified IK socket only. */
+    val nativeApprovalV1: Boolean = false,
+    /** Draft RFC-0032: Desktop/Web named chat only. Not implied by any read capability. */
+    val textOutboxV1: Boolean = false,
 ) {
     fun toJson(): JsonObject = buildJsonObject {
         // A4-1 · `session_id` is `"string|null"` and the null form is MEANINGFUL: it is the
@@ -96,8 +102,18 @@ data class AttachParams(
         put("session_id", sessionId?.let(::JsonPrimitive) ?: JsonNull)
         putLng("last_seq", lastSeq)
         if (quoteV1 && !sessionId.isNullOrBlank()) put("quote_v1", JsonPrimitive(true))
+        if (queuedUserV1 && !sessionId.isNullOrBlank()) put("queued_user_v1", JsonPrimitive(true))
+        if (textOutboxV1 && !sessionId.isNullOrBlank()) put("text_outbox_v1", JsonPrimitive(true))
     }
 }
+
+/** Local identity only: neither CSRF nor a reference to a socket survives an attachment. */
+class TextAttachment internal constructor(
+    val sessionId: String,
+    val writable: Boolean?, // absent = legacy; false = explicitly denied
+    val route: Any,
+    val snapshotRecovery: Boolean,
+)
 
 /**
  * `ui/attach` result. `snapshot == null` means the replay window covered [lastSeq]:
@@ -110,7 +126,23 @@ data class AttachResult(
     val fromSeq: Long,
     val snapshot: VadeSnapshot?,
     val quoteV1: Boolean = false,
+    /** RFC-0022. Separate, opt-in and per live sink; never implied by quote_v1. */
+    val queuedUserV1: Boolean = false,
 ) {
+    internal var textOutboxV1: Boolean? = null
+    internal var textAttachment: TextAttachment? = null
+    /** An opaque object from the exact committed attach, never the wire secret. */
+    var approvalLeaseToken: Any? = null
+        internal set
+    internal var resetApprovalCursor: Boolean = false
+    // The sink can run before the RPC reply or before the UI collects its snapshot.
+    internal class SnapshotHeader(val session: String, val current: () -> Boolean) {
+        val identity = Any()
+        @kotlin.concurrent.Volatile var fromSeq: Long? = null
+    }
+    internal var announced: SnapshotHeader? = null
+    internal var matchingSnapshot: Boolean = false
+
     companion object {
         fun fromJson(o: JsonObject): AttachResult = AttachResult(
             sessionId = o.strStrict("session_id") ?: "",
@@ -118,6 +150,7 @@ data class AttachResult(
             snapshot = o.obj("snapshot")?.let { VadeSnapshot.fromJson(it) },
             // Do not coerce "true", 1 or any future object shape into a capability.
             quoteV1 = o["quote_v1"] == JsonPrimitive(true),
+            queuedUserV1 = o["queued_user_v1"] == JsonPrimitive(true),
         )
     }
 }
@@ -401,6 +434,9 @@ data class SessionModelGetResult(
 ) {
     val sourceEnum: ModelSource get() = ModelSource.fromRaw(source)
 
+    /** D101: global/priority may return a concrete effective ID even when no override exists. */
+    val sessionOverrideId: String? get() = modelId.takeIf { sourceEnum == ModelSource.SESSION }
+
     companion object {
         fun fromJson(o: JsonObject): SessionModelGetResult = SessionModelGetResult(
             modelId = o.strStrict("model_id"),
@@ -481,6 +517,15 @@ data class SessionModelSetResult(
     val effectiveAt: String?,
 ) {
     val sourceEnum: ModelSource get() = ModelSource.fromRaw(source)
+
+    /** D101: global/priority may return a concrete effective ID even when no override exists. */
+    val sessionOverrideId: String? get() = modelId.takeIf { sourceEnum == ModelSource.SESSION }
+
+    fun confirmsOverride(requested: String?): Boolean = when {
+        requested != null -> sessionOverrideId == requested
+        sourceEnum in setOf(ModelSource.GLOBAL, ModelSource.PRIORITY, ModelSource.NONE) -> true
+        else -> source == "default" && modelId == null // compatibility with early clients
+    }
 
     companion object {
         fun fromJson(o: JsonObject): SessionModelSetResult = SessionModelSetResult(
@@ -1099,7 +1144,7 @@ data class ApprovalOffer(
         fun fromJson(o: JsonObject): ApprovalOffer = ApprovalOffer(
             requestId = o.strStrict("request_id") ?: "",
             tool = o.strStrict("tool") ?: "",
-            args = o.el("args") ?: JsonNull,
+            args = if (o.hasCompleteApprovalArgs()) o.el("args") ?: JsonNull else JsonNull,
             risk = o.strStrict("risk"),
             expiresAt = o.lngStrict("expires_at"),
             argsDigest = o.strStrict("args_digest"),
@@ -1347,14 +1392,19 @@ data class SessionRenameParams(
     /** 1..200 after trimming. */
     val title: String,
 ) {
+    companion object {
+        /** Match Core's Unicode limit, not the number of UTF-16 code units in an emoji. */
+        fun validTitle(value: String): Boolean = value.trim().vadeCodePointCount() in 1..200
+    }
+
     fun toJson(): JsonObject = buildJsonObject {
         putStr("session_id", reqParam(sessionId, "session_id"))
         val trimmed = title.trim()
         if (trimmed.isEmpty()) {
             throw VadeException(VadeErrorCodes.INVALID_ARGUMENT, "params.title is required and must be non-blank after trimming")
         }
-        if (trimmed.length > 200) {
-            throw VadeException(VadeErrorCodes.INVALID_ARGUMENT, "params.title must be <=200 chars after trimming, got ${trimmed.length}")
+        if (!validTitle(trimmed)) {
+            throw VadeException(VadeErrorCodes.INVALID_ARGUMENT, "params.title must be <=200 characters after trimming")
         }
         putStr("title", title)
     }
@@ -1375,6 +1425,25 @@ data class SessionRenameResult(
 }
 
 /** `session/pin` (RFC-0010 FR-8.26 verb); pinned sessions come first in the list (§7.4). */
+/** RFC-0021: an authenticated attached user explicitly finalizes a session, not its archive flag. */
+data class SessionCloseParams(val sessionId: String) {
+    internal fun toJson(csrf: String? = null): JsonObject = buildJsonObject {
+        putStr("session_id", reqParam(sessionId, "session_id"))
+        if (csrf != null) putStr("csrf", csrf)
+    }
+}
+
+data class SessionCloseResult(val ok: Boolean, val state: String) {
+    companion object {
+        fun fromJson(o: JsonObject): SessionCloseResult {
+            if (!o.mustBool("ok") || o.strStrict("state") != "closed") {
+                throw PayloadDecodeException("session/close requires ok=true and state=closed")
+            }
+            return SessionCloseResult(true, "closed")
+        }
+    }
+}
+
 data class SessionPinParams(
     val sessionId: String,
     /** Required: true = pin, false = unpin. */

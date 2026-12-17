@@ -90,7 +90,20 @@ class AdminClient(
     /** Native owner only. Resolve before sending; never replay a request after a 401. */
     private val resolveForRequest: (suspend () -> String?)? = null,
     private val rejectedToken: ((String) -> Unit)? = null,
+    private val streamHttp: HttpClient? = null,
 ) {
+
+    // Separate from hasToken: an expired access grant can rotate once using the
+    // same signed owner. A static token or the browser SPA confers no capability.
+    private val signedNative =
+        resolveForRequest != null && parseAdminEndpoint(baseUrl)?.isSecure == true
+    internal val localModules: LocalModuleAccess? = if (signedNative) LocalModuleAccess(this) else null
+    internal val moduleInvites: ModuleInviteAccess? = if (signedNative) ModuleInviteAccess(this) else null
+    internal val nodeAccess: NodeAccess? = if (signedNative) NodeAccess(this) else null
+    internal val managementDevices: ManagementDeviceAccess? = if (signedNative) ManagementDeviceAccess(this) else null
+    internal val memoryInspection: MemoryInspection? = if (signedNative) MemoryInspection(this) else null
+    internal val skillInstall: SkillInstallAccess? = if (signedNative && previewTarget() != null) SkillInstallAccess(this) else null
+    internal val policyAccess: PolicyAccess? = if (signedNative) PolicyAccess(this) else null
 
     /** 现在有没有可用 token（不暴露值）。UI 用它决定进入只读态还是未授权态。 */
     val hasToken: Boolean
@@ -115,6 +128,27 @@ class AdminClient(
         ifMatch: String? = null,
     ): AdminResult<T> = request(method, path, serializer, body = body, ifMatch = ifMatch)
 
+    // One owner and two fixed routes only. Do not interpret a generic 2xx or follow a
+    // progress URL. Recheck the screen lease after a possible suspended token refresh.
+    internal suspend fun localModuleRequest(
+        active: () -> Boolean, body: JsonObject? = null, tag: String? = null,
+    ): AdminResult<JsonObject> {
+        require((body == null) == (tag == null))
+        val read = body == null
+        if (!signedNative || !active()) return AdminResult.Unauthorized
+        val result = request(
+            if (read) HttpMethod.Get else HttpMethod.Post,
+            if (read) "/admin/api/local-modules" else "/admin/api/local-modules/install",
+            JsonObject.serializer(), body, ifMatch = tag, expectedStatus = if (read) 200 else 202,
+            active = active,
+        )
+        // A failed step-up may include a diagnostic from the transport or an upstream peer.
+        // Keep only known machine codes, never return server-provided text to an installer.
+        if (result !is AdminResult.Failure) return result
+        val known = setOf("UNSUPPORTED", "NOT_FOUND", "TOOL_CONFLICT", "ADMIN_LOCKED", "OVERLOADED")
+        return AdminResult.Failure(result.code?.takeIf { it in known }, "无法核对本机模块请求。")
+    }
+
     private suspend fun <T> request(
         method: HttpMethod,
         path: String,
@@ -122,6 +156,8 @@ class AdminClient(
         body: JsonObject?,
         query: List<Pair<String, String>> = emptyList(),
         ifMatch: String? = null,
+        expectedStatus: Int? = null,
+        active: (() -> Boolean)? = null,
     ): AdminResult<T> {
         // Only an exact, strong, quoted entity tag can protect a conditional update.
         // Do not silently fall back to an unconditional write (or allow a wildcard).
@@ -138,12 +174,14 @@ class AdminClient(
             null
         }?.takeIf { it.isNotBlank() } ?: return AdminResult.Unauthorized
 
+        if (active != null && !active()) return AdminResult.Unauthorized
         val response = try {
             http.request(buildUrl(path, query)) {
                 this.method = method
                 if (ifMatch != null) header(HttpHeaders.IfMatch, ifMatch)
                 header(HttpHeaders.Authorization, "Bearer $token")
                 header(HttpHeaders.Accept, ContentType.Application.Json.toString())
+                if (expectedStatus != null) header(HttpHeaders.CacheControl, "no-store")
                 if (body != null) {
                     contentType(ContentType.Application.Json)
                     setBody(body.toString())
@@ -178,6 +216,8 @@ class AdminClient(
             }
             status == 403 -> AdminResult.Forbidden
             status == 501 -> AdminResult.NotImplemented
+            expectedStatus != null && status in 200..299 && status != expectedStatus ->
+                AdminResult.Failure("PROTOCOL_MISMATCH", "管理面回执状态不符")
             status in 200..299 -> parseOk(text, serializer, token)
             else -> parseError(status, text, token)
         }
@@ -234,7 +274,19 @@ class AdminClient(
     }
 
     /** 关闭底层 [http]。注入的 client 如需复用，不要调用。 */
+    internal suspend fun observeNodes(
+        active: () -> Boolean, connected: suspend () -> Unit, invalidate: suspend () -> Unit,
+    ): NodeStreamEnd {
+        val stream = streamHttp?.takeIf { signedNative } ?: return NodeStreamEnd.UNAVAILABLE
+        if (!active()) return NodeStreamEnd.STALE
+        val token = resolveForRequest?.invoke()?.takeIf { it.isNotBlank() } ?: return NodeStreamEnd.REJECTED
+        val current = { active() && tokenProvider() == token }
+        if (!current()) return NodeStreamEnd.STALE
+        return nodeChanges(stream, buildUrl("/admin/api/stream", emptyList()), token, current, connected, invalidate)
+    }
+
     fun close() {
+        streamHttp?.close()
         http.close()
     }
 

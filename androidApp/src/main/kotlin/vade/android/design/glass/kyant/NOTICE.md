@@ -18,7 +18,8 @@ All common sources below originate under
 - `components/LiquidButton.kt`: use 12dp side padding to fit a 24dp icon in a 48dp target,
   minimum height for large type, shared press feedback, disabled and blur-only support.
 - `components/LiquidToggle.kt`: upstream track, refracting thumb and damped spring;
-  Vade track/ink colors, disabled, blur-only and reduced-motion paths. The parent owns
+  Vade track/ink colors and adjustable track/thumb height with unchanged drag travel,
+  disabled, blur-only and reduced-motion paths. The parent owns
   tap/keyboard/semantics. Horizontal drag uses touch slop and does not commit on
   scroll or cancellation; checked state is always sourced from the caller.
 - `utils/Coroutines.kt`: Android implementation from the matching `app/src/androidMain`

@@ -61,7 +61,7 @@ class QuoteReplyTest {
     private suspend fun load(chat: ChatState, wire: FakeTransport, reply: String) = coroutineScope {
         val load = async { chat.loadHistory() }
         val frame = wire.awaitSent()
-        assertEquals("ui/attach" to """{"session_id":"s","quote_v1":true}""", requestOf(frame))
+        assertEquals("ui/attach" to """{"session_id":"s","quote_v1":true,"queued_user_v1":true}""", requestOf(frame))
         wire.push(responseFrame(idOf(frame), reply))
         assertTrue(load.await())
     }
@@ -138,7 +138,7 @@ class QuoteReplyTest {
         assertFalse(chat.canRegenerate(liveId))
         assertFailsWith<IllegalStateException> { chat.submitPendingText("pending", "queued") }
         val frame = wire.awaitSent()
-        assertEquals("ui/attach" to """{"session_id":"s","quote_v1":true}""", requestOf(frame))
+        assertEquals("ui/attach" to """{"session_id":"s","quote_v1":true,"queued_user_v1":true}""", requestOf(frame))
         assertNotNull(chat.quoteCheckNotice)
         return idOf(frame)
     }
@@ -284,7 +284,7 @@ class QuoteReplyTest {
         coroutineScope {
             val later = async { source.chatSnapshot("different") }
             val frame = wire.awaitSent()
-            assertEquals("ui/attach" to """{"session_id":"different","quote_v1":true}""", requestOf(frame))
+            assertEquals("ui/attach" to """{"session_id":"different","quote_v1":true,"queued_user_v1":true}""", requestOf(frame))
             wire.push(responseFrame(idOf(frame),
                 """{"session_id":"different","from_seq":3,"quote_v1":true,"snapshot":{"session":{"id":"different"},"from_seq":3}}"""))
             later.await()

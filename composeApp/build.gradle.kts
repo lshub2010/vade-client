@@ -12,6 +12,8 @@ import java.time.format.DateTimeFormatter
 import org.gradle.api.tasks.PathSensitivity
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.jetbrains.kotlin.gradle.dsl.KotlinJsCompile
+import org.jetbrains.kotlin.gradle.targets.js.webpack.KotlinWebpackConfig
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompilationTask
 
 plugins {
@@ -124,12 +126,34 @@ val generateVadeBuildConfig = tasks.register("generateVadeBuildConfig") {
 
 // The A0 module split put the in-memory protocol fixtures in :core. Its test
 // output is intentionally not part of the production API. Compile just these
-// two helpers in desktopTest too; no second copy to maintain or tests to rerun.
+// three helpers in desktopTest too; no second copy to maintain or tests to rerun.
 val syncDesktopTestFixtures = tasks.register<Sync>("syncDesktopTestFixtures") {
     from(rootProject.layout.projectDirectory.dir("core/src/desktopTest/kotlin")) {
-        include("vade/ui/protocol/FakeTransport.kt", "vade/ui/data/RealSessionTestSupport.kt")
+        include("vade/ui/protocol/FakeTransport.kt", "vade/ui/data/RealSessionTestSupport.kt",
+            "vade/ui/admin/SignedAdminFixture.kt")
     }
     into(layout.buildDirectory.dir("generated/desktopTestFixtures"))
+}
+
+// Native builds use the same Rust library, frame decoder and IK transport as Android.
+// A browser-only checkout remains buildable. A release cannot silently downgrade.
+val desktopNoiseDir = file(".noise")
+val desktopNoiseArch = when (System.getProperty("os.arch").lowercase()) {
+    "amd64", "x86_64" -> "x86-64"
+    "aarch64", "arm64" -> "aarch64"
+    else -> "unsupported"
+}
+val desktopNoiseLibrary = when {
+    System.getProperty("os.name").startsWith("Windows") -> "win32-$desktopNoiseArch/vade_protocol.dll"
+    System.getProperty("os.name").startsWith("Mac") -> "darwin-$desktopNoiseArch/libvade_protocol.dylib"
+    else -> "linux-$desktopNoiseArch/libvade_protocol.so"
+}
+val desktopNoiseResources = desktopNoiseDir.resolve("jna/${desktopNoiseLibrary.substringBefore('/')}/resources")
+val desktopNoiseEnabled = desktopNoiseDir.resolve("host").let { it.isFile && it.readText() == desktopNoiseLibrary } &&
+    desktopNoiseResources.resolve(desktopNoiseLibrary).isFile &&
+    desktopNoiseDir.resolve("kotlin/uniffi/vade_protocol/vade_protocol.kt").isFile
+check(desktopNoiseEnabled || !providers.gradleProperty("requireDesktopNoise").orNull.toBoolean()) {
+    "Missing native desktop bindings for $desktopNoiseLibrary. Run python tools/build-desktop-noise.py first."
 }
 
 kotlin {
@@ -167,6 +191,10 @@ kotlin {
         browser {
             commonWebpackConfig {
                 outputFileName = "composeApp.js"
+            }
+            webpackTask {
+                // KGP adds SourceMapDevToolPlugin even with devtool=false.
+                if (mode == KotlinWebpackConfig.Mode.PRODUCTION) sourceMaps = false
             }
         }
         binaries.executable()
@@ -263,8 +291,19 @@ kotlin {
             implementation("dev.whyoleg.cryptography:cryptography-provider-optimal:0.6.0")
         }
 
+        val nativeClient = rootProject.file("native-client/src")
+        desktopMain.kotlin.srcDir(nativeClient.resolve("jvmMain/kotlin"))
+        desktopMain.kotlin.srcDir(nativeClient.resolve(if (desktopNoiseEnabled) "withNoise/kotlin" else "withoutNoise/kotlin"))
+        if (desktopNoiseEnabled) {
+            desktopMain.kotlin.srcDir(desktopNoiseDir.resolve("kotlin"))
+            desktopMain.resources.srcDir(desktopNoiseResources)
+        }
         desktopMain.dependencies {
+            // Desktop reads the Windows animation preference even without optional Noise bindings.
+            implementation("net.java.dev.jna:jna:5.18.1")
             implementation(compose.desktop.currentOs)
+            // Compose's native UI thread is Swing; the console and desktop pickers use Dispatchers.Main.
+            implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.11.0")
             // CIO / OkHttp engines moved to :core (that is where `platformHttpClient()`
             // lives now); they reach this module transitively via `api(project(":core"))`.
         }
@@ -290,6 +329,7 @@ kotlin {
         // if any file under core/ or destinations/ imports material3 directly.
         val desktopTest by getting
         desktopTest.kotlin.srcDir(syncDesktopTestFixtures)
+        if (desktopNoiseEnabled) desktopTest.kotlin.srcDir("src/desktopNoiseTest/kotlin")
         desktopTest.dependencies {
             implementation(kotlin("test"))
             // A5 · render test for the 关于 subpage: runComposeUiTest on the JVM target.
@@ -309,6 +349,14 @@ tasks.withType<KotlinCompilationTask<*>>().configureEach {
     dependsOn(generateVadeBuildConfig)
 }
 
+// The Wasm linker independently emits a sourceMappingURL custom section.
+// Leave shared KLIBs and development/test executables alone.
+tasks.withType<KotlinJsCompile>().configureEach {
+    if (name == "compileProductionExecutableKotlinWasmJs") {
+        compilerOptions.sourceMap.set(false)
+    }
+}
+
 // The legacy `android { }` block is gone: this module is a library now, so
 // `namespace` / `compileSdk` / `minSdk` live in `kotlin { android { } }` above and
 // `applicationId` / `versionCode` / `versionName` / `packaging` moved to :androidApp.
@@ -322,6 +370,8 @@ compose.desktop {
             // self-contained app-image (bundled jlink runtime — starts on a clean
             // machine). Msi preconditions are documented in deploy/desktop/README.md.
             targetFormats(TargetFormat.Msi)
+            // Authentication, TLS and JNA must also work in the trimmed jpackage runtime.
+            modules("jdk.crypto.ec", "jdk.unsupported", "java.naming", "java.security.jgss")
             packageName = "vade-ui"
             // jpackage product version must be numeric x.y.z — the `-alpha.N` pre-release
             // suffix is not representable, so it is DERIVED from the single source below,

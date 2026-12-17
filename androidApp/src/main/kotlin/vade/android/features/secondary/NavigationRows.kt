@@ -12,6 +12,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import vade.android.design.components.VadeSegments
 import vade.android.design.tokens.VadeDesign
 import vade.ui.icon.MetaIcons
 import vade.ui.icon.VadeIcon
@@ -68,21 +69,9 @@ internal data class Link(
     selected: T,
     change: (T) -> Unit,
 ) {
-    if (items.isEmpty()) return
-    val t = VadeDesign.tokens
-    val index = items.indexOfFirst { it.first == selected }
-    TabRowWithContour(
-        tabs = items.map { it.second },
-        selectedTabIndex = index.coerceAtLeast(0),
-        onTabSelected = { i -> if (i != index && i in items.indices) change(items[i].first) },
-        modifier = Modifier.fillMaxWidth(),
-        height = t.metrics.touchTargetMin,
-        itemSpacing = t.spacing.space4,
-        colors = TabRowDefaults.tabRowColors(
-            backgroundColor = t.colors.border, contentColor = t.colors.textSecondary,
-            selectedBackgroundColor = t.colors.surface, selectedContentColor = t.colors.accent,
-        ),
-    )
+    VadeSegments(items.map { it.second }, items.indexOfFirst { it.first == selected }) { index ->
+        change(items[index].first)
+    }
 }
 
 @Composable internal fun EmptyState(title: String, detail: String = "", icon: ImageVector = VadeIcons.Empty) {

@@ -7,9 +7,9 @@
  * ## 两跳（core 的契约，逐行对照）
  *
  * ```
- * ① POST /admin/bind/info
+ * ① GET /admin/bind/info
  *      header  x-bind-ticket: <26 字符 ticket>      （ticket 不在 body！）
- *      body    {}                                   （preauth_gate 要求 POST 是 application/json）
+ *      无请求体，绑定票不进入 URL。
  *    → { core_pub, fp8, kex_pub, challenge, setup_required, expires_at, hello_sig }
  *
  * ② POST /admin/bind
@@ -39,9 +39,6 @@
  * - **相机 / 二维码解码**：本仓零相机依赖，三端实现也完全不同。输入是**文本**（粘贴 URI，
  *   或手输 26 字符 ticket —— core 的字母表 `ABCDEFGHJKLMNPQRSTUVWXYZ23456789` 排除了
  *   0/O/1/I，本来就是为手输设计的）。
- * - **`hello_sig` 验签**：它需要 Ed25519 验签原语，B7 只做了 P-256 签名。当前的信任锚是
- *   URI 里 `fp` 与 info 响应的比对（仅 URI 路径）；手输 ticket 路径没有 fp 可钉，只剩 TLS。
- *   这是一个已知缺口，见报告，不要假装已经验过。
  * - **token 刷新 / 撤销**：`/admin/api/token/refresh` 需要设备签名，属于后续批次。
  */
 package vade.ui.admin
@@ -50,6 +47,7 @@ import dev.whyoleg.cryptography.CryptographyProvider
 import dev.whyoleg.cryptography.algorithms.EdDSA
 import dev.whyoleg.cryptography.algorithms.SHA256
 import io.ktor.client.HttpClient
+import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.header
 import io.ktor.client.request.request
 import io.ktor.client.request.setBody
@@ -100,7 +98,7 @@ private const val HELLO_PREFIX = "vade-bind-hello-v1"
  */
 private const val TICKET_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
-/** `POST /admin/bind/info`（`app.py:1176`）。 */
+/** `GET /admin/bind/info`（`app.py:1176`）。 */
 private const val PATH_BIND_INFO = "/admin/bind/info"
 
 /** `POST /admin/bind`（`app.py:1197`）。 */
@@ -198,7 +196,8 @@ fun parseBindUri(text: String): BindUri? {
         val separator = part.indexOf('=')
         if (separator <= 0) return null
         val key = part.substring(0, separator)
-        if (params.containsKey(key)) return null
+        // C-17 v1: a typo, alias or escaped pin field must not become an unpinned invitation.
+        if (key !in setOf("h", "fp", "t", "v", "tls") || params.containsKey(key)) return null
         params[key] = part.substring(separator + 1)
     }
 
@@ -487,6 +486,9 @@ class AdminBindFlow(
     private val nowSeconds: () -> Long = ::epochNowSeconds,
 ) {
 
+    // Ktor may follow a GET by default. Never forward an invitation to a redirect target.
+    private val bindHttp = http.config { followRedirects = false }
+
     /**
      * URI 路径：host / fp8 / ticket 都来自同一个二维码。
      *
@@ -523,7 +525,7 @@ class AdminBindFlow(
      *
      * 步骤与失败点：
      *  1. 本地校验（ticket / scheme / fp8 / password / 设备密钥形状）→ [BindError.Protocol]；
-     *  2. `POST /admin/bind/info` → 传输失败 [BindError.Network]（stage = `BeforeBind`），非 2xx 按错误码映射；
+     *  2. `GET /admin/bind/info` → 传输失败 [BindError.Network]（stage = `BeforeBind`），非 2xx 按错误码映射；
      *  3. [BindError.FingerprintMismatch]（仅在给了 `expectedFp8` 时）；
      *  4. [AdminBindCrypto.buildBindPayload] 封包（本地失败 → [BindError.Protocol]）；
      *  5. `POST /admin/bind` → 同样的错误映射；2xx 解析成 [BindSession]。传输失败是
@@ -583,10 +585,14 @@ class AdminBindFlow(
             ?: return protocol("admin host 不合法：'$host'")
         val baseUrl = endpoint.copy(scheme = normalizedScheme).baseUrl
 
-        // ---- 2. POST /admin/bind/info ------------------------------------------
-        // 这一跳失败 = core **没看到 ticket**（ticket 只在 header 里，且这一跳不消费它）：
-        // 什么都没发生，标 BeforeBind，用户可以直接重试。
-        val info = when (val outcome = post(baseUrl, PATH_BIND_INFO, normalizedTicket, "{}")) {
+        // ---- 2. GET /admin/bind/info -------------------------------------------
+        // Core 可以看到 header 中的票，但问候不会消费它。失败时仍处于 BeforeBind。
+        val hello = exchange(baseUrl + PATH_BIND_INFO) {
+            method = HttpMethod.Get
+            header(HttpHeaders.CacheControl, "no-store")
+            header(HEADER_BIND_TICKET, normalizedTicket)
+        }
+        val info = when (val outcome = hello) {
             is HttpOutcome.Transport -> return BindResult.Failure(
                 BindError.Network(outcome.message, BindError.Network.Stage.BeforeBind),
             )
@@ -633,7 +639,12 @@ class AdminBindFlow(
         // 这一跳失败和上一跳**不是一回事**：请求已经发出去了，core 可能已经消费掉 ticket、
         // 登记了设备，只是响应在回程丢了（连接重置 / `bodyAsText()` 失败 / socket reset）。
         // 标 AfterBindSent：结果未知，不能对用户说「重试」—— 见 [BindError.Network] 的 KDoc。
-        return when (val outcome = post(baseUrl, PATH_BIND, ticketHeader = null, body = body)) {
+        val commit = exchange(baseUrl + PATH_BIND) {
+            method = HttpMethod.Post
+            contentType(ContentType.Application.Json)
+            setBody(body)
+        }
+        return when (val outcome = commit) {
             is HttpOutcome.Transport -> BindResult.Failure(
                 BindError.Network(outcome.message, BindError.Network.Stage.AfterBindSent),
             )
@@ -667,6 +678,7 @@ class AdminBindFlow(
 
     /** 关闭底层 [http]。注入的 client 如需复用，不要调用。 */
     fun close() {
+        bindHttp.close()
         http.close()
     }
 
@@ -674,7 +686,7 @@ class AdminBindFlow(
 
     // ------------------------------------------------------------- info 解析
     /**
-     * `POST /admin/bind/info` 的 200 响应（`app.py:1189-1195`）。
+     * `GET /admin/bind/info` 的 200 响应（`app.py:1189-1195`）。
      *
      * 七个必需字段全部校验（schema/device-bind.json 的 `required`）。`core_pub` 用于两件事：
      * ① 自证 `fp8`（`fp8 = SHA-256(core_pub)[:16]`）；② 验 `hello_sig`，从而钉住
@@ -770,7 +782,7 @@ class AdminBindFlow(
     }
 
     // ---------------------------------------------------------------- HTTP
-    /** 一次 POST 的原始结果；传输失败与 HTTP 响应分开，避免把网络问题映射成协议问题。 */
+    /** 一次请求的原始结果；传输失败与 HTTP 响应分开，避免把网络问题映射成协议问题。 */
     private sealed interface HttpOutcome {
 
         data class Ok(val status: Int, val text: String) : HttpOutcome
@@ -778,36 +790,12 @@ class AdminBindFlow(
         data class Transport(val message: String) : HttpOutcome
     }
 
-    /**
-     * 发一个 JSON POST。
-     *
-     * [ticketHeader] 只有 `bind/info` 传（ticket 在 header）；`bind` 的 ticket 在 body 里，
-     * 这里传 `null`，**不会**多带一个 header —— core 不收，带了也只是噪声。
-     *
-     * 不设 `Origin`：`preauth_gate` 只拒绝“带了但不匹配”的 Origin，本机裸客户端不该伪造
-     * 一个浏览器头。`Host` 由 Ktor 从 URL 自动填，正好等于 URI 里的 `h`。
-     */
-    private suspend fun post(
-        baseUrl: String,
-        path: String,
-        ticketHeader: String?,
-        body: String,
-    ): HttpOutcome {
+    /** 不伪造 Origin；Host 由 Ktor 从已核验的 URL 生成。 */
+    private suspend fun exchange(url: String, configure: HttpRequestBuilder.() -> Unit): HttpOutcome {
         val response = try {
-            http.request(baseUrl + path) {
-                method = HttpMethod.Post
+            bindHttp.request(url) {
                 header(HttpHeaders.Accept, ContentType.Application.Json.toString())
-                if (ticketHeader != null) header(HEADER_BIND_TICKET, ticketHeader)
-                // Content-Type 只设 `contentType(...)` 这一处，**不要再写 `header(...)`**。
-                //
-                // core 的 `preauth_gate` 读的是 HTTP header（`app.py:1045`），而 Ktor 3.6.1
-                // 的做法是：`contentType()` 把值放到 `body.contentType`，并在序列化时由引擎
-                // 写成真正的请求头；**同时**默认 transform 会从 builder headers 里
-                // `remove("Content-Type")`。所以再写一遍 `header(...)` 是死代码（实测
-                // `headers keys = [Accept]`，`header=null body=application/json`）。
-                // 线上能过是因为引擎把 `body.contentType` 发出去了，不是因为有那行 header。
-                contentType(ContentType.Application.Json)
-                setBody(body)
+                configure()
             }
         } catch (ce: CancellationException) {
             throw ce

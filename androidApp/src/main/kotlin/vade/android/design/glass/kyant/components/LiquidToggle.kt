@@ -1,5 +1,5 @@
 // Kyant 2.0.2, Apache-2.0; see ../NOTICE.md. Vade: controlled value, row-owned
-// taps/semantics, horizontal drag cancellation, theme colors and reduced motion.
+// taps/semantics, adaptive track height, horizontal drag cancellation, colors and reduced motion.
 package com.kyant.backdrop.catalog.components
 
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -26,6 +26,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.fastCoerceIn
@@ -56,6 +57,7 @@ internal fun LiquidToggle(
     enabled: Boolean = true,
     reducedMotion: Boolean = false,
     refraction: Boolean = true,
+    trackHeight: Dp = 28f.dp,
 ) {
     val density = LocalDensity.current
     val isLtr = LocalLayoutDirection.current == LayoutDirection.Ltr
@@ -133,7 +135,7 @@ internal fun LiquidToggle(
                     val fraction = position()
                     drawRect(lerp(trackColor, accentColor, fraction))
                 }
-                .size(64f.dp, 28f.dp)
+                .size(64f.dp, trackHeight)
         )
 
         Box(
@@ -200,7 +202,7 @@ internal fun LiquidToggle(
                         drawRect(thumbColor.copy(alpha = 1f - progress))
                     }
                 )
-                .size(40f.dp, 24f.dp)
+                .size(40f.dp, trackHeight - 4f.dp)
         )
     }
 }

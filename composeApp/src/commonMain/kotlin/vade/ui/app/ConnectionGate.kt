@@ -17,13 +17,19 @@ import vade.ui.admin.AdminTokenStore
 import vade.ui.admin.parseAdminEndpoint
 import vade.ui.data.*
 import vade.ui.ds.components.GlassButton
+import vade.ui.pages.chat.LocalWorkspaceOutboxes
+import vade.ui.pages.chat.WorkspaceOutboxes
 import vade.ui.ds.components.GlassCard
+import vade.ui.navigation.LocalRouteQueuePending
+import vade.ui.pages.sessions.LocalPendingSession
 import vade.ui.ds.theme.VadeTheme
 import vade.ui.ds.tokens.VadeDesign
 import vade.ui.pages.profile.AdminBinding
 import vade.ui.pages.profile.ProfileAccount
 import vade.ui.pages.real.RealSources
 import vade.ui.protocol.TlsTrustMode
+
+internal val LocalWorkspaceSession = staticCompositionLocalOf<RealSessionSource?> { null }
 
 /** The browser only targets its own origin; URL parameters never supply a credential. */
 internal data class EntryEndpoint(val host: String, val port: Int, val tls: Boolean) {
@@ -91,12 +97,16 @@ internal fun ConnectionGate(
     browserOrigin: EntryEndpoint? = null,
     desktopLaunch: (() -> RawSourceStrings)? = null,
     diagnosticSave: DiagnosticSave? = null,
+    deviceVault: WorkspaceDeviceVault? = null,
+    admin: WorkspaceAdmin? = null,
+    navigation: vade.ui.pages.modules.NavigationRequest? = null,
     content: @Composable (RealSources?) -> Unit,
 ) {
     if (demo) {
         content(null)
         return
     }
+    DisposableEffect(admin) { onDispose { admin?.close() } }
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(true) }
     var notice by remember { mutableStateOf<String?>(null) }
@@ -104,12 +114,30 @@ internal fun ConnectionGate(
     var confirmDisconnect by remember { mutableStateOf(false) }
     var address by remember { mutableStateOf(browserOrigin?.address ?: "https://127.0.0.1:8443") }
     var code by remember { mutableStateOf("") }
+    var deviceMode by remember(deviceVault) { mutableStateOf(false) }
     val state = PairingRuntime.state
     val paired = state as? PairingRuntimeState.Paired
+    val disconnectFirst = paired != null &&
+        (browserOrigin != null || paired.factory.requiresDisconnectBeforePairing)
     val data = remember(paired?.factory) {
-        paired?.let { RealSources.of(sessionSourceFrom(RawSourceStrings(null, null, null))) }
+        paired?.let {
+            val source = sessionSourceFrom(RawSourceStrings(null, null, null))
+            // Workspace owners never fall back to the old unencrypted preference store.
+            if (admin == null) RealSources.of(source) else RealSources.of(source, admin = null)
+        }
     }
     DisposableEffect(data) { onDispose { data?.close() } }
+    val outboxes = remember(data, paired) {
+        if (data == null || paired == null || !paired.tls || data.session.config.allowInsecureTls) null
+        else WorkspaceOutboxes { owner ->
+            val source = data.session
+            val config = source.config
+            PairingRuntime.state === paired && paired.factory.isUsable && source.usesFactory(paired.factory) &&
+                source.client === owner && config.tls && config.trustMode == paired.trustMode &&
+                config.host == paired.host && config.port == paired.port
+        }
+    }
+    DisposableEffect(outboxes) { onDispose { outboxes?.clear() } }
     // The history belongs to this exact live source, not a hostname or a saved profile.
     // Observe above the screen/theme subtree; a new pairing starts an empty window.
     val mode = LocalWorkspaceMode.current
@@ -198,12 +226,22 @@ internal fun ConnectionGate(
         }
     }
     if (paired != null && data != null && !manage && !busy) {
+        val pendingTextForSession = remember(outboxes) {
+            { id: String -> outboxes?.hasPending(id) == true }
+        }
         CompositionLocalProvider(
             LocalWorkspaceDiagnostics provides diagnostics,
+            LocalWorkspaceAdmin provides admin,
+            LocalWorkspaceSession provides data.session,
+            // One paired in-memory queue owner for navigation and destructive session confirmation.
+            LocalRouteQueuePending provides pendingTextForSession,
+            LocalPendingSession provides pendingTextForSession,
+            LocalWorkspaceOutboxes provides outboxes,
             LocalWorkspaceProtection provides currentProtection,
             LocalConnectionManager provides {
                 address = EntryEndpoint(paired.host, paired.port, paired.tls).address
                 code = ""
+                deviceMode = false
                 notice = null
                 confirmDisconnect = false
                 manage = true
@@ -212,6 +250,10 @@ internal fun ConnectionGate(
             key(data) { content(data) }
         }
         return
+    }
+    // A pre-login hint must never become a deferred action against a new pairing.
+    if (!busy || navigation?.cold == false) SideEffect {
+        if (navigation?.discard() == true) notice = "当前没有可用的工作区，请连接后重新打开链接。"
     }
     VadeTheme {
         val colors = VadeDesign.colors
@@ -223,12 +265,20 @@ internal fun ConnectionGate(
                 )
                 Text(
                     when {
+                        disconnectFirst -> "此站点共用浏览器会话。要重新配对，请先断开当前连接，再输入新的一次性配对码。"
+                        deviceMode -> "使用预先登记的本机公钥登录。远程连接仍须使用可信的 HTTPS。"
                         paired != null -> "已配对 ${paired.host}:${paired.port}。新配对完成后才会切换，管理面绑定独立保留。"
                         browserOrigin != null -> "使用当前站点的 Core。请确认页面来自你信任的服务，再输入一次性配对码。"
                         else -> "输入你信任的 Core 地址和一次性配对码。远程连接必须使用 HTTPS。"
                     },
                     style = VadeDesign.typography.body, color = colors.textSecondary,
                 )
+                if (outboxes != null && outboxes.count > 0) {
+                    Text(
+                        "还有 ${outboxes.count} 条文本未确认送达。切换或移除配对会清空本机待发内容，请先返回会话核对。",
+                        style = VadeDesign.typography.body, color = colors.danger,
+                    )
+                }
                 currentProtection?.let { WorkspaceProtectionDetail(it) }
                 GlassCard(
                     modifier = Modifier.fillMaxWidth(),
@@ -238,15 +288,32 @@ internal fun ConnectionGate(
                     TextField(address, { address = it; notice = null; code = ""; confirmDisconnect = false },
                         enabled = !busy && browserOrigin == null, label = "Core 地址", singleLine = true,
                         modifier = Modifier.fillMaxWidth())
-                    target?.let {
+                    if (deviceVault != null && browserOrigin == null && !disconnectFirst) {
+                        Spacer(Modifier.height(8.dp))
+                        GlassButton(
+                            onClick = { deviceMode = !deviceMode; code = ""; notice = null; confirmDisconnect = false },
+                            enabled = !busy, modifier = Modifier.fillMaxWidth(),
+                        ) { Text(if (deviceMode) "改用一次性配对码" else "使用设备密钥 · 支持附件上传") }
+                    }
+                    if (deviceMode && deviceVault != null && !disconnectFirst) {
+                        Spacer(Modifier.height(12.dp))
+                        WorkspaceDeviceForm(deviceVault, target, busy, ::launch) { result ->
+                            deviceMode = false
+                            manage = result is SessionRevocation.Failed
+                            if (manage) notice = "设备已连接，但旧会话未确认撤销。请到旧 Core 核对。"
+                        }
+                    }
+                    if (!deviceMode && !disconnectFirst) target?.let {
                         Spacer(Modifier.height(8.dp))
                         Text(it.pairingHint(), style = VadeDesign.typography.caption,
                             color = if (it.tls) colors.textSecondary else colors.danger)
                     }
-                    Spacer(Modifier.height(12.dp))
-                    TextField(code, { code = it; notice = null; confirmDisconnect = false },
-                        enabled = !busy && target != null, label = "一次性配对码", singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+                    if (!disconnectFirst && !deviceMode) {
+                        Spacer(Modifier.height(12.dp))
+                        TextField(code, { code = it; notice = null; confirmDisconnect = false },
+                            enabled = !busy && target != null, label = "一次性配对码", singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+                    }
                     Spacer(Modifier.height(12.dp))
                     val info = when {
                         busy -> "正在核对配对状态…"
@@ -257,12 +324,14 @@ internal fun ConnectionGate(
                         else -> null
                     }
                     if (info != null) Text(info, color = colors.textSecondary, style = VadeDesign.typography.caption)
-                    Spacer(Modifier.height(12.dp))
-                    GlassButton(
-                        onClick = { if (target != null && code.isNotBlank()) launch { pair(target, code) } },
-                        enabled = !busy && target != null && code.isNotBlank(), modifier = Modifier.fillMaxWidth(),
-                    ) { Text(if (paired == null) "配对并连接" else "切换到新连接") }
-                    if (state is PairingRuntimeState.Unpaired && state.storedCredentialKept) {
+                    if (!disconnectFirst && !deviceMode) {
+                        Spacer(Modifier.height(12.dp))
+                        GlassButton(
+                            onClick = { if (target != null && code.isNotBlank()) launch { pair(target, code) } },
+                            enabled = !busy && target != null && code.isNotBlank(), modifier = Modifier.fillMaxWidth(),
+                        ) { Text(if (paired == null) "配对并连接" else "切换到新连接") }
+                    }
+                    if (!deviceMode && state is PairingRuntimeState.Unpaired && state.storedCredentialKept) {
                         Spacer(Modifier.height(8.dp))
                         GlassButton(onClick = { launch { restore() } }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
                             Text("使用已保存的配对重连")
@@ -270,7 +339,7 @@ internal fun ConnectionGate(
                     }
                 }
                 if (paired != null) {
-                    GlassButton(onClick = { manage = false; code = "" }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                    GlassButton(onClick = { manage = false; deviceMode = false; code = "" }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
                         Text("返回当前连接")
                     }
                     GlassButton(
@@ -279,6 +348,7 @@ internal fun ConnectionGate(
                                 val result = PairingRuntime.unpair()
                                 if (result is SessionRevocation.Failed) notice = "本机配对已移除，旧会话未确认撤销。"
                                 code = ""
+                                deviceMode = false
                                 manage = false
                             }
                         },

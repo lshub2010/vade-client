@@ -12,6 +12,7 @@ import vade.ui.model.ModelActions
 import vade.ui.protocol.ModelEntry
 import vade.ui.protocol.ModelListParams
 import vade.ui.protocol.SessionModelGetParams
+import vade.ui.protocol.Optional
 import vade.ui.protocol.SessionModelSetParams
 import vade.ui.protocol.VadeClient
 import vade.ui.protocol.VadeErrorCodes
@@ -75,7 +76,7 @@ class ModelActionsReal(
 
     private val _defaultModelId = MutableStateFlow<String?>(null)
 
-    /** `model/list.default.model_id` (or `session/model.get.global_default`); null = priority fallback. */
+    /** `model/list.default.model_id` (or `session/model.get.global_default`); the effective model when falling back to priority. */
     override val defaultModelId: String? get() = _defaultModelId.value
 
     private val overrides = MutableStateFlow<Map<String, String?>>(emptyMap())
@@ -181,10 +182,8 @@ class ModelActionsReal(
             )
         }
         val result = client.sessionModelGet(SessionModelGetParams(sessionId))
-        overrides.value = overrides.value + (sessionId to result.modelId)
-        if (result.globalDefault != null) {
-            _defaultModelId.value = result.globalDefault
-        }
+        overrides.value = overrides.value + (sessionId to result.sessionOverrideId)
+        _defaultModelId.value = result.globalDefault ?: result.modelId.takeIf { result.source == "priority" }
     }
 
     // ------------------------------------------------------------------ internals
@@ -193,9 +192,12 @@ class ModelActionsReal(
         val previous = overrides.value[sessionId]
         overrides.value = overrides.value + (sessionId to modelId)
         try {
-            val result = client.sessionModelSet(SessionModelSetParams(sessionId, modelId))
-            // result.model_id is the override AFTER the write (null after a clear).
-            overrides.value = overrides.value + (sessionId to result.modelId)
+            val result = client.sessionModelSet(SessionModelSetParams(sessionId, if (modelId == null) Optional.Null else Optional.of(modelId)))
+            // The reply reports the resolved model after the write, not necessarily an override.
+            if (!result.confirmsOverride(modelId)) {
+                throw VadeException(VadeErrorCodes.PROTOCOL_MISMATCH, "session model choice was not confirmed")
+            }
+            overrides.value = overrides.value + (sessionId to result.sessionOverrideId)
             _lastWriteError.value = null
         } catch (failure: Throwable) {
             overrides.value = overrides.value + (sessionId to previous)

@@ -233,19 +233,9 @@ private external fun normalizeImage(
 @JsFun("(cancel) => cancel()")
 private external fun cancelBrowserOperation(cancel: JsAny)
 
-/** Read only the readable double-submit cookie. The HttpOnly session never enters Kotlin. */
-@JsFun("""() => {
-    try {
-        const prefix = '__Host-ac_csrf=';
-        const entry = document.cookie.split(';').map(v => v.trim()).find(v => v.startsWith(prefix));
-        return entry ? entry.slice(prefix.length) : '';
-    } catch (_) { return ''; }
-}""")
-private external fun csrfCookie(): String
-
-private fun csrfOrFail() = csrfCookie().ifBlank {
-    throw UploadFailedException("此浏览器缺少同源上传凭据。请通过 Core 的安全地址重新配对。")
-}
+/** Reject an old tab's uploads if another tab has replaced the site's login. */
+private fun csrfOrFail(): String = vade.ui.data.PairingRuntime.pairedFactory?.browserSubmissionProof()
+    ?: throw UploadFailedException("此页面的配对已失效。请回到已配对的页面，或通过 Core 的安全地址重新配对。")
 
 /**
  * RFC-0004 browser channel: Core supplies the upload ID, never a URL. Use the

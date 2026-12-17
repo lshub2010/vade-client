@@ -1,6 +1,17 @@
 package vade.ui.pages.real
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.MutableStateFlow
+import vade.ui.meta.MetaEditor
+import vade.ui.meta.MetaSession
+import vade.ui.meta.SessionMenuItem
+import vade.ui.meta.SessionMetaState
+import vade.ui.meta.forReal
+import vade.ui.protocol.SessionRenameParams
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import vade.ui.data.SESSION_LIST_MAX_PAGES
@@ -40,17 +51,12 @@ import vade.ui.protocol.VadeException
  * | `updated_at` | `updatedAt` + `updatedLabel` | 标签用全仓唯一一份 [relativeLabel] |
  * | `unread`（`0\|1`） | `unreadCount` | 契约是 0/1，不是「未读数」，原样投影 |
  * | `pinned_at != null` | `pinned` | 契约里置顶是**时间戳在不在**，没有布尔字段 |
- * | `archived_at != null` | `archived` | 同上；归档行单独拉一页（见下） |
+ * | `archived_at != null` | `archived` | 同上；按需独立分页 |
  * | `group_id`（`string\|null`） | `groupId` | `null` = 未分组，进兜底桶 |
  * | —— | `isDraft` | 只有 [newSession] 的本地占位行是 `true` |
  *
- * ## 归档行为什么单独拉一页
- *
- * `params.archived` 是**筛选反转**（`true` = 只要归档行），不是「让归档行出现」。页面没有
- * 归档筛选入口，但行上画了一枚归档徽标（`SessionsPage` 的 `ARCHIVED_LABEL`）—— 所以第二遍
- * 带 `archived = true` 拉**一页**（[SESSION_LIST_PAGE_LIMIT] 条）并入同一列表，徽标才有真
- * 对象。只拉一页是刻意的：归档区不是本页的主数据集，为它翻 20 页会拖慢首屏；超出部分
- * 由「归档视图」那一棒（需要自己的筛选与分页）承接。这一条写进报告，不假装拉全了。
+ * The regular and archived lists never share a visible page. A separate
+ * catalogue keeps a detail already in focus alive while switching filters.
  *
  * ## 不产出 [SessionsState.Unpaired]
  *
@@ -75,16 +81,188 @@ class RealSessionsSource internal constructor(
     private var records: List<GroupRecord> = emptyList()
     private var rows: List<SessionItem> = emptyList()
 
-    override suspend fun refresh() {
-        // stale-while-revalidate：屏上已有行时不闪空（与假源 / 旧 loader 同一条口径）。
+    private val lock = Mutex()
+    private val _archive = MutableStateFlow<SessionsState>(SessionsState.Loading)
+    internal val archive = _archive.asStateFlow()
+    private val _catalog = MutableStateFlow<SessionsState>(SessionsState.Loading)
+    internal val catalog = _catalog.asStateFlow()
+    internal enum class View(val label: String) { Recent("最近"), Groups("分组"), Archive("已归档") }
+    internal var view by mutableStateOf(View.Recent)
+    internal var warning by mutableStateOf<String?>(null)
+        private set
+    internal var archiveWarning by mutableStateOf<String?>(null)
+        private set
+    internal var localUnread by mutableStateOf(emptySet<String>())
+        private set
+    internal var loadedOwner by mutableStateOf<VadeClient.CatalogOwner?>(null)
+        private set
+    private var archiveLoaded = false
+    private var verifiedArchive = emptySet<String>()
+    private var ended = false
+
+    /** No user identity or credentials on a row. Never carry a local flag over a reconnect. */
+    internal fun connectionChanged(owner: VadeClient.CatalogOwner?) {
+        if (owner !== loadedOwner) {
+            localUnread = emptySet()
+            verifiedArchive = emptySet()
+            loadedOwner = null
+        }
+    }
+
+    internal fun retire() {
+        ended = true
+        connectionChanged(null)
+        rows = emptyList()
+        records = emptyList()
+        _state.value = SessionsState.Unpaired(true)
+        _archive.value = _state.value
+        _catalog.value = _state.value
+    }
+
+    private fun current(owner: VadeClient.CatalogOwner): Boolean =
+        !ended && link.real.client?.ownsCatalog(owner) == true
+
+    internal fun currentRow(row: SessionItem, owner: VadeClient.CatalogOwner): Boolean =
+        owner === loadedOwner && current(owner) && !row.isDraft &&
+            (!row.archived || row.id in verifiedArchive) && rows.singleOrNull { it.id == row.id } == row
+
+    internal fun markLocal(row: SessionItem, owner: VadeClient.CatalogOwner) {
+        if (!currentRow(row, owner)) return
+        localUnread = if (row.id in localUnread) localUnread - row.id else localUnread + row.id
+    }
+
+    private fun owner(client: VadeClient): VadeClient.CatalogOwner =
+        client.catalogOwner.value?.takeIf(::current)
+            ?: throw VadeException(VadeErrorCodes.ORIGIN_MISMATCH, "会话连接已更换。")
+
+    override suspend fun refresh() = refreshLive()
+
+    internal suspend fun refreshLive(ifMissing: Boolean = false): Unit = lock.withLock {
+        if (ended || (ifMissing && loadedOwner?.let(::current) == true)) return@withLock
         if (_state.value !is SessionsState.Loaded) _state.value = SessionsState.Loading
         try {
-            _state.value = read()
+            read(link.client())
         } catch (t: Throwable) {
             t.rethrowIfCancelled()
-            // 失败保留旧行是不可能的：Failed 状态本身不带数据（状态类型不能改），
-            // 但**绝不**把失败画成 Empty —— 空与失败是两件事。
-            _state.value = sessionsFailureOf(t)
+            if (ended) return@withLock
+            if (_state.value is SessionsState.Loaded) {
+                warning = "刷新失败，仍显示上次读取的会话。"
+            } else {
+                _state.value = sessionsFailureOf(t)
+                if (rows.isEmpty()) _catalog.value = _state.value
+            }
+        }
+    }
+
+    internal suspend fun loadArchive(): Unit = lock.withLock {
+        if (ended) return@withLock
+        if (!archiveLoaded) _archive.value = SessionsState.Loading
+        try {
+            val client = link.client()
+            val token = owner(client)
+            if (loadedOwner !== token) read(client)
+            val page = readRows(client, token, archived = true, now = epochNowMs())
+            if (!current(token)) return@withLock
+            val returned = page.mapTo(mutableSetOf()) { it.id }
+            rows = rows.filter { !it.archived && it.id !in returned } + page
+            verifiedArchive = returned
+            archiveLoaded = true
+            archiveWarning = null
+            publish()
+        } catch (t: Throwable) {
+            t.rethrowIfCancelled()
+            if (ended) return@withLock
+            if (archiveLoaded) archiveWarning = "归档刷新失败，仍显示上次读取的会话。"
+            else _archive.value = sessionsFailureOf(t)
+        }
+    }
+
+    /** One reviewed row on one connection. Never pass RPC text through to the UI. */
+    internal class Edit(
+        val row: SessionItem,
+        val owner: VadeClient.CatalogOwner,
+        client: VadeClient,
+    ) {
+        var mayWrite: (() -> Boolean)? = null
+        private val session = MetaSession(row.id, row.title, row.preview, row.updatedLabel, row.pinned, row.archived, row.groupId)
+        val meta = SessionMetaState.forReal(client, row.id, listOf(session), owner = owner,
+            mayWrite = { mayWrite?.invoke() == true })
+        var consumed = false
+        var error by mutableStateOf<String?>(null)
+        var busy by mutableStateOf(false)
+    }
+
+    internal fun edit(row: SessionItem): Edit? {
+        val token = loadedOwner ?: return null
+        val client = link.real.client ?: return null
+        if (!currentRow(row, token)) return null
+        return Edit(row, token, client)
+    }
+
+    /** The editor may be optimistic in private; the list and detail publish only a verified success. */
+    internal suspend fun commit(
+        edit: Edit,
+        action: SessionMenuItem,
+        title: String = "",
+        stillVisible: () -> Boolean,
+        onDeleted: (String) -> Unit,
+    ): Boolean {
+        val row = edit.row
+        if (edit.consumed || !currentRow(row, edit.owner) || edit.owner.readOnly.value || !stillVisible()) return false
+        val meta = edit.meta
+        when (action) {
+            SessionMenuItem.Delete -> if (meta.editor !is MetaEditor.ConfirmDeleteSession) return false
+            SessionMenuItem.Rename -> if (meta.editor !is MetaEditor.RenameSession || !SessionRenameParams.validTitle(title)) return false
+            SessionMenuItem.TogglePin, SessionMenuItem.ToggleArchive -> if (meta.editor != null) return false
+            else -> return false
+        }
+        if (!lock.tryLock()) {
+            edit.error = "列表正在刷新，请稍后再试。"
+            return false
+        }
+        edit.consumed = true
+        edit.busy = true
+        edit.mayWrite = { currentRow(row, edit.owner) && stillVisible() }
+        try {
+            when (action) {
+                SessionMenuItem.Delete -> meta.confirmDelete()
+                SessionMenuItem.Rename -> meta.commitRename(title.trim())
+                else -> meta.onMenuItem(row.id, action)
+            }
+            if (!current(edit.owner)) return false
+            val failure = meta.actionError
+            if (failure != null) {
+                edit.error = when (failure.code) {
+                    VadeErrorCodes.READ_ONLY_SESSION -> "当前连接只读，不能编辑会话。"
+                    VadeErrorCodes.PERMISSION_DENIED -> "没有编辑会话的权限。"
+                    VadeErrorCodes.NOT_FOUND -> "找不到这条会话，请刷新。"
+                    VadeErrorCodes.ORIGIN_MISMATCH -> "会话已变更，或有待处理内容。请关闭后重新确认。"
+                    VadeErrorCodes.INVALID_ARGUMENT -> "操作被拒绝，请检查名称或等待正在运行的任务结束。"
+                    else -> "未能确认操作结果，请先刷新核对。"
+                }
+                return false
+            }
+            when (action) {
+                SessionMenuItem.Delete -> {
+                    rows = rows.filterNot { it.id == row.id }
+                    localUnread = localUnread - row.id
+                    verifiedArchive = verifiedArchive - row.id
+                    publish()
+                    onDeleted(row.id)
+                }
+                SessionMenuItem.Rename -> applyRow(row.id) { it.copy(title = title.trim()) }
+                SessionMenuItem.TogglePin -> applyRow(row.id) { it.copy(pinned = !row.pinned) }
+                SessionMenuItem.ToggleArchive -> {
+                    verifiedArchive = if (row.archived) verifiedArchive - row.id else verifiedArchive + row.id
+                    applyRow(row.id) { it.copy(archived = !row.archived) }
+                }
+                else -> return false
+            }
+            return true
+        } finally {
+            edit.mayWrite = null
+            edit.busy = false
+            lock.unlock()
         }
     }
 
@@ -103,10 +281,15 @@ class RealSessionsSource internal constructor(
     }
 
     /** Route by the id minted for this request, not by newest title, timestamp or isDraft. */
-    internal suspend fun createAndResolve(): String? {
-        return try {
-            link.client() // 先确保连上：createSession 走的是 ui/attach，需要一条活连接
+    internal suspend fun createAndResolve(): String? = lock.withLock {
+        if (ended) return@withLock null
+        try {
+            val client = link.client()
+            val token = owner(client)
+            if (token.readOnly.value) return@withLock null
             val id = link.real.createSession()
+            if (!current(token)) return@withLock null
+            view = View.Recent
             if (id.isNotBlank()) {
                 val now = epochNowMs()
                 rows = rows.filterNot { it.id == id } + SessionItem(
@@ -120,7 +303,8 @@ class RealSessionsSource internal constructor(
                 publish()
             }
             val created = rows.firstOrNull { it.id == id }
-            refreshQuietly()
+            refreshQuietly(client)
+            if (!current(token)) return@withLock null
             // A just-attached empty session can be absent from a lagging lightweight list.
             // Keep the authoritative attach id locally without claiming a fabricated row.
             if (created != null && rows.none { it.id == id }) {
@@ -130,58 +314,67 @@ class RealSessionsSource internal constructor(
             created?.id
         } catch (t: Throwable) {
             t.rethrowIfCancelled()
-            _state.value = sessionsFailureOf(t)
+            if (!ended) warning = if ((t as? VadeException)?.code == VadeErrorCodes.READ_ONLY_SESSION)
+                "当前连接只读，不能新建会话。" else "未能确认新建结果，请刷新核对。"
             null
         }
     }
 
     // ------------------------------------------------------------------ SessionGroupActions
 
+    private suspend fun groupWrite(block: suspend (VadeClient, VadeClient.CatalogOwner) -> Unit) {
+        val token = checkNotNull(loadedOwner) { "请重新读取分组。" }
+        lock.withLock {
+            val client = checkNotNull(link.real.client?.takeIf { current(token) }) { "请重新连接。" }
+            block(client, token)
+        }
+    }
+
     /** `session/group.assign`；[groupId] 为 `null` = 移出分组（线上是显式 JSON null）。 */
-    override suspend fun moveSession(sessionId: String, groupId: String?) {
-        val client = link.client()
+    override suspend fun moveSession(sessionId: String, groupId: String?) = groupWrite { client, token ->
         val result = client.sessionGroupAssign(
             SessionGroupAssignParams(
                 sessionId = sessionId,
                 groupId = groupId?.let { Optional.of(it) } ?: Optional.Null,
-            ),
+            ), token,
         )
+        if (!current(token)) return@groupWrite
         // 写动作后立即更新：用 core 回显的 membership（不是我们发出去的那个值）。
         applyRow(sessionId) { it.copy(groupId = result.groupId) }
     }
 
     /** `session/group.update(name=…)`。 */
-    override suspend fun renameGroup(groupId: String, title: String) {
+    override suspend fun renameGroup(groupId: String, title: String) = groupWrite { client, token ->
         val trimmed = title.trim()
-        if (trimmed.isEmpty()) return // 名字不能被清空（core 侧也是 INVALID_ARGUMENT）
-        val client = link.client()
+        if (trimmed.isEmpty()) return@groupWrite
         val result = client.sessionGroupUpdate(
-            SessionGroupUpdateParams(groupId = groupId, name = trimmed),
+            SessionGroupUpdateParams(groupId = groupId, name = trimmed), token,
         )
+        if (!current(token)) return@groupWrite
         applyGroup(result.group)
     }
 
     /** `session/group.update(icon=…)`；`null` = 清除图标（`Optional.Null`，不是省略）。 */
-    override suspend fun setGroupIcon(groupId: String, iconName: String?) {
-        val client = link.client()
+    override suspend fun setGroupIcon(groupId: String, iconName: String?) = groupWrite { client, token ->
         val result = client.sessionGroupUpdate(
             SessionGroupUpdateParams(
                 groupId = groupId,
                 icon = iconName?.let { Optional.of(it) } ?: Optional.Null,
-            ),
+            ), token,
         )
+        if (!current(token)) return@groupWrite
         applyGroup(result.group)
     }
 
     /** `session/group.update(color=…)`；`null` = 清除强调色。 */
-    override suspend fun setGroupColor(groupId: String, colorHex: String?) {
-        val client = link.client()
+    override suspend fun setGroupColor(groupId: String, colorHex: String?) = groupWrite { client, token ->
         val result = client.sessionGroupUpdate(
             SessionGroupUpdateParams(
                 groupId = groupId,
                 color = colorHex?.let { Optional.of(it) } ?: Optional.Null,
-            ),
+            ), token,
         )
+        if (!current(token)) return@groupWrite
         applyGroup(result.group)
     }
 
@@ -189,9 +382,9 @@ class RealSessionsSource internal constructor(
      * `session/group.delete` —— **只删组不删会话**：core 在同一个事务里把成员移回未分组
      * （回包 `unassigned` 是条数）。本地同样把 `groupId` 置 `null`，行一条不少。
      */
-    override suspend fun deleteGroup(groupId: String) {
-        val client = link.client()
-        client.sessionGroupDelete(SessionGroupDeleteParams(groupId = groupId))
+    override suspend fun deleteGroup(groupId: String) = groupWrite { client, token ->
+        val result = client.sessionGroupDelete(SessionGroupDeleteParams(groupId = groupId), token)
+        check(result.ok && current(token)) { "请刷新分组核对结果。" }
         records = records.filterNot { it.id == groupId }
         rows = rows.map { row -> if (row.groupId == groupId) row.copy(groupId = null) else row }
         publish()
@@ -199,9 +392,9 @@ class RealSessionsSource internal constructor(
 
     // ------------------------------------------------------------------ 读
 
-    /** 一次完整读：分组记录 + 未归档行（分页到到底）+ 归档行（一页）。 */
-    private suspend fun read(): SessionsState {
-        val client = link.client()
+    /** Refresh live sessions only. Archive and full-text search opt into a second paged read. */
+    private suspend fun read(client: VadeClient) {
+        val token = owner(client)
         val now = epochNowMs()
         val loadedRecords = client.sessionGroupList(SessionGroupListParams()).groups.map { entry ->
             GroupRecord(
@@ -211,11 +404,16 @@ class RealSessionsSource internal constructor(
                 colorHex = entry.group.color,
             )
         }
-        val unarchived = readRows(client, archived = false, now = now)
-        val archived = archivedRowsQuietly(client, now)
+        val live = readRows(client, token, archived = false, now = now)
+        if (!current(token)) return
+        connectionChanged(token)
+        loadedOwner = token
+        val returned = live.mapTo(mutableSetOf()) { it.id }
+        verifiedArchive = verifiedArchive - returned
+        rows = live + rows.filter { it.archived && it.id !in returned }
         records = loadedRecords
-        rows = unarchived + archived
-        return publishState()
+        warning = null
+        publish()
     }
 
     /**
@@ -227,6 +425,7 @@ class RealSessionsSource internal constructor(
      */
     private suspend fun readRows(
         client: VadeClient,
+        token: VadeClient.CatalogOwner,
         archived: Boolean,
         now: Long,
     ): List<SessionItem> {
@@ -241,9 +440,12 @@ class RealSessionsSource internal constructor(
                     archived = archived,
                 ),
             )
+            if (!current(token)) throw VadeException(VadeErrorCodes.ORIGIN_MISMATCH, "会话连接已更换。")
+            if (page.sessions.size > SESSION_LIST_PAGE_LIMIT || page.sessions.any { (it.archivedAt != null) != archived })
+                throw VadeException(VadeErrorCodes.PROTOCOL_MISMATCH, "会话筛选结果无效。")
             out += page.sessions.mapNotNull { it.toItem(now) }
             val next = page.nextCursor ?: break
-            if (next <= cursor) break
+            if (next <= cursor) throw VadeException(VadeErrorCodes.PROTOCOL_MISMATCH, "会话分页重复。")
             cursor = next
             pages += 1
             if (pages >= SESSION_LIST_MAX_PAGES) {
@@ -253,26 +455,7 @@ class RealSessionsSource internal constructor(
                 )
             }
         }
-        return out
-    }
-
-    /**
-     * 归档行：只拉一页，且**失败不算整页失败**。
-     *
-     * 归档区是徽标的补充数据，不是主列表：老 core 若对 `archived = true` 回 NOT_FOUND
-     * （未知筛选值），不该让整个会话列表变成一张错误横幅。
-     */
-    private suspend fun archivedRowsQuietly(
-        client: VadeClient,
-        now: Long,
-    ): List<SessionItem> = try {
-        val page = client.sessionList(
-            SessionListParams(limit = SESSION_LIST_PAGE_LIMIT, cursor = 0, archived = true),
-        )
-        page.sessions.mapNotNull { it.toItem(now) }
-    } catch (t: Throwable) {
-        t.rethrowIfCancelled()
-        emptyList()
+        return out.distinctBy { it.id }
     }
 
     /** `SessionRow` → [SessionItem]（`null` = 画不出来的一行，直接丢）。 */
@@ -288,6 +471,7 @@ class RealSessionsSource internal constructor(
             unreadCount = unread,
             pinned = pinnedAt != null,
             archived = archivedAt != null,
+            closed = state == "closed" || link.real.client?.closedSessions?.value?.contains(sessionId) == true,
             groupId = groupId,
             isDraft = false,
         )
@@ -301,6 +485,13 @@ class RealSessionsSource internal constructor(
      * **不改** `_state` 为 Loading / Failed —— 写动作成功之后屏上必须还是列表，
      * 只是那一行变了。
      */
+    /** A live close updates the visible list in place, without another attach or scroll reset. */
+    internal fun observeClosed(ids: Set<String>) {
+        if (!rows.any { !it.closed && it.id in ids }) return
+        rows = rows.map { if (it.id in ids) it.copy(closed = true) else it }
+        publish()
+    }
+
     private fun applyRow(sessionId: String, transform: (SessionItem) -> SessionItem) {
         val index = rows.indexOfFirst { it.id == sessionId }
         if (index < 0) return
@@ -323,24 +514,22 @@ class RealSessionsSource internal constructor(
     }
 
     private fun publish() {
-        _state.value = publishState()
+        if (ended) return
+        fun project(items: List<SessionItem>) = if (items.isEmpty()) SessionsState.Empty
+            else SessionsState.Loaded(sessionsGroups(records, items))
+        // One unfiltered catalogue for focus and search only. Neither visible page
+        // depends on a partial result from the other, even when a read fails.
+        _catalog.value = project(rows)
+        _state.value = project(rows.filterNot { it.archived })
+        if (archiveLoaded) _archive.value = project(rows.filter { it.archived })
     }
 
-    /** 缓存 → [SessionsState]：0 行是 [SessionsState.Empty]（读到了、答案就是空）。 */
-    private fun publishState(): SessionsState =
-        if (rows.isEmpty()) {
-            SessionsState.Empty
-        } else {
-            SessionsState.Loaded(sessionsGroups(records, rows))
-        }
-
-    /** 新建之后的 best-effort 重读：失败保留占位行，不把页面打成 Failed。 */
-    private suspend fun refreshQuietly() {
+    private suspend fun refreshQuietly(client: VadeClient) {
         try {
-            _state.value = read()
+            read(client)
         } catch (t: Throwable) {
             t.rethrowIfCancelled()
-            // 读失败但写成功了：屏上是那条占位行（isDraft），比一张错误横幅更接近真相。
+            warning = "新会话已创建，列表刷新失败。"
         }
     }
 

@@ -31,6 +31,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import vade.ui.app.BackPage
 import vade.ui.app.LocalConnectionManager
+import vade.ui.app.LocalWorkspaceAdmin
 import vade.ui.app.LocalWorkspaceDiagnostics
 import vade.ui.app.LocalWorkspaceProtection
 import vade.ui.app.WorkspaceProtectionDetail
@@ -39,7 +40,12 @@ import vade.ui.ds.components.GlassCard
 import vade.ui.ds.tokens.VadeDesign
 import vade.ui.icon.VadeIcon
 import vade.ui.icon.VadeIcons
-import vade.ui.pages.PageChip
+import vade.ui.ds.theme.LocalAppearance
+import vade.ui.ds.theme.NavigationStyle
+import vade.ui.ds.theme.Skin
+import vade.ui.app.LocalWorkspaceMode
+import vade.ui.app.LocalReduceTransparency
+import vade.ui.app.WorkspaceMode
 import vade.ui.pages.PageDivider
 import vade.ui.pages.PageListCard
 import vade.ui.pages.PagePill
@@ -65,9 +71,9 @@ import vade.ui.pages.skills.SkillsSource
  * | 旧页功能 | 本页落点 |
  * |----------|----------|
  * | 账户 / 连接信息 | [AccountCard]：名称、现状、core 地址、设备、管理面状态 |
- * | 皮肤切换（material / miuix / glass） | **删除**：新架构只剩一套设计系统，没有可选项 |
+ * | 皮肤切换（material / miuix / glass） | [AppearanceCard]：令牌跟随皮肤，明暗独立 |
  * | 主题（跟随系统 / 亮 / 暗） | [VadeThemeMode] 三枚 chip，写入组合根（真的换 `VadeTheme`） |
- * | 底栏样式（停靠 / 悬浮 / 模糊） | **删除**：底栏形态由壳按断点决定，不是用户设置 |
+ * | 底栏样式（停靠 / 悬浮 / 模糊） | [AppearanceCard]：保留偏好，大屏映射到导航栏或工作台底部 |
  * | 动态取色 | 开关（Android 12+ Monet；其余端回落默认配色） |
  * | 默认模型选择器 | 行内说明 + 状态；选择器随真模型清单接入（不画假列表） |
  * | 技能 / 记忆入口 | 两行入口 → 全屏子页（[SkillsPage] / [MemoryPage]），同一返回栈 |
@@ -147,12 +153,15 @@ fun ProfilePage(
     Box(modifier.fillMaxSize().background(colors.background)) {
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize(),
+            // The dock is drawn above the list. End-of-list padding alone still lets
+            // BringIntoView place a focused choice behind it. Exclude its hit area
+            // from the viewport instead (the desktop workbench passes zero).
+            modifier = Modifier.fillMaxSize().padding(bottom = contentPadding.calculateBottomPadding()),
             contentPadding = PaddingValues(
                 start = VadeDesign.spacing.space16,
                 end = VadeDesign.spacing.space16,
                 top = contentPadding.calculateTopPadding() + VadeDesign.spacing.space8,
-                bottom = contentPadding.calculateBottomPadding() + VadeDesign.spacing.space24,
+                bottom = VadeDesign.spacing.space24,
             ),
             verticalArrangement = Arrangement.spacedBy(VadeDesign.spacing.space8),
         ) {
@@ -191,7 +200,8 @@ fun ProfilePage(
                     PageRow(
                         title = "默认模型",
                         icon = VadeIcons.Model,
-                        subtitle = "会话未单独设置时使用；选择器随真模型清单接入（第 5 棒）。",
+                        subtitle = "在管理面查看默认模型与全局策略。单独指定模型的会话不受影响。",
+                        onClick = { subpage = ProfileSubpage.AdminBind },
                     )
                     PageDivider()
                     PageRow(
@@ -233,14 +243,18 @@ fun ProfilePage(
                 }
             }
             item(key = "notify-note", contentType = "note") {
+                val realNotices = vade.ui.app.LocalWorkspaceNotices.current != null
                 PageText(
-                    text = "这四个开关写进本地偏好（桌面 java.util.prefs / Android " +
-                        "SharedPreferences / Web localStorage），重启后仍然生效；读不到存储时" +
-                        "按默认值显示。提醒的投递通道还没接（真推送随真源接入），现在它们" +
-                        "只决定「要不要提醒」，不假装已经会弹通知。",
+                    text = if (realNotices) {
+                        "通知开关保存在当前设备。应用在后台且工作区已连接时，系统通知只显示提醒类型，" +
+                            "不含会话内容。未授权或系统不支持时，仍可在应用内查看审批和活动。关闭应用后不推送。"
+                    } else "当前页面只保存本地偏好，不发送系统通知。",
                     style = VadeDesign.typography.micro,
-                    color = colors.textDisabled,
+                    color = colors.textSecondary,
                 )
+            }
+            item(key = "notify-system", contentType = "action") {
+                vade.ui.app.WorkspaceSystemNoticeOption()
             }
 
             item(key = "prefs-label", contentType = "label") {
@@ -433,18 +447,18 @@ private fun adminBindingSubtitle(binding: AdminBinding): String = when (binding)
     is AdminBinding.EndpointOnly -> "地址已保存（${binding.baseUrl}），还没有凭据 · 点按查看"
     is AdminBinding.Bound -> {
         val device = binding.deviceId
-        if (device.isNullOrBlank()) "已保存 ${binding.baseUrl}" else "已保存 ${binding.baseUrl} · 设备 $device"
+        if (device.isNullOrBlank()) "已登录 ${binding.baseUrl} · 只读" else "已登录 ${binding.baseUrl} · 设备 $device"
     }
 }
 
 /**
- * 外观卡：主题三枚 chip + 动态取色开关 + 一句实话。
+ * 外观卡：皮肤、导航和明暗独立切换；不支持 Monet 的平台不显示空开关。
  *
  * 主题写入**立刻**作用于整个 App（状态在 `VadeApp` 手里）；页面不缓存副本，
  * 所以 chip 的选中态永远等于真实生效的那一档。
  */
 @Composable
-private fun AppearanceCard(
+internal fun AppearanceCard(
     themeMode: VadeThemeMode,
     onThemeModeChange: (VadeThemeMode) -> Unit,
     dynamicColor: Boolean,
@@ -453,19 +467,23 @@ private fun AppearanceCard(
 ) {
     val colors = VadeDesign.colors
     GlassCard(modifier = Modifier.fillMaxWidth()) {
-        PageSectionLabel(text = "主题")
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(top = VadeDesign.spacing.space8),
-            horizontalArrangement = Arrangement.spacedBy(VadeDesign.spacing.space8),
-        ) {
-            VadeThemeMode.entries.forEach { mode ->
-                PageChip(
-                    label = mode.label(),
-                    selected = themeMode == mode,
-                    onClick = { onThemeModeChange(mode) },
-                )
+        val appearance = LocalAppearance.current
+        val workspace = LocalWorkspaceMode.current
+        if (appearance != null) {
+            AppearanceChoices("皮肤", Skin.entries, appearance.skin, { it.label }, appearance::chooseSkin)
+            AppearanceChoices("底部导航", NavigationStyle.entries, appearance.bar, { it.label }, appearance::chooseBar)
+            val route = when (workspace) {
+                WorkspaceMode.Desktop -> "底部切换会话、活动、能力和我的。其余工具仍在顶部。"
+                WorkspaceMode.Browser -> "窄窗使用底栏，宽窗自动转为侧栏。"
+                else -> "导航栏会随窗口宽度自动调整。"
             }
+            val storage = if (appearance.temporary) "部分设置未能保存在本机，仅本次生效。" else "外观只保存在本机。"
+            val fallback = if (LocalReduceTransparency.current) "已减少透明效果，模糊将改用实色。" else ""
+            PageText(route + fallback + storage, style = VadeDesign.typography.caption,
+                color = if (appearance.temporary) colors.warning else colors.textSecondary)
+            Spacer(Modifier.height(VadeDesign.spacing.space12))
         }
+        AppearanceChoices("明暗", VadeThemeMode.entries, themeMode, { it.label() }, onThemeModeChange)
         PageText(
             text = if (themeMode == VadeThemeMode.FollowSystem) {
                 "正在跟随系统（系统当前是${if (systemDark) "暗色" else "亮色"}）；想固定一边就手选。"
@@ -477,20 +495,16 @@ private fun AppearanceCard(
             color = colors.textSecondary,
         )
 
-        Spacer(Modifier.height(VadeDesign.spacing.space8))
-        PageDivider()
-        PageSwitchRow(
-            title = "动态取色",
-            subtitle = "Android 12+ 跟随系统壁纸取色；桌面与 Web 没有 Monet，会回落成默认配色。",
-            checked = dynamicColor,
-            onCheckedChange = onDynamicColorChange,
-        )
-        PageText(
-            text = "新版只剩一套设计系统，皮肤与底栏样式不再是设置项：底栏形态由窗口宽度决定。",
-            modifier = Modifier.padding(top = VadeDesign.spacing.space8),
-            style = VadeDesign.typography.micro,
-            color = colors.textDisabled,
-        )
+        if (workspace == null) {
+            Spacer(Modifier.height(VadeDesign.spacing.space8))
+            PageDivider()
+            PageSwitchRow(
+                title = "动态取色",
+                subtitle = "Android 12 及以上可随壁纸取色，其他系统使用所选皮肤的配色。",
+                checked = dynamicColor,
+                onCheckedChange = onDynamicColorChange,
+            )
+        }
     }
 }
 
@@ -508,6 +522,7 @@ private fun AdminBindSubpage(
     onBack: () -> Unit,
 ) {
     val colors = VadeDesign.colors
+    val management = LocalWorkspaceAdmin.current
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
@@ -519,6 +534,10 @@ private fun AdminBindSubpage(
         verticalArrangement = Arrangement.spacedBy(VadeDesign.spacing.space8),
     ) {
         item(key = "header") { PageSubpageHeader(title = "管理面绑定", onBack = onBack) }
+        if (management != null) {
+            item(key = "management") { management.Controls() }
+            return@LazyColumn
+        }
         item(key = "status") {
             PageStatusCard(
                 icon = when (binding) {

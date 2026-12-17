@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import top.yukonga.miuix.kmp.basic.*
 import top.yukonga.miuix.kmp.window.WindowDialog
@@ -11,7 +12,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.semantics.*
-import vade.android.design.components.VadeAction
+import androidx.compose.ui.text.style.TextOverflow
+import vade.android.design.components.VadeHeaderAction
 import vade.ui.data.RealSessionState
 import vade.ui.icon.VadeIcons
 import kotlinx.coroutines.CancellationException
@@ -26,6 +28,8 @@ import vade.android.design.glass.VadeLiquidButton
 import vade.android.integration.VadeConnection
 import vade.android.shell.secondaryPageMotion
 import vade.ui.admin.*
+import vade.ui.pages.modules.CheckedNavigation
+import vade.ui.navigation.GuardInboundRoute
 import vade.ui.protocol.*
 
 internal enum class Destination(val label: String) {
@@ -42,16 +46,19 @@ fun SecondaryScreen(
     sessionId: String?,
     connection: VadeConnection,
     modifier: Modifier = Modifier,
+    recentTitle: String? = null,
     onOpenSession: ((String) -> Unit)? = null,
-    onTheme: ((String) -> Unit)? = null,
     openAgents: Boolean = false,
     onAgentsConsumed: () -> Unit = {},
     openApprovals: Boolean = false,
     onApprovalsConsumed: () -> Unit = {},
     openPairing: Boolean = false,
     onPairingConsumed: () -> Unit = {},
-    onBarStyle: ((String) -> Unit)? = null,
     inbox: SecondaryInbox = rememberSecondaryInbox(connection.client),
+    link: CheckedNavigation? = null,
+    onLinkConsumed: () -> Unit = {},
+    onModuleSession: ((String) -> Unit)? = null,
+    onModuleSettings: (String) -> Unit = {},
     nativePairingContent: (@Composable () -> Unit)? = null,
 ) {
     val home = when (tab) {
@@ -62,13 +69,48 @@ fun SecondaryScreen(
     val stack = remember(home) { mutableStateListOf(home) }
     val page = stack.last()
     val previous = stack.getOrNull(stack.lastIndex - 1)
+    var passiveEntry by remember(home) { mutableStateOf(false) }
+    var linked by remember(home, connection.client) { mutableStateOf<CheckedNavigation.Module?>(null) }
     val go: (Destination) -> Unit = { next ->
         if (next != stack.last()) {
+            passiveEntry = false
+            if (next != Destination.Modules) linked = null
             val existing = stack.indexOf(next)
             if (existing < 0) stack.add(next) else while (stack.lastIndex > existing) stack.removeAt(stack.lastIndex)
         }
     }
-    val back: () -> Unit = { if (stack.size > 1) stack.removeAt(stack.lastIndex) }
+    val back: () -> Unit = {
+        if (stack.size > 1 && stack.removeAt(stack.lastIndex) == Destination.Modules) linked = null
+        // A manual Back is not delivery of a pending external hint.
+        passiveEntry = false
+    }
+    // The delivery belongs to this specific connection. It is never saved or replayed.
+    LaunchedEffect(home, link) {
+        if (link == null) return@LaunchedEffect
+        val destination = when (link) {
+            is CheckedNavigation.Module -> Destination.Modules.takeIf { home == Destination.Capabilities }
+            is CheckedNavigation.Settings -> when (link.tab) {
+                "appearance" -> Destination.Settings
+                "about" -> Destination.About
+                "models" -> Destination.Models
+                else -> null
+            }?.takeIf { home == Destination.Profile }
+            is CheckedNavigation.Session -> null
+        }
+        if (destination != null && link.client === connection.client && link.current()) {
+            go(home)
+            linked = link as? CheckedNavigation.Module
+            go(destination)
+        }
+        // Neither a stale link nor its successful landing may trigger automatic admin login.
+        passiveEntry = true
+        onLinkConsumed()
+    }
+    val abilityScroll = rememberScrollState()
+    // Non-module subpages may own independent forms and requests not represented by chat state.
+    GuardInboundRoute { stack.last() != home && stack.last() != Destination.Modules }
+    // Do not compose the profile/admin landing page even transiently for a cold settings link.
+    if (link != null) return
     var scopedAgents by remember(home) { mutableStateOf(false) }
     // Keep the initial scope through navigation consumption, but reset it on a normal entry.
     LaunchedEffect(inbox.requestedTask, home) {
@@ -114,14 +156,14 @@ fun SecondaryScreen(
         Destination.Skills, Destination.Proposals, Destination.Devices, Destination.GlobalModel -> connection.adminClient
         else -> null
     }
-    LaunchedEffect(page, management) {
-        if (management != null && !management.hasToken) connection.resumeAdmin(management)
+    LaunchedEffect(page, management, passiveEntry) {
+        if (!passiveEntry && management != null && !management.hasToken) connection.resumeAdmin(management)
     }
     val pageModifier = modifier.secondaryPageMotion(tab, stack.lastIndex)
-    key(home, page, identity) {
-        val scroll = rememberScrollState()
+    key(home, page, identity, linked) {
+        val scroll = if (page == Destination.Capabilities) abilityScroll else rememberScrollState()
         Column(
-            pageModifier.fillMaxSize().imePadding().verticalScroll(scroll)
+            pageModifier.fillMaxSize().semantics { paneTitle = page.label }.imePadding().verticalScroll(scroll)
                 .padding(vade.android.shell.LocalShellPadding.current)
                 .padding(horizontal = spacing.space16, vertical = spacing.space12),
             verticalArrangement = Arrangement.spacedBy(groupGap),
@@ -129,20 +171,26 @@ fun SecondaryScreen(
             if (previous != null) {
                 // Use the same handler as system back, including detail levels and in-flight bind guards.
                 val dispatcher = androidx.activity.compose.LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    VadeAction(VadeIcons.Back, "返回" + previous.label) {
+                Row(verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(spacing.space8)) {
+                    VadeHeaderAction(VadeIcons.Back, "返回" + previous.label) {
                         if (dispatcher == null) back() else dispatcher.onBackPressed()
                     }
                     Text(page.label, Modifier.semantics { heading() },
                         style = VadeDesign.typography.title, color = VadeDesign.colors.textPrimary)
                 }
             }
+            if (!recentTitle.isNullOrBlank()) {
+                Text("最近会话：$recentTitle", Modifier.padding(start = spacing.space4),
+                    style = VadeDesign.typography.caption, color = VadeDesign.colors.textSecondary,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
             when (page) {
                 Destination.Profile -> Profile(connection, go, nativePairingContent != null)
                 Destination.NativePair -> if (nativePairingContent != null) nativePairingContent() else NeedsConnection(connection, go)
                 Destination.Pair -> PairDevice(connection)
                 Destination.Bind -> BindAdmin(connection)
-                Destination.Settings -> PreferencesPage(onTheme, onBarStyle, inbox)
+                Destination.Settings -> PreferencesPage(inbox)
                 Destination.About -> Diagnostics(connection)
                 Destination.Gallery -> if (debuggable()) vade.android.design.demo.DesignGallery() else Hint("仅调试版可见。")
                 Destination.Capabilities -> CapabilityHome(connection, inbox, go)
@@ -158,18 +206,31 @@ fun SecondaryScreen(
                 Destination.Memory, Destination.Skills, Destination.Proposals -> {
                     val admin = connection.admin
                     if (admin == null) NeedsAdmin(go) else if (page == Destination.Memory) {
-                        Memories(admin, go)
+                        val owner = connection.adminClient
+                        key(admin, owner) {
+                            Memories(admin, go) {
+                                owner != null && connection.admin === admin && connection.adminClient === owner &&
+                                    connection.adminOwner.state.value.client === owner
+                            }
+                        }
                     } else {
-                        Skills(admin, page == Destination.Proposals, inbox, go)
+                        val owner = connection.adminClient
+                        key(admin, owner, page) {
+                            Skills(admin, page == Destination.Proposals, inbox, go) {
+                                owner != null && connection.admin === admin && connection.adminClient === owner &&
+                                    connection.adminOwner.state.value.client === owner
+                            }
+                        }
                     }
                 }
                 else -> if (client == null) NeedsConnection(connection, go) else when (page) {
                     Destination.Activity -> ActivityPage(client, sessionId, inbox, onOpenSession, go)
                     Destination.Agents -> Agents(client, sessionId, inbox, onOpenSession, scopedAgents, scroll)
-                    Destination.Approvals -> Approvals(client, inbox, onOpenSession, connection.canApprove)
+                    Destination.Approvals -> Approvals(client, inbox, onOpenSession)
                     Destination.Usage -> Usage(client, sessionId, inbox)
                     Destination.Models -> Models(client, sessionId, go)
-                    Destination.Modules -> Modules(client, sessionId, inbox, onOpenSession, go)
+                    Destination.Modules -> Modules(client, sessionId, inbox, onModuleSession, onModuleSettings,
+                        initial = linked?.takeIf { it.client === client && it.current() }?.key, leave = back)
                 }
             }
             Spacer(Modifier.height(spacing.space24))
@@ -217,18 +278,14 @@ fun SecondaryScreen(
 }
 
 @Composable internal fun FilterStrip(content: @Composable RowScope.() -> Unit) {
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup(),
         horizontalArrangement = Arrangement.spacedBy(VadeDesign.spacing.space8), content = content)
-}
-
-@Composable internal fun Choice(label: String, selected: Boolean, onClick: () -> Unit) {
-    VadeLiquidTextButton(text = label, selected = selected, onClick = onClick)
 }
 
 @Composable internal fun NeedsAdmin(go: (Destination) -> Unit) {
     Panel {
         Section("需要管理权限")
-        Hint(adminUnauthorizedText(hasBindEntry = true))
+        Hint(ANDROID_ADMIN_REAUTH_TEXT)
         VadeLiquidButton(primary = true, onClick = { go(Destination.Bind) }) { Text(ADMIN_BIND_ENTRY_LABEL, color = VadeDesign.colors.onAccent) }
     }
 }
@@ -285,7 +342,7 @@ internal fun issue(t: Throwable): UserIssue = when (t) {
 
 internal fun <T> AdminResult<T>.valueOrThrow(): T = when (this) {
     is AdminResult.Ok -> value
-    AdminResult.Unauthorized -> throw UserIssue(adminUnauthorizedText(true), auth = true)
+    AdminResult.Unauthorized -> throw UserIssue(ANDROID_ADMIN_REAUTH_TEXT, auth = true)
     AdminResult.Forbidden -> throw UserIssue("当前管理会话为只读，不能执行此操作。", readOnly = true)
     AdminResult.NotImplemented -> throw UserIssue("当前管理面不支持这项功能。")
     is AdminResult.Failure -> throw when (code) {
@@ -370,7 +427,9 @@ internal fun <T> AdminResult<T>.valueOrThrow(): T = when (this) {
 
 @Composable internal fun rememberMutation(): Mutation {
     val scope = rememberCoroutineScope()
-    return remember(scope) { Mutation(scope) }
+    val operation = remember(scope) { Mutation(scope) }
+    GuardInboundRoute { operation.working }
+    return operation
 }
 
 @Composable internal fun Feedback(op: Mutation, go: ((Destination) -> Unit)? = null) {
@@ -380,7 +439,11 @@ internal fun <T> AdminResult<T>.valueOrThrow(): T = when (this) {
 }
 
 @Composable internal fun Confirm(title: String, message: String, action: String,
-                                 dismiss: () -> Unit, accept: () -> Unit) {
+                                 dismiss: () -> Unit, accept: () -> Unit) =
+    Confirm(title, message, action, dismiss, null, accept)
+
+@Composable internal fun Confirm(title: String, message: String, action: String,
+                                 dismiss: () -> Unit, decline: (() -> Unit)?, accept: () -> Unit) {
     val t = VadeDesign.tokens
     var visible by remember(title, message) { mutableStateOf(true) }
     WindowDialog(show = visible, title = title, onDismissRequest = { visible = false },
@@ -389,7 +452,9 @@ internal fun <T> AdminResult<T>.valueOrThrow(): T = when (this) {
             Text(message, modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
                 style = t.typography.body)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(t.spacing.space12)) {
-                VadeLiquidTextButton(text = "取消", onClick = { visible = false }, enabled = visible,
+                VadeLiquidTextButton(text = if (decline == null) "取消" else "拒绝", onClick = {
+                    if (visible) { visible = false; decline?.invoke() }
+                }, enabled = visible,
                     modifier = Modifier.weight(1f))
                 VadeLiquidTextButton(text = action, enabled = visible, primary = true,
                     modifier = Modifier.weight(1f), onClick = {

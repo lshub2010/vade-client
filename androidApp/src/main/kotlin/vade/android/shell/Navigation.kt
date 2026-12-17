@@ -29,6 +29,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import vade.ui.ds.theme.LocalAppearance
+import vade.ui.ds.theme.Skin
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -115,7 +118,7 @@ private fun Destination(
             }
             Text(
                 labels[index], color = foreground, style = t.typography.navigation,
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                maxLines = if (rail) 2 else 1, overflow = TextOverflow.Ellipsis,
             )
         }
     }
@@ -212,7 +215,10 @@ internal fun LiquidBottomTabs(
     backdrop: Backdrop, style: VadeBarStyle, reduceMotion: Boolean, modifier: Modifier = Modifier,
 ) {
     val t = VadeDesign.tokens
-    if (style == VadeBarStyle.FloatingBlur && vadeGlassTier() != VadeGlassTier.Flat) {
+    // The catalog dock invokes lens() unconditionally. API 31–32 must use a blur-only face.
+    if (style == VadeBarStyle.FloatingBlur && (LocalAppearance.current?.skin ?: Skin.Glass) == Skin.Glass &&
+        vadeGlassTier(LocalView.current.isHardwareAccelerated) == VadeGlassTier.Refraction
+    ) {
         CatalogDock(selected, onSelect, activityCount, proposalCount, backdrop, reduceMotion, modifier)
         return
     }
@@ -265,7 +271,7 @@ internal fun LiquidBottomTabs(
             .border(t.metrics.strokeHairline, t.colors.border, shape)
         VadeBarStyle.FloatingBlur -> Modifier.vadeGlass(
             backdrop = backdrop, shape = shape, tintColor = t.colors.surfaceElevated,
-            tintAlpha = t.glass.dockTintAlpha,
+            tintAlpha = t.glass.dockTintAlpha, navigationBlur = true,
         )
     }
     BoxWithConstraints(
@@ -332,22 +338,51 @@ internal fun LiquidBottomTabs(
 @Composable
 internal fun NavigationRail(
     selected: Int, onSelect: (Int) -> Unit, activityCount: Int, proposalCount: Int,
-    reduceMotion: Boolean, modifier: Modifier = Modifier,
+    backdrop: Backdrop, style: VadeBarStyle, reduceMotion: Boolean, modifier: Modifier = Modifier,
 ) {
     val t = VadeDesign.tokens
-    val height = maxOf(t.metrics.railItemHeight, dockHeight())
-    Column(
-        modifier.selectableGroup().verticalScroll(rememberScrollState())
-            .padding(horizontal = t.spacing.space8, vertical = t.spacing.space12),
-        verticalArrangement = Arrangement.spacedBy(t.spacing.space8),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        labels.indices.forEach { i ->
-            Destination(
-                i, selected == i, selected == i,
-                when (i) { 1 -> activityCount; 2 -> proposalCount; else -> 0 },
-                Modifier.fillMaxWidth().height(height), reduceMotion, onSelect, rail = true,
-            )
+    val tier = if (style == VadeBarStyle.FloatingBlur) vadeGlassTier(LocalView.current.isHardwareAccelerated)
+        else VadeGlassTier.Flat
+    val chrome = railChrome(style, tier)
+    val shape = if (chrome.fixed) RectangleShape else RoundedCornerShape(t.radii.xl)
+    val rim = t.colors.accent.copy(alpha = .32f)
+    val face = when (chrome.face) {
+        RailFace.Edge -> Modifier.background(t.colors.surface)
+        RailFace.Solid -> Modifier.background(t.colors.surfaceElevated, shape)
+            .border(t.metrics.strokeHairline, t.colors.border, shape)
+        RailFace.Frosted, RailFace.FrostedFallback -> Modifier.vadeGlass(
+            backdrop = backdrop.takeIf { chrome.face == RailFace.Frosted },
+            shape = shape,
+            tintColor = t.colors.surfaceElevated,
+            borderColor = rim,
+            borderWidth = t.metrics.strokeBold,
+            highlight = false,
+            tintAlpha = RailGlassTint,
+            navigationBlur = true,
+        )
+    }
+    val density = LocalDensity.current
+    val extraLine = if (density.fontScale > 1.25f) with(density) { t.typography.navigation.lineHeight.toDp() }
+        else t.metrics.zero
+    val height = maxOf(t.metrics.railItemHeight, dockHeight() + extraLine, t.metrics.touchTargetMin)
+    Box(modifier, contentAlignment = Alignment.TopStart) {
+        Column(
+            Modifier.padding(horizontal = chrome.outerInset, vertical = if (chrome.fixed) t.metrics.zero else t.spacing.space8)
+                .fillMaxWidth()
+                .then(if (chrome.fixed) Modifier.fillMaxHeight() else Modifier)
+                .then(face).clip(shape)
+                .selectableGroup().verticalScroll(rememberScrollState())
+                .padding(horizontal = chrome.itemInset, vertical = t.spacing.space12),
+            verticalArrangement = Arrangement.spacedBy(t.spacing.space8),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            labels.indices.forEach { i ->
+                Destination(
+                    i, selected == i, selected == i,
+                    when (i) { 1 -> activityCount; 2 -> proposalCount; else -> 0 },
+                    Modifier.fillMaxWidth().height(height), reduceMotion, onSelect, rail = true,
+                )
+            }
         }
     }
 }

@@ -19,6 +19,26 @@ import kotlin.test.assertTrue
 class AdminUnauthorizedTextTest {
 
     @Test
+    fun logoutAndExpiryDoNotImplyLostEnrollment() {
+        for (hasEntry in listOf(true, false)) {
+            val text = adminUnauthorizedText(hasEntry)
+            assertFalse("还没绑定" in text)
+            assertTrue("原密钥" in text)
+            assertTrue("重新登录" in text)
+            assertTrue("管理面绑定" in text)
+            assertTrue("浏览器管理会话只读，不会授权此页" in text)
+        }
+    }
+
+    @Test
+    fun androidUsesItsOwnDestinationAndDoesNotAssumeAVisibleButton() {
+        assertTrue("「我的」→「绑定管理面」" in ANDROID_ADMIN_REAUTH_TEXT)
+        assertTrue("原密钥重新登录" in ANDROID_ADMIN_REAUTH_TEXT)
+        assertFalse("点下面" in ANDROID_ADMIN_REAUTH_TEXT)
+        assertFalse("浏览器" in ANDROID_ADMIN_REAUTH_TEXT)
+    }
+
+    @Test
     fun withEntryPointsAtTheButton() {
         val text = adminUnauthorizedText(hasBindEntry = true)
 
@@ -37,7 +57,7 @@ class AdminUnauthorizedTextTest {
 
         assertEquals(ADMIN_UNAUTHORIZED_TEXT_NO_ENTRY, text)
         assertTrue("回到「我的」" in text, "没有按钮时必须说明白去哪个页面")
-        assertTrue("绑定管理面" in text, "必须点出「我的」里的那一行的名字")
+        assertTrue("管理面绑定" in text, "必须点出「我的」里的那一行的名字")
         // 没有按钮就不能说「点下面」—— 下面什么都没有。
         assertFalse("点下面" in text)
         assertFalse("core 的管理面" in text)

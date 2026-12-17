@@ -52,7 +52,12 @@ class FakeTransport : VadeTransport {
         return out
     }
 
+    /** Optional test latch for deterministic contention of the client's send lock. */
+    @Volatile
+    var beforeSend: (suspend (String) -> Unit)? = null
+
     override suspend fun send(frame: String) {
+        beforeSend?.invoke(frame)
         if (closedCount > 0) throw IOException("transport is closed")
         record.add(frame)
         sentChannel.trySend(frame)

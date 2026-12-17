@@ -26,3 +26,9 @@ import io.ktor.client.HttpClient
  * 信任链，一个字节都没变。
  */
 expect fun platformHttpClient(allowInsecureTls: Boolean = false): HttpClient
+
+/** Browser fetch/WebSocket use the origin's cookie jar even when a response body token exists. */
+internal expect val platformOwnsSessionCookie: Boolean
+
+/** Read only the current, exact-origin CSRF cookie; never persist or log it. */
+internal expect fun sameOriginSessionProof(config: VadeClientConfig): String?

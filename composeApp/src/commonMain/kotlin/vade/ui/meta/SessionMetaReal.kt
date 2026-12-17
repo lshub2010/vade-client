@@ -47,10 +47,12 @@ fun SessionMetaState.Companion.forReal(
     sessionId: String,
     sessions: List<MetaSession> = emptyList(),
     groups: List<MetaGroup> = emptyList(),
+    owner: VadeClient.CatalogOwner? = null,
+    mayWrite: (() -> Boolean)? = null,
 ): SessionMetaState = SessionMetaState(
     initialSessions = sessions,
     initialGroups = groups,
-    actions = MetaActionsReal(client),
+    actions = MetaActionsReal(client, owner, mayWrite),
     focusSessionId = sessionId,
     groupEdit = MetaGroupEditReal(client),
 )

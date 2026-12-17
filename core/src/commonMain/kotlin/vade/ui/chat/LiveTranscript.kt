@@ -65,15 +65,17 @@ import vade.ui.protocol.VadeUsage
  * Assistant rows wear the synthetic stable id `live:<turn_id>` ([liveRowId]). The only
  * wire message id for an assistant row (`turn.interrupted.partial_message_id`) is NOT
  * adopted mid-flight: re-keying a live row would break item identity in the list; the
- * snapshot path owns real ids after a re-attach. User bubbles are NOT created here —
- * they are the local echo of `ui/submit` or snapshot rows (a `turn.queued` payload
- * carries no text), and `message.edited` re-projects whichever row exists by id, so
- * seed [seed] with snapshot rows to make edits of history land.
+ * snapshot path owns real ids after a re-attach. User bubbles come from the local echo,
+ * snapshot, or an RFC-0022 live row verified by the owning chat. They are coalesced
+ * by persistent id. A queue pointer by itself is never a message.
  */
 class LiveTranscript(
     /** Rows the projector should already know (snapshot thread) so edits/supersedes land. */
     seed: List<ChatMessage> = emptyList(),
 ) {
+
+    /** Bound only by ChatState so buffered rows see the current local-echo map. */
+    internal var peerProjection: ((TurnQueued) -> ChatMessage?)? = null
 
     private val rows = LinkedHashMap<String, ChatMessage>().apply { seed.forEach { put(it.id, it) } }
 
@@ -106,6 +108,14 @@ class LiveTranscript(
 
     /** A gap is not a safe baseline for a same-session quote lookup. */
     internal val hasSequenceGap: Boolean get() = pending.isNotEmpty()
+
+    /** A committed authority can explicitly announce an older restored stream.
+     * Drop the old pending window, not the local draft or already rendered messages. */
+    internal fun rewindSequence(cursor: Long) {
+        require(cursor >= 0)
+        pending.clear()
+        lastSeq = cursor
+    }
 
     internal fun bindLiveSource(id: String, source: MessageQuote) {
         val row = rows[id] ?: return
@@ -150,7 +160,57 @@ class LiveTranscript(
      * 调用方负责它们自己的呈现（`ChatState` 用 [messages] 重建列表）。
      */
     fun seed(more: List<ChatMessage>) {
-        more.forEach { row -> if (!rows.containsKey(row.id)) rows[row.id] = row }
+        more.forEach { row ->
+            val current = rows[row.id]
+            if (current == null || current.incompleteProjection) rows[row.id] = row
+        }
+    }
+
+    /**
+     * A server snapshot, not a speculative cursor leap, covers the missing interval.
+     * Session.attached and subsequent live frames can have arrived before its RPC.
+     */
+    internal fun recover(history: ChatHistory, replace: Boolean = false) {
+        val cursor = history.cursor ?: return
+        val current = lastSeq
+        if (replace) {
+            val previous = rows.toMap()
+            rows.clear()
+            for (message in history.messages) {
+                val old = previous[message.id]
+                val client = old?.clientMsgId?.takeIf { it == history.localEchoByMessage[message.id] }
+                rows[message.id] = if (client == null || old == null) message else message.copy(
+                    clientMsgId = client, badges = old.badges,
+                    state = if (history.busy && old.state == MessageState.Queued) old.state else message.state,
+                )
+            }
+            // A running answer can be live-only. It is not an obsolete historical row.
+            if (history.busy) {
+                val completed = history.messages.filter { it.role == ChatRole.Assistant }
+                    .mapNotNull { history.turnByMessage[it.id] }.mapTo(mutableSetOf(), ::liveRowId)
+                for ((id, row) in previous) if (row.state == MessageState.Running && id !in completed &&
+                    row.role == ChatRole.Assistant && id !in rows) rows[id] = row
+            }
+        }
+        if (!replace) for (row in history.messages) {
+            val turn = history.turnByMessage[row.id]
+            val assistant = turn?.let(::liveRowId)
+            when {
+                row.role == ChatRole.User && rows.values.any { it.edited && it.quoteSource?.messageId == row.id } -> Unit
+                row.role == ChatRole.Assistant && assistant != null && assistant in rows -> {
+                    // Keep list identity but resolve a previously streaming row. A later
+                    // live delta wins if recovery was overtaken on this connection.
+                    if (current <= cursor + 1 && !row.isPartial) rows[assistant] = row.copy(id = assistant)
+                }
+                row.id !in rows -> insertBefore(row, assistant)
+                rows[row.id]?.incompleteProjection == true -> rows[row.id] = row
+            }
+        }
+        if (cursor >= current) {
+            pending.removeAll { it.seq <= cursor }
+            lastSeq = cursor
+            drainPending()
+        }
     }
 
     /**
@@ -255,11 +315,15 @@ class LiveTranscript(
             is TurnSuperseded -> onSuperseded(event)
             is TurnToolCall -> onToolCall(event.payload)
             is TurnToolResult -> onToolResult(event)
-            // turn.queued / turn.started / turn.cancelled carry no renderable text (user
-            // bubbles are the local echo / snapshot rows); every other topic (approvals —
-            // ChatState's inline approval cards —, tasks, queue, sessions, subagents, …)
-            // is not transcript content. Deliberate ignores — not anomalies, never a crash.
-            is TurnQueued, is TurnStarted, is TurnCancelled -> Unit
+            // Run only after seq admission. Edit-resubmits already have message.edited
+            // (and therefore a different persistent id); regenerations reuse the user.
+            is TurnQueued -> if (event.payload.reason == "submit" && event.payload.userMessageId !in rows) {
+                peerProjection?.invoke(event)?.let { row ->
+                    insertBefore(row, liveRowId(event.payload.turnId))
+                    changedIds += row.id
+                }
+            }
+            is TurnStarted, is TurnCancelled -> Unit
             else -> Unit
         }
     }
@@ -322,7 +386,7 @@ class LiveTranscript(
         rows[previous.id] = previous.copy(
             parts = listOf(ContentPart.Text(p.text)) + previous.attachments,
             edited = true,
-            quoteSource = quoteFrom(p.supersededByMessageId, p.text),
+            quoteSource = if (previous.incompleteProjection) null else quoteFrom(p.supersededByMessageId, p.text),
         )
         changedIds += previous.id
     }

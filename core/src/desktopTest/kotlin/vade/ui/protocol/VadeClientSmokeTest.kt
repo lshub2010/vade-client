@@ -1,5 +1,6 @@
 package vade.ui.protocol
 
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -16,9 +17,10 @@ import kotlin.test.assertTrue
 /**
  * **Smoke against a real core** — the evidence test for `shots/w1-proto/smoke.md`.
  *
- * Gated by environment variables so the ordinary `desktopTest` run stays hermetic:
- * without `VADE_SMOKE_PORT` the assumption fails and JUnit marks this test *skipped*
- * (never a silent pass). The smoke run sets:
+ * With VADE_TEST_ROOT and VADE_TEST_PYTHON, run against an isolated loopback
+ * process and exchange its short-lived credential via a private pipe. When no
+ * fixture is configured this remains skipped, never a silent pass. Existing
+ * explicit smoke fixtures still take precedence:
  *
  * ```
  * VADE_SMOKE_HOST=127.0.0.1
@@ -32,21 +34,47 @@ import kotlin.test.assertTrue
  */
 class VadeClientSmokeTest {
 
-    private val host: String? = System.getenv("VADE_SMOKE_HOST") ?: "127.0.0.1"
-    private val port: String? = System.getenv("VADE_SMOKE_PORT")
-    private val pairCode: String? = System.getenv("VADE_SMOKE_PAIR_CODE")
-
     @Test
-    fun attachSubmitAndLiveEventsAgainstARealCore() {
-        Assume.assumeTrue("VADE_SMOKE_PORT set", port != null)
-        Assume.assumeTrue("VADE_SMOKE_PAIR_CODE set", pairCode != null)
+    fun oneTimeCredentialsStayOutOfDiagnosticStrings() {
+        val secret = "sample-fixture-code"
+        val auth = BrowserPairing(secret)
+        val config = VadeClientConfig("127.0.0.1", 1, browserSession = auth)
+        assertTrue(secret !in auth.toString() && secret !in config.toString())
+    }
 
+    @org.junit.Test(timeout = 90_000)
+    fun attachSubmitAndLiveEventsAgainstARealCore() {
+        val port = System.getenv("VADE_SMOKE_PORT")
+        val code = System.getenv("VADE_SMOKE_PAIR_CODE")
+        if (port != null || code != null) {
+            require(!port.isNullOrBlank() && !code.isNullOrBlank()) { "Explicit smoke configuration incomplete" }
+            exercise(System.getenv("VADE_SMOKE_HOST") ?: "127.0.0.1", port.toInt(), code)
+            return
+        }
+        val python = System.getenv("VADE_TEST_PYTHON")
+        val root = System.getenv("VADE_TEST_ROOT")
+        Assume.assumeTrue("Configure an isolated Core fixture", python != null && root != null)
+        val server = ProcessBuilder(python, "-B", "../tools/live-client-fixture.py", root, "--smoke")
+            .redirectError(ProcessBuilder.Redirect.INHERIT).start()
+        try {
+            val pipe = server.inputStream.bufferedReader()
+            val localPort = pipe.lineSequence().first { it.startsWith("READY ") }.substringAfter(" ").toInt()
+            val oneTime = checkNotNull(pipe.readLine())
+            exercise("127.0.0.1", localPort, oneTime)
+        } finally {
+            server.outputStream.close()
+            if (!server.waitFor(10, TimeUnit.SECONDS)) server.destroy()
+            check(server.waitFor(5, TimeUnit.SECONDS) && server.exitValue() == 0) { "Smoke fixture did not exit cleanly" }
+        }
+    }
+
+    private fun exercise(host: String, port: Int, pairCode: String) {
         runBlocking {
             val client = VadeClient(
                 VadeClientConfig(
-                    host = host!!,
-                    port = port!!.toInt(),
-                    browserSession = BrowserPairing(pairCode!!, clientName = "w1-proto-smoke"),
+                    host = host,
+                    port = port,
+                    browserSession = BrowserPairing(pairCode, clientName = "w1-proto-smoke"),
                     requestTimeoutMs = 15_000,
                     reconnectBaseMs = 200,
                     keepaliveIntervalMs = 5_000,

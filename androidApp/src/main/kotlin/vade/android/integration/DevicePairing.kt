@@ -1,44 +1,14 @@
 package vade.android.integration
 
+import vade.noise.nativeBackend
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import java.security.KeyStore
-import java.security.MessageDigest
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
-import vade.ui.protocol.VadeTransportFactory
-
-internal class DeviceTarget(
-    val host: String,
-    val port: Int,
-    val tls: Boolean,
-    val corePublicKey: ByteArray,
-)
-
-internal interface NativeBackend {
-    fun generateSeed(): ByteArray
-    fun publicKey(seed: ByteArray): String
-    fun factory(target: DeviceTarget, seed: () -> ByteArray): VadeTransportFactory
-}
-
-internal fun deviceAddressAllowed(host: String, tls: Boolean): Boolean =
-    tls || host in setOf("127.0.0.1", "localhost", "10.0.2.2", "10.0.3.2")
-
-internal fun parsePublicKey(value: String): ByteArray? {
-    val hex = value.trim()
-    if (!Regex("[0-9A-Fa-f]{64}").matches(hex)) return null
-    return hex.hexToByteArray().takeUnless { bytes -> bytes.all { it == 0.toByte() } }
-}
-
-// The running Core whitelist uses SHA256[:8], NOT Rust's BLAKE2s PSK digest.
-internal fun deviceFp(publicKey: String): String =
-    MessageDigest.getInstance("SHA-256").digest(requireNotNull(parsePublicKey(publicKey)))
-        .copyOf(8).toHexString()
-
-internal class DeviceNotVerified : Exception()
 
 /**
  * Rust needs an exportable X25519 seed. It is only ever persisted encrypted
@@ -87,8 +57,4 @@ internal class DeviceVault(context: Context) {
         private const val ALIAS = "vade.android.ik.wrap.v1"
         private val lock = Any()
     }
-}
-
-internal interface DeviceFactory : VadeTransportFactory {
-    val verifiedDraftPeers: DraftProof? get() = null
 }

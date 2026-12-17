@@ -23,6 +23,7 @@ import kotlin.concurrent.Volatile
  */
 internal class TeeTransport(private val inner: VadeTransport) : VadeTransport {
 
+    override val verifiedNativePeer: Boolean get() = inner.verifiedNativePeer
     private val listenerMutex = Mutex()
 
     /** Copy-on-write snapshot list: the reader loop reads without suspending. */
@@ -80,6 +81,8 @@ internal class TeeTransportFactory(private val inner: VadeTransportFactory) : Va
 
     /** P0-1 · cookie 透传（持久化读的是真正持有 `__Host-ac_ui` 的那一层）。 */
     override val sessionCookie: String? get() = inner.sessionCookie
+    override val requiresDisconnectBeforePairing: Boolean get() = inner.requiresDisconnectBeforePairing
+    override fun browserSubmissionProof(): String? = inner.browserSubmissionProof()
 
     override suspend fun connect(): VadeTransport =
         TeeTransport(inner.connect()).also { current = it }

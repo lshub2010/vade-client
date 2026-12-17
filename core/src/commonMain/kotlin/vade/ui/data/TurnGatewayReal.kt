@@ -50,7 +50,17 @@ class TurnGatewayReal(
      * 未接线（测试直构）—— [decideApproval] 以 `UNAVAILABLE` 响亮失败，**绝不静默假成功**。
      */
     private val approvalDecide: ApprovalDecideChannel? = null,
-) : ChatTurnGateway {
+) : ChatTurnGateway, vade.ui.chat.ReviewBoundApprovals {
+    override fun currentApprovalLease(sessionId: String): Any? = client.currentApprovalLease(sessionId)
+
+    override suspend fun decideReviewedApproval(
+        sessionId: String, requestId: String, decision: ApprovalDecision, scope: ApprovalScope, lease: Any,
+    ) {
+        client.approvalDecideAuthorized(
+            sessionId, vade.ui.protocol.ApprovalDecideParams(requestId, decision, scope), lease,
+        )
+    }
+
 
     override fun transcript(): ChatTranscriptSource? = transcriptSource
 

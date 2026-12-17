@@ -110,7 +110,9 @@ internal fun MessageRow(
                 } else MarkdownBody(view.text, message.id, message.isStreaming)
             }
             if (long) ChatButton(if (full) "收起" else "展开全文", selected = full) { full = !full }
-            message.attachments.forEach { AttachmentPart(chat, it) }
+            message.parts.forEachIndexed { index, part ->
+                if (part !is ContentPart.Text) AttachmentPart(message.id, index, part)
+            }
         }
         if (!system || labels.isNotEmpty()) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(t.spacing.space4)) {

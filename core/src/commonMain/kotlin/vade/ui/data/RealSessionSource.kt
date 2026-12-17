@@ -1,5 +1,6 @@
 package vade.ui.data
 
+import vade.ui.protocol.pendingTurnNotices
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -9,6 +10,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -112,7 +114,16 @@ class RealSessionSource(
      * 生产路径不经过任何分支差异。
      */
     private val ownedFactoryProvider: (() -> VadeTransportFactory)? = null,
-) : SessionSource, AdapterHost, ActivitySeamHost, ModuleCatalogProvider, DisconnectableSource, ConnectionStateHost {
+) : SessionSource, AdapterHost, ActivitySeamHost, ModuleCatalogProvider, DisconnectableSource, ConnectionStateHost,
+    vade.ui.chat.ReviewBoundApprovals {
+
+    override fun currentApprovalLease(sessionId: String): Any? = _client?.currentApprovalLease(sessionId)
+
+    override suspend fun decideReviewedApproval(
+        sessionId: String, requestId: String, decision: ApprovalDecision, scope: ApprovalScope, lease: Any,
+    ) {
+        attachedClient().approvalDecideAuthorized(sessionId, ApprovalDecideParams(requestId, decision, scope), lease)
+    }
 
     /**
      * 模块清单通道：**连接期非空、断开后回到 `null`**（`connect()` 建，`disconnect()` dispose）。
@@ -156,6 +167,9 @@ class RealSessionSource(
      * 只有它会在 [disconnect] 里被 dispose —— 注入的那个归持有者（配对桥）所有。
      */
     private var ownedFactory: VadeTransportFactory? = null
+
+    /** Only a factory actually injected into this source may supply private user storage. */
+    fun usesFactory(candidate: VadeTransportFactory): Boolean = transportFactory === candidate
 
     private val lifecycle = Mutex()
     private val rawIdMutex = Mutex()
@@ -427,7 +441,7 @@ class RealSessionSource(
      * 这是历史读，core 必须回快照；切到别的会话也不会继承游标（替换严格同会话）。
      */
     override suspend fun messages(sessionId: String): List<ChatMessage> =
-        readSnapshot(sessionId, requestQuotes = false).messages
+        readSnapshot(sessionId, chat = false).messages
 
     /**
      * B2 + RFC-0008 §8.2 · 一次 `ui/attach` 的**聊天快照**：消息 + 未作答的问答
@@ -445,9 +459,10 @@ class RealSessionSource(
      * f5 · `resume = false` 是同一契约的反向写法（P0-1），一起写上把意图钉在调用点：
      * 这是历史读，core 必须回快照；切到别的会话也不会继承游标（替换严格同会话）。
      */
-    suspend fun chatSnapshot(sessionId: String): ChatHistory = readSnapshot(sessionId, requestQuotes = true)
+    suspend fun chatSnapshot(sessionId: String, textOutbox: Boolean = false): ChatHistory =
+        readSnapshot(sessionId, chat = true, textOutbox = textOutbox)
 
-    private suspend fun readSnapshot(sessionId: String, requestQuotes: Boolean): ChatHistory {
+    private suspend fun readSnapshot(sessionId: String, chat: Boolean, textOutbox: Boolean = false): ChatHistory {
         val owner = attachedClient()
         val result = owner.uiAttach(
             AttachParams(
@@ -455,15 +470,56 @@ class RealSessionSource(
                 lastSeq = null,
                 forceSnapshot = true,
                 resume = false,
-                quoteV1 = requestQuotes,
+                quoteV1 = chat,
+                queuedUserV1 = chat,
+                nativeApprovalV1 = chat,
+                textOutboxV1 = textOutbox,
             ),
         )
+        return projectSnapshot(owner, sessionId, result, chat, watch = chat)
+    }
+
+    private suspend fun projectSnapshot(
+        owner: VadeClient, sessionId: String, result: AttachResult, chat: Boolean, watch: Boolean,
+    ): ChatHistory {
         val turns = result.snapshot?.turns as? JsonArray
-        val quoted = requestQuotes && result.quoteV1 && result.sessionId == sessionId
+        val quoted = chat && result.quoteV1 && result.sessionId == sessionId
         val read = if (quoted) owner.quoteReader(sessionId) else null
+        val raw = result.snapshot?.messages as? JsonArray
+        val ids = raw.orEmpty().mapNotNull { item ->
+            val row = item as? JsonObject ?: return@mapNotNull null
+            if (row["session_id"] != JsonPrimitive(sessionId)) return@mapNotNull null
+            fun field(key: String) = (row[key] as? JsonPrimitive)?.takeIf { it.isString && it.content.isNotBlank() }?.content
+            (field("id") ?: return@mapNotNull null) to (field("turn_id") ?: return@mapNotNull null)
+        }.toMap()
+        val echoes = turns.orEmpty().mapNotNull { item ->
+            val row = item as? JsonObject ?: return@mapNotNull null
+            if (row["session_id"] != JsonPrimitive(sessionId)) return@mapNotNull null
+            fun field(key: String) = (row[key] as? JsonPrimitive)?.takeIf { it.isString && it.content.isNotBlank() }?.content
+            val mid = field("user_message_id") ?: return@mapNotNull null
+            if (ids[mid] == null || ids[mid] != field("id")) return@mapNotNull null
+            mid to (field("client_msg_id") ?: return@mapNotNull null)
+        }.toMap()
         return ChatHistory(
+            resumed = if (!watch) null else owner.resumedSnapshots.mapNotNull { next ->
+                if (owner !== _client || next.sessionId != sessionId ||
+                    next.snapshot?.session?.id != sessionId) null
+                else projectSnapshot(owner, sessionId, next, chat = true, watch = false)
+            },
+            cursor = result.snapshot?.fromSeq,
+            approvalSnapshot = result.approvalLeaseToken?.let { token ->
+                result.snapshot?.takeIf { chat && owner === _client && owner.currentApprovalLease(sessionId) === token }
+                    ?.let { vade.ui.chat.ApprovalSnapshot(sessionId, token, it, epochNowMs(),
+                        result.resetApprovalCursor, result.announced) }
+            },
+            turnByMessage = ids,
+            localEchoByMessage = echoes,
+            closed = result.sessionId == sessionId && result.snapshot?.session?.let {
+                (it.id == null || it.id == sessionId) && it.state == "closed"
+            } == true,
+            busy = result.snapshot?.queue?.let { it.running != null || it.pending.isNotEmpty() } == true,
             messages = snapshotToMessages(result.snapshot?.messages, sessionId, turns, quoted),
-            quoteChannel = if (!requestQuotes) null else QuoteChannel(
+            quoteChannel = if (!chat) null else QuoteChannel(
                 sessionId, owner.quoteSession,
                 resolveAssistant = { turn, text, seq, current ->
                     val snapshot = checkNotNull(read)(seq) { owner === _client && current() }
@@ -478,7 +534,16 @@ class RealSessionSource(
             receivedClientIds = if (result.sessionId == sessionId) {
                 receivedClientIds(sessionId, result.snapshot?.turns as? JsonArray)
             } else emptySet(),
-        )
+        ).also { history ->
+            history.textAttachment = result.textAttachment
+            val header = result.announced
+            val snapshot = result.snapshot
+            if (chat && header != null && snapshot != null && header.session == sessionId &&
+                owner === _client && header.current() && result.approvalLeaseToken == null) {
+                history.readSnapshot = vade.ui.chat.ReadSnapshot(header, snapshot.fromSeq,
+                    result.resetApprovalCursor, snapshot.pendingTurnNotices(sessionId))
+            }
+        }
     }
 
     /**

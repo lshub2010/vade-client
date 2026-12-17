@@ -1,13 +1,13 @@
 package vade.android.features.secondary
 
+import vade.noise.DraftCipher
+import vade.noise.DraftProof
+import vade.noise.SealedRows
 import java.util.UUID
 import javax.crypto.spec.SecretKeySpec
 import kotlinx.serialization.json.*
 import org.junit.Assert.*
 import org.junit.Test
-import vade.android.integration.DraftCipher
-import vade.android.integration.DraftProof
-import vade.android.integration.SealedRows
 import vade.ui.pages.profile.NotificationKind
 import vade.ui.protocol.*
 

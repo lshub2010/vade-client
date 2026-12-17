@@ -15,7 +15,7 @@ import javax.crypto.spec.GCMParameterSpec
 
 internal data class AdminSlot(val peer: AdminPeer, val device: String) {
     init { require(Regex("[a-f0-9]{16}").matches(device)) }
-    fun encode() = listOf(peer.address, peer.identity, peer.leaf, peer.epoch, device).joinToString("\n")
+    fun encode() = listOf(peer.address, peer.identity, peer.trustRecord, peer.epoch, device).joinToString("\n")
 }
 
 internal data class AdminSlots(val active: AdminSlot? = null, val pending: AdminSlot? = null) {
@@ -28,7 +28,7 @@ internal data class AdminSlots(val active: AdminSlot? = null, val pending: Admin
                 if (row.isEmpty()) return null
                 val p = row.split('\n')
                 require(p.size == 5 && Regex("[a-f0-9]{32}").matches(p[3]))
-                return AdminSlot(AdminPeer(p[0], p[1], p[2], p[3]), p[4])
+                return AdminSlot(AdminPeer.fromRecord(p[0], p[1], p[2], p[3]), p[4])
             }
             return AdminSlots(slot(rows[0]), slot(rows[1]))
         }
@@ -69,9 +69,11 @@ internal class AdminIndexGate(private val readVerified: () -> AdminSlots) {
 internal class AndroidAdminIndex(context: Context) {
     private companion object {
         const val PROVIDER = "AndroidKeyStore"
+        // Two bounded DER records (active + pending), metadata and GCM overhead.
+        const val INDEX_BYTES = 12 * 1024
         const val ALIAS = "vade.admin.device.v1.index"
     }
-    private val record = AndroidRefreshJournal(File(context.noBackupFilesDir, ALIAS))
+    private val record = AndroidRefreshJournal(File(context.noBackupFilesDir, ALIAS), INDEX_BYTES)
 
     private var observedRecord = false
 
@@ -85,7 +87,7 @@ internal class AndroidAdminIndex(context: Context) {
             return AdminSlots()
         }
         observedRecord = true
-        check(sealed.size in 30..4096 && sealed[0].toInt() == 1)
+        check(sealed.size in 30..INDEX_BYTES && sealed[0].toInt() == 1)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, key(false), GCMParameterSpec(128, sealed, 1, 12))
         cipher.updateAAD(ALIAS.encodeToByteArray())

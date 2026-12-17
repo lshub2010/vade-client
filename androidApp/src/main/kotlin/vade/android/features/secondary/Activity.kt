@@ -2,6 +2,8 @@ package vade.android.features.secondary
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -29,6 +31,7 @@ import vade.ui.app.SkinPreferenceBackend
 import vade.ui.pages.profile.NotificationKind
 import vade.ui.pages.profile.NotificationPrefs
 import vade.ui.protocol.*
+import vade.ui.usage.UsageSourceReal
 
 /** Kept by the app, not by the Activity tab, so navigations don't lose real-time events. */
 @Stable
@@ -38,7 +41,8 @@ class SecondaryInbox(backend: PreferenceBackend = SkinPreferenceBackend) {
     private val prefs = NotificationPrefs(backend)
     private val settings = prefs.snapshot().toList().toMutableStateMap()
     internal var requestedTask by mutableStateOf<TaskSelection?>(null)
-    internal val submitted = mutableStateMapOf<String, ApprovalDecision>()
+    // Never retain approval payloads or grant identities in a second UI surface.
+    internal var approvals by mutableStateOf(emptyList<ApprovalNotice>())
 
     internal fun notificationEnabled(kind: NotificationKind) = settings[kind] == true
     internal fun setNotification(kind: NotificationKind, enabled: Boolean) {
@@ -52,17 +56,6 @@ class SecondaryInbox(backend: PreferenceBackend = SkinPreferenceBackend) {
     private fun syncProposalCount() {
         proposalCount = if (notificationEnabled(NotificationKind.SkillProposal)) proposals.unreadCount else 0
     }
-    internal fun expire(now: Long) {
-        approvals.values.filter { it.expiresAt <= now }.forEach { closeApproval(it.requestId) }
-    }
-    private fun closeApproval(id: String) {
-        submitted.remove(id)
-        approvals.remove(id)
-    }
-    internal fun awaiting(request: TurnApprovalRequiredPayload, now: Long): Boolean =
-        request.expiresAt > now && approvals[request.requestId] == request && request.requestId !in submitted
-
-    internal val approvals = mutableStateMapOf<String, TurnApprovalRequiredPayload>()
     internal val lastUsage = mutableStateMapOf<String, ObservedTurn>()
     internal var budgetNotice by mutableStateOf<BudgetNotice?>(null)
         private set
@@ -98,13 +91,6 @@ class SecondaryInbox(backend: PreferenceBackend = SkinPreferenceBackend) {
 
     internal fun receive(event: VadeEvent) {
         when (event) {
-            is TurnApprovalRequired -> {
-                val request = event.payload
-                if (request.expiresAt > System.currentTimeMillis()) {
-                    approvals[request.requestId] = request.copy(sessionId = request.sessionId ?: event.sessionId)
-                }
-            }
-            is TurnApprovalResolved -> closeApproval(event.payload.requestId)
             is TurnCompleted -> event.sessionId?.let {
                 lastUsage[it] = ObservedTurn(event.payload.turnId, "已完成", event.payload.usage)
             }
@@ -153,12 +139,8 @@ class SecondaryInbox(backend: PreferenceBackend = SkinPreferenceBackend) {
     // Never carry data, pending requests or approval IDs across connections.
     val inbox = remember(client) { SecondaryInbox() }
     LaunchedEffect(client) { client?.allEvents?.collect { inbox.receive(it) } }
-    val nextDeadline = inbox.approvals.values.minOfOrNull { it.expiresAt }
-    LaunchedEffect(inbox, nextDeadline) {
-        if (nextDeadline != null) {
-            delay((nextDeadline - System.currentTimeMillis()).coerceAtLeast(0L))
-            inbox.expire(System.currentTimeMillis())
-        }
+    LaunchedEffect(client, inbox) {
+        client?.approvalNotices?.collect { inbox.approvals = it }
     }
     return inbox
 }
@@ -206,15 +188,7 @@ internal fun elapsedLabel(ms: Long): String {
         }
     }
     val focus = inbox.requestedTask ?: task
-    // Keep the trailing revision even if progress never goes quiet. Unlike debounce this
-    // refreshes during a long job, while Remote serializes in-flight RPCs.
-    var revision by remember(inbox) { mutableIntStateOf(inbox.taskRevision) }
-    LaunchedEffect(inbox) {
-        snapshotFlow { inbox.taskRevision }.conflate().collect {
-            revision = it
-            delay(500)
-        }
-    }
+    val revision = rememberActivityRevision(inbox)
     LaunchedEffect(revision, focus) { if (focus == null) inbox.readActivity() }
     if (focus != null) {
         BackHandler { task = null }
@@ -288,12 +262,73 @@ internal fun elapsedLabel(ms: Long): String {
 }
 
 @Composable
+private fun rememberActivityRevision(inbox: SecondaryInbox): Int {
+    // Keep the trailing update even if progress never goes quiet; Remote serializes RPCs.
+    var revision by remember(inbox) { mutableIntStateOf(inbox.taskRevision) }
+    LaunchedEffect(inbox) {
+        snapshotFlow { inbox.taskRevision }.conflate().collect {
+            revision = it
+            delay(500)
+        }
+    }
+    return revision
+}
+
+internal fun activityPaneSession(route: Int, searching: Boolean, sessionId: String?, connected: Boolean): String? =
+    sessionId?.takeIf { route == 0 && !searching && connected && it.isNotBlank() }
+
+private const val PANE_TASK_LIMIT = 50
+
+internal fun sessionActivityRows(sessionId: String, tasks: List<TaskView>): List<TaskView> =
+    tasks.asSequence()
+        .filter { it.sessionId == sessionId && it.taskId.isNotBlank() && it.state in TaskFilter.Live.states }
+        .distinctBy { it.taskId }
+        .take(PANE_TASK_LIMIT)
+        .toList()
+
+/** The same activity cards, without notification reads, detail routes or task mutations. */
+@Composable
+internal fun SessionActivityPane(client: VadeClient, sessionId: String, inbox: SecondaryInbox) {
+    val t = VadeDesign.tokens
+    val stillConnected = remember(client, inbox) { client.routeConnectionCheck() }
+    var refresh by remember { mutableIntStateOf(0) }
+    val revision = rememberActivityRevision(inbox)
+    Column(Modifier.fillMaxSize().padding(horizontal = t.spacing.space12),
+        verticalArrangement = Arrangement.spacedBy(t.spacing.space8)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) { Section("当前会话 · 后台任务") }
+            VadeAction(VadeIcons.Refresh, "刷新当前会话任务") { refresh++ }
+        }
+        Remote(refresh to revision, retainOnRefresh = true, fetch = {
+            val check = stillConnected ?: throw UserIssue("连接已变更，请重新打开活动面板。")
+            if (!check()) throw UserIssue("连接已变更，请重新打开活动面板。")
+            val records = client.taskList(TaskListParams(
+                sessionId = sessionId, limit = PANE_TASK_LIMIT, states = TaskFilter.Live.states,
+            ))
+            if (!check()) throw UserIssue("连接已变更，请重新打开活动面板。")
+            sessionActivityRows(sessionId, records.tasks)
+        }) { rows ->
+            if (stillConnected?.invoke() == true) {
+                if (rows.isEmpty()) EmptyState(TaskFilter.Live.empty, "仅显示当前会话。")
+                else LazyColumn(Modifier.fillMaxWidth().weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(t.spacing.space8)) {
+                    items(rows, key = { it.taskId }) { row ->
+                        VadeTask(row, failure = null, showDetail = false, open = null)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun TaskScope(onlyCurrent: Boolean, select: (Boolean) -> Unit) {
     val t = VadeDesign.tokens
     val scopes = listOf("全部会话", "当前会话")
     var expanded by remember { mutableStateOf(false) }
     Box {
-        VadeLiquidButton(selected = expanded, onClick = { expanded = true }) {
+        VadeLiquidButton(modifier = Modifier.heightIn(min = t.metrics.choiceMinHeight),
+            selected = expanded, onClick = { expanded = true }) {
             Text(scopes[if (onlyCurrent) 1 else 0], style = t.typography.body)
             vade.ui.icon.VadeIcon(VadeIcons.ChevronDown, null, size = t.metrics.iconSm, tint = if (expanded) t.colors.onAccent else t.colors.accent)
         }
@@ -311,7 +346,7 @@ private fun TaskScope(onlyCurrent: Boolean, select: (Boolean) -> Unit) {
     }
 }
 
-@Composable private fun VadeTask(row: TaskView, failure: String?, open: () -> Unit) {
+@Composable private fun VadeTask(row: TaskView, failure: String?, showDetail: Boolean = true, open: (() -> Unit)?) {
     val t = VadeDesign.tokens
     val pct = row.pct?.coerceIn(0, 100)
     vade.android.design.components.VadeCard(Modifier.fillMaxWidth(), onClick = open) {
@@ -328,7 +363,9 @@ private fun TaskScope(onlyCurrent: Boolean, select: (Boolean) -> Unit) {
                 })
             }
             if (pct != null && row.canStop()) LinearProgressIndicator(progress = { pct / 100f }, modifier = Modifier.fillMaxWidth())
-            (failure ?: row.action ?: row.summary)?.let { Text(it, maxLines = 3, overflow = TextOverflow.Ellipsis) }
+            if (showDetail) (failure ?: row.action ?: row.summary)?.let {
+                Text(it, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            }
             Hint(listOfNotNull(row.elapsedMs?.let(::elapsedLabel), pct?.let { "$it%" }).joinToString(" · "))
         }
     }
@@ -441,7 +478,8 @@ private fun TaskScope(onlyCurrent: Boolean, select: (Boolean) -> Unit) {
     Panel {
         Section("日志 · 最近 200 行")
         Actions {
-            Choice("跟随新日志", follow) { follow = !follow }
+            VadeLiquidTextButton("跟随新日志", selected = follow, onClick = { follow = !follow },
+                modifier = Modifier.heightIn(min = VadeDesign.metrics.choiceMinHeight))
             VadeLiquidButton(onClick = { refresh() }) { Text("刷新") }
         }
         if (problem == null && window == null) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -466,59 +504,30 @@ internal fun remainingSeconds(expires: Long, now: Long): Long {
     return (delta - 1) / 1000 + 1
 }
 
-@Composable internal fun Approvals(client: VadeClient, inbox: SecondaryInbox, openSession: ((String) -> Unit)?,
-                                  canApprove: Boolean) {
-    val op = rememberMutation()
+@Composable internal fun Approvals(client: VadeClient, inbox: SecondaryInbox, openSession: ((String) -> Unit)?) {
+    // Review and decide only in the session that owns the current authenticated lease.
+    val rows = inbox.approvals
+    if (rows.isEmpty()) {
+        EmptyState("暂无待审批", "已处理的请求会自动收起。", VadeIcons.Pending)
+        return
+    }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    var confirming by remember { mutableStateOf<TurnApprovalRequiredPayload?>(null) }
-    val permitted by rememberUpdatedState(canApprove)
-    val hasPending = inbox.approvals.isNotEmpty()
-    LaunchedEffect(hasPending) {
-        if (hasPending) while (true) { now = System.currentTimeMillis(); delay(1000) }
-    }
-    if (!hasPending) EmptyState("暂无待审批", "仅显示当前连接收到且未过期的请求。", VadeIcons.Pending)
-    else if (!canApprove) Panel {
-        Section("当前连接仅可查看")
-        Hint("请在具有审批权限的设备上处理。绑定管理面不会改变此连接的权限。")
-    }
-    fun decide(request: TurnApprovalRequiredPayload, decision: ApprovalDecision) {
-        op.run {
-            if (!permitted || !inbox.awaiting(request, System.currentTimeMillis()))
-                throw UserIssue("此审批已失效或当前连接没有权限。")
-            val ack = client.approvalDecide(ApprovalDecideParams(request.requestId, decision))
-            if (!ack.ok) throw UserIssue("内核没有确认审批结果。")
-            // ACK only confirms submission. A resolved broadcast can even arrive before the ACK.
-            if (inbox.awaiting(request, System.currentTimeMillis())) inbox.submitted[request.requestId] = decision
-            "已提交，请以内核返回的最终结果为准。"
-        }
-    }
-    Feedback(op)
-    for (request in inbox.approvals.values.sortedBy { it.expiresAt }) key(request.requestId) {
+    LaunchedEffect(rows) { while (true) { now = System.currentTimeMillis(); delay(500) } }
+    for (row in rows.sortedBy { it.expiresAt }) key(row) {
         Panel {
-            val seconds = remainingSeconds(request.expiresAt, now)
-            Section(request.tool)
-            Hint(listOfNotNull(request.taskName, "风险：${request.risk}", "剩余 $seconds 秒").joinToString(" · "))
-            LinearProgressIndicator(progress = { (seconds / 60f).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
-            SelectionContainer { Text(request.args.toString(), style = VadeDesign.typography.caption) }
-            request.sessionId?.let { id -> if (openSession != null) VadeLiquidTextButton(text = "查看会话",
-                onClick = { openSession(id) }) }
-            when {
-                seconds == 0L -> Hint("请求已过期。")
-                request.requestId in inbox.submitted -> Hint("已提交，等待内核确认。")
-                canApprove -> Actions {
-                    VadeLiquidButton(enabled = !op.working, onClick = { decide(request, ApprovalDecision.DENY) }) { Text("拒绝") }
-                    VadeLiquidButton(primary = true, enabled = !op.working, onClick = { confirming = request }) { Text("仅允许这次", color = VadeDesign.colors.onAccent) }
-                }
-            }
+            val seconds = row.seconds(now)
+            val granted = client.currentApprovalLease(row.sessionId) != null
+            Section(if (seconds > 0) "待审批 · 剩余 " + seconds + " 秒" else "已过期 · 等待内核确认")
+            if (!granted) Hint("当前连接仅可查看，请在获授权的原生设备上处理。")
+            else Hint("请在会话内核对完整工具、风险和参数后决定。")
+            if (openSession != null && seconds > 0) VadeLiquidTextButton(
+                text = if (granted) "前往会话审阅" else "查看会话",
+                onClick = {
+                    if (row in client.approvalNotices.value && !row.expired(System.currentTimeMillis()))
+                        openSession(row.sessionId)
+                },
+            )
         }
-    }
-    confirming?.let { request ->
-        if (canApprove && inbox.awaiting(request, now)) {
-            Confirm("仅批准本次调用？", "${request.tool} · ${request.risk}\n${request.args}", "批准这次", { confirming = null }) {
-                confirming = null
-                decide(request, ApprovalDecision.APPROVE)
-            }
-        } else LaunchedEffect(request) { confirming = null }
     }
 }
 
@@ -543,9 +552,7 @@ internal fun remainingSeconds(expires: Long, now: Long): Long {
         }
     }
     Remote(Triple(refresh, turn, inbox.budgetNotice?.key), fetch = {
-        client.sessionUsageGet(SessionUsageGetParams(sessionId)).also {
-            if (it.sessionId != sessionId) throw UserIssue("内核返回了其他会话的用量。")
-        }
+        UsageSourceReal(client).load(sessionId)
     }) { report ->
         Panel {
             Section("会话累计")
@@ -558,8 +565,6 @@ internal fun remainingSeconds(expires: Long, now: Long): Long {
                 Hint("共 ${chat.turns} 轮" + if (chat.partialTurns > 0) " · ${chat.partialTurns} 轮计量不完整" else "")
             }
             if (aux != null) Hint("辅助调用 ${aux.calls} 次，内核仅提供合计。")
-            if (chat != null && aux != null && report.totalTokens != null && chat.totalTokens + aux.totalTokens != report.totalTokens)
-                Hint("分类合计与内核给出的总数不一致。")
             report.byModel.forEach { Text("${it.modelId ?: "未知模型"} · ${it.totalTokens} tokens · ${it.turns} 轮") }
         }
         Panel {

@@ -5,10 +5,14 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.selection.SelectionContainer
 import top.yukonga.miuix.kmp.basic.*
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import vade.android.design.glass.VadeLiquidTextButton
+import vade.android.design.components.VadeChoice
 import vade.android.design.tokens.VadeDesign
 import vade.android.design.glass.VadeLiquidButton
 import vade.android.design.components.VadeAction
@@ -18,8 +22,10 @@ import vade.ui.admin.*
 import vade.ui.protocol.*
 
 @Composable internal fun CapabilityHome(connection: VadeConnection, inbox: SecondaryInbox, go: (Destination) -> Unit) {
+    val status = connectionTitle(connection.connected, connection.busy, connection.connectionState,
+        connection.canRetryStored || connection.endpoint != null)
     NavGroup("内核", go,
-        Link(Destination.Modules, VadeIcons.Grid, "连接状态与模块页面"),
+        Link(Destination.Modules, VadeIcons.Grid, "$status · 模块页面"),
         Link(Destination.Models, VadeIcons.Model, "发现模型、查看能力与切换会话模型"))
     val proposals = Link(Destination.Proposals, VadeIcons.Pending,
         if (inbox.proposalCount > 0) "新提案待查看" else "核对版本差异并处理提案", count = inbox.proposalCount)
@@ -72,6 +78,9 @@ internal fun modelSourceLabel(source: ModelSource): String = when (source) {
     Feedback(op)
     var filter by remember { mutableStateOf(ModelFilter.All) }
     var sessionReady by remember(sessionId, revision, op.revision) { mutableStateOf(false) }
+    val closedIds by client.closedSessions.collectAsState()
+    val closed = sessionId != null && sessionId in closedIds
+    if (closed) Hint("会话已结束，可查看模型，但不能再更改。")
     NavGroup(null, go, Link(Destination.GlobalModel, VadeIcons.Model, "使用独立的管理权限修改"))
     if (sessionId == null) Hint("打开一个会话后可以为它选择模型。")
     else Remote(op.revision to revision, fetch = { client.sessionModelGet(SessionModelGetParams(sessionId)) }) { model ->
@@ -80,7 +89,7 @@ internal fun modelSourceLabel(source: ModelSource): String = when (source) {
             Hint("当前会话 · " + modelSourceLabel(model.sourceEnum))
             Section(model.effective?.id ?: model.modelId ?: model.globalDefault ?: "未解析")
             if (model.resolved == false) Hint("内核无法解析当前模型。")
-            if (model.modelId != null && !op.readOnly) VadeLiquidTextButton(text = "恢复默认",
+            if (!closed && model.modelId != null && !op.readOnly) VadeLiquidTextButton(text = "恢复默认",
                 enabled = !op.working, onClick = { reset = true })
         }
     }
@@ -94,7 +103,7 @@ internal fun modelSourceLabel(source: ModelSource): String = when (source) {
         VadeAction(VadeIcons.Refresh, "刷新模型", enabled = !op.working) { revision++ }
     }
     FilterStrip {
-        ModelFilter.entries.forEach { option -> Choice(option.label, filter == option) { filter = option } }
+        ModelFilter.entries.forEach { option -> VadeChoice(option.label, filter == option) { filter = option } }
     }
     Remote(discover to revision, fetch = {
         if (discover) try {
@@ -130,13 +139,13 @@ internal fun modelSourceLabel(source: ModelSource): String = when (source) {
                 Hint(listOfNotNull(model.provider, model.id.takeIf { model.displayName?.isNotBlank() == true && model.displayName != it }).joinToString(" · "))
                 Hint(model.capabilityText())
                 if (model.available == false) Hint("当前不可用")
-                else if (sessionId != null && sessionReady && !op.readOnly && !discover && validModelId(model.id))
+                else if (sessionId != null && sessionReady && !closed && !op.readOnly && !discover && validModelId(model.id))
                     VadeLiquidButton(enabled = !op.working, onClick = { selected = model }) { Text("用于本会话") }
             }
         }
         if (shown < matches.size) VadeLiquidButton(onClick = { shown += pageSize }) { Text("显示更多 · 还剩 ${matches.size - shown} 个", color = VadeDesign.colors.textPrimary) }
     }
-    if (sessionId != null && reset) Confirm("恢复默认模型？", "仅清除此会话的模型设置，之后跟随内核默认值。", "恢复", { reset = false }) {
+    if (!closed && sessionId != null && reset) Confirm("恢复默认模型？", "仅清除此会话的模型设置，之后跟随内核默认值。", "恢复", { reset = false }) {
         reset = false
         op.run {
             val result = client.sessionModelSet(SessionModelSetParams(sessionId, Optional.Null))
@@ -144,7 +153,7 @@ internal fun modelSourceLabel(source: ModelSource): String = when (source) {
             "已恢复跟随默认值"
         }
     }
-    if (sessionId != null) selected?.let { model ->
+    if (!closed && sessionId != null) selected?.let { model ->
         Confirm("更改会话模型？", model.id, "使用", { selected = null }) {
             selected = null
             op.run {
@@ -178,9 +187,36 @@ internal fun skillStatus(status: String) = when (status) {
     else -> "状态未知"
 }
 
-@Composable internal fun Skills(admin: AdminApi, pendingOnly: Boolean, inbox: SecondaryInbox, go: (Destination) -> Unit) {
+@Composable
+private fun SkillDifference(diff: String) {
+    val colors = VadeDesign.colors
+    val content = remember(diff, colors) {
+        buildAnnotatedString {
+            diff.lineSequence().forEachIndexed { index, line ->
+                if (index > 0) append('\n')
+                val ink = when (skillLineKind(line)) {
+                    SkillLineKind.Added -> colors.success
+                    SkillLineKind.Removed -> colors.danger
+                    SkillLineKind.Heading -> colors.accent
+                    SkillLineKind.Context -> colors.textSecondary
+                }
+                withStyle(SpanStyle(color = ink)) { append(line) }
+            }
+        }
+    }
+    SelectionContainer { Text(content) }
+}
+
+@Composable internal fun Skills(
+    admin: AdminApi, pendingOnly: Boolean, inbox: SecondaryInbox, go: (Destination) -> Unit, current: () -> Boolean,
+) {
     val op = rememberMutation()
+    fun requireOwner() {
+        if (!current()) throw UserIssue("管理绑定已变化，请重新打开技能页。")
+    }
     var selected by remember { mutableStateOf<String?>(null) }
+    var selectedPending by remember { mutableStateOf<Int?>(null) }
+    val install = admin.skillInstall
     var search by remember { mutableStateOf("") }
     var preview by remember { mutableStateOf(false) }
     var previewDenied by remember { mutableStateOf(false) }
@@ -189,22 +225,42 @@ internal fun skillStatus(status: String) = when (status) {
     var pending by remember { mutableStateOf<Change?>(null) }
     val revision = Triple(refresh, op.revision, inbox.proposalRevision)
     val writable = admin.writable && !op.readOnly && !previewDenied
-    if (preview) {
-        BackHandler { preview = false }
-        SkillPreviewPage(admin, go, onDenied = { previewDenied = true }, onBack = { preview = false })
+    var zip by remember(install) { mutableStateOf(false) }
+    var zipRow by remember(install) { mutableStateOf<SkillSummary?>(null) }
+    val canZip = install?.nativeZipEnabled == true && writable
+    if (zip && install != null && canZip) {
+        val row = zipRow
+        AndroidZipPage(install, row, current) { verified ->
+            if (verified && row != null) inbox.resolveProposal(row.name)
+            zip = false
+            zipRow = null
+            refresh++
+        }
         return
     }
-    BackHandler(selected != null) { selected = null }
+    if (preview) {
+        fun returnToList() { preview = false; refresh++ }
+        BackHandler { returnToList() }
+        if (install == null) SkillPreviewPage(admin, go,
+            onDenied = { previewDenied = true }, onBack = ::returnToList)
+        else SignedSkillImport(install, current, onDenied = { previewDenied = true }, back = ::returnToList) { row ->
+            selected = row.name
+            selectedPending = row.revision
+            returnToList()
+        }
+        return
+    }
+    BackHandler(selected != null && !op.working) { selected = null }
     Feedback(op, go)
     if (!writable) Hint("当前会话仅可查看。")
     val name = selected
     Actions {
-        if (name != null) VadeLiquidButton(onClick = { selected = null }) { Text("返回技能列表", color = VadeDesign.colors.textPrimary) }
-        VadeLiquidButton(onClick = { refresh++ }) { Text("刷新", color = VadeDesign.colors.textPrimary) }
+        if (name != null) VadeLiquidButton(enabled = !op.working, onClick = { selected = null }) { Text("返回技能列表", color = VadeDesign.colors.textPrimary) }
+        VadeLiquidButton(enabled = !op.working, onClick = { refresh++ }) { Text("刷新", color = VadeDesign.colors.textPrimary) }
     }
     if (name == null) {
         if (!pendingOnly) FilterStrip {
-            for (choice in SkillFilter.entries) Choice(choice.label, filter == choice) { filter = choice }
+            for (choice in SkillFilter.entries) VadeChoice(choice.label, filter == choice) { filter = choice }
         }
         TextField(search, { search = it }, label = "搜索技能", singleLine = true, modifier = Modifier.fillMaxWidth().editorSurface(),
             colors = editorColors(),
@@ -212,7 +268,12 @@ internal fun skillStatus(status: String) = when (status) {
         Remote(revision, go, { admin.listSkills().valueOrThrow().items }) { skills ->
             if (pendingOnly) LaunchedEffect(revision) { inbox.readProposals() }
             if (!pendingOnly && writable) {
-                VadeLiquidButton(enabled = !op.working, onClick = { preview = true }) { Text("预检技能") }
+                VadeLiquidButton(enabled = !op.working, onClick = { preview = true }) {
+                    Text(if (install != null) "导入技能" else "预检技能")
+                }
+                if (canZip) VadeLiquidButton(enabled = !op.working, onClick = { zipRow = null; zip = true }) {
+                    Text("导入本地 ZIP")
+                }
             }
             val matches = remember(skills, pendingOnly, filter, search) {
                 val activeFilter = if (pendingOnly) SkillFilter.Pending else filter
@@ -227,11 +288,24 @@ internal fun skillStatus(status: String) = when (status) {
             var visible by remember(search, pendingOnly, filter) { mutableIntStateOf(20) }
             matches.take(visible).forEach { skill ->
                 Entry(skill.name + " · r" + skill.revision,
-                    skill.catalogCaption()) { selected = skill.name }
+                    skill.catalogCaption()) {
+                    selectedPending = skill.revision.takeIf { skill.status == "pending" }
+                    selected = skill.name
+                }
+                if (canZip && possibleZipReview(skill.name, skill.revision, skill.status == "pending",
+                        skill.origin, skill.description)) {
+                    VadeLiquidButton(enabled = !op.working, onClick = { zipRow = skill; zip = true }) {
+                        Text("若为本地 ZIP，单独复核")
+                    }
+                }
             }
             if (visible < matches.size) VadeLiquidButton(onClick = { visible += 20 }) { Text("显示更多技能", color = VadeDesign.colors.textPrimary) }
         }
     } else Remote(name to revision, go, { admin.getSkill(name).valueOrThrow() }) { skill ->
+        if (skill.name != name || selectedPending != null && skill.pending_revision != selectedPending) {
+            Hint("待审版本已变化或被处理，请从列表重新选择。")
+            return@Remote
+        }
         Panel {
             Section(skill.name)
             Hint("r${skill.revision} · ${skillStatus(skill.status)} · ${skillOrigin(skill.origin)} · 失败 ${skill.fail_count} 次")
@@ -242,6 +316,8 @@ internal fun skillStatus(status: String) = when (status) {
             if (skill.when_to_use.isNotBlank()) { Section("适用场景"); Text(skill.when_to_use) }
             if (skill.triggers.isNotEmpty()) Hint("触发词：" + skill.triggers.joinToString())
             if (skill.requires_tools.isNotEmpty()) Hint("所需工具：" + skill.requires_tools.joinToString())
+            val missing = remember(skill) { skill.missingHeadings() }
+            if (missing.isNotEmpty()) Hint("缺少章节：${missing.joinToString()}")
             if (skill.body.isNotBlank()) {
                 var expanded by remember(skill.name, skill.revision) { mutableStateOf(!pendingOnly) }
                 VadeLiquidTextButton(selected = expanded, text = if (expanded) "收起技能正文" else "展开技能正文",
@@ -253,6 +329,7 @@ internal fun skillStatus(status: String) = when (status) {
                 val label = if (enable) "启用" else "停用"
                 VadeLiquidButton(enabled = !op.working, onClick = {
                     pending = Change(label, name) {
+                        requireOwner()
                         val next = admin.setSkillStatus(name, if (enable) "active" else "disabled").valueOrThrow()
                         "$name · ${skillStatus(next.status)}"
                     }
@@ -263,16 +340,20 @@ internal fun skillStatus(status: String) = when (status) {
             Panel {
                 Section("提案 · r$rev")
                 val diff = skill.pending_diff.orEmpty()
-                if (diff.isBlank()) Hint("管理面未返回变更，无法批准。") else SelectionContainer { Text(diff) }
-                if (writable) {
+                if (!skill.hasCompleteDiff) Hint("未收到完整差异，不能批准。请核对来源或驳回后重提。")
+                if (diff.isNotBlank()) SkillDifference(diff)
+                if (writable && rev >= 0) {
                     var reason by remember(name, rev) { mutableStateOf("") }
                     TextField(reason, { reason = it.take(300) }, label = "驳回原因", modifier = Modifier.fillMaxWidth().editorSurface(),
                         colors = editorColors(),
                         cursorBrush = SolidColor(VadeDesign.colors.accent))
                     Actions {
-                        VadeLiquidButton(primary = true, enabled = !op.working && diff.isNotBlank(), onClick = {
+                        VadeLiquidButton(primary = true, enabled = !op.working && skill.hasCompleteDiff, onClick = {
                             pending = Change("批准提案", "$name · r$rev\n$diff") {
-                                admin.approveSkill(name, rev).valueOrThrow()
+                                requireOwner()
+                                val receipt = admin.approveSkill(name, rev).valueOrThrow()
+                                if (receipt.name != name || receipt.revision < maxOf(1, rev) || receipt.status != "active")
+                                    throw UserIssue("批准回执未确认，请刷新待审列表。")
                                 inbox.resolveProposal(name)
                                 selected = null
                                 "已批准 $name · r$rev"
@@ -281,6 +362,7 @@ internal fun skillStatus(status: String) = when (status) {
                         VadeLiquidButton(enabled = !op.working && reason.isNotBlank(), onClick = {
                             val note = reason.trim()
                             pending = Change("驳回提案", "$name · r$rev\n$note") {
+                                requireOwner()
                                 admin.rejectSkill(name, rev, note).valueOrThrow().checked()
                                 inbox.resolveProposal(name)
                                 selected = null
@@ -291,18 +373,48 @@ internal fun skillStatus(status: String) = when (status) {
                 }
             }
         }
+        fun reviewMaintenance(action: SkillMaintenance?) {
+            if (action == null || op.working || pending != null) return
+            pending = Change(action.confirmLabel, action.description +
+                "\n提交前会重新读取。管理面不锁定版本，请勿同时在其他设备修改。") {
+                requireOwner()
+                if (selected != name) throw UserIssue("当前技能已变化，请重新选择。")
+                val receipt = action.confirm()
+                selected = null
+                selectedPending = null
+                if (!receipt.verified) throw UserIssue(receipt.message)
+                receipt.message
+            }
+        }
         Section("版本历史")
         if (skill.history.isEmpty()) Hint("暂无历史版本，无法回滚。")
-        skill.history.forEach { entry ->
+        skill.history.sortedByDescending { it.revision }.forEach { entry ->
             Panel {
                 Text("r${entry.revision} · ${entry.bytes} B")
-                if (writable && entry.revision != skill.revision) VadeLiquidTextButton(text = "回滚至此版本",
-                    enabled = !op.working, onClick = {
-                    pending = Change("回滚版本", "$name · r${skill.revision} → r${entry.revision}") {
-                        val next = admin.rollbackSkill(name, entry.revision).valueOrThrow()
-                        "当前版本 r${next.revision}"
-                    }
-                })
+                if (install != null && writable && !pendingOnly && SkillMaintenance.canRollback(skill, entry))
+                    VadeLiquidTextButton(text = "回滚到 r${entry.revision}…", enabled = !op.working, onClick = {
+                        reviewMaintenance(SkillMaintenance.rollback(install, skill, entry, current))
+                    })
+            }
+        }
+        if (!pendingOnly && skill.pending_revision != null) Hint("处理待审版本后才可回滚或卸载。")
+        else if (install != null && writable && !pendingOnly && SkillMaintenance.eligible(skill)) {
+            var removing by remember(skill) { mutableStateOf(false) }
+            var typed by remember(skill) { mutableStateOf("") }
+            Panel {
+                VadeLiquidTextButton(text = if (removing) "取消卸载" else "卸载技能…",
+                    enabled = !op.working, onClick = { removing = !removing; typed = "" })
+                if (removing) {
+                    Hint("请输入完整技能名「$name」。不再使用时也可以先停用。")
+                    TextField(typed, { if (it.length <= 255) typed = it }, label = "确认技能名",
+                        enabled = !op.working, singleLine = true, modifier = Modifier.fillMaxWidth().editorSurface(),
+                        colors = editorColors(), cursorBrush = SolidColor(VadeDesign.colors.accent))
+                    VadeLiquidTextButton(text = "核对卸载范围", enabled = !op.working && typed == name, onClick = {
+                        reviewMaintenance(SkillMaintenance.uninstall(install, skill, typed, current))
+                        typed = ""
+                        removing = false
+                    })
+                }
             }
         }
     }
@@ -313,11 +425,17 @@ internal fun skillStatus(status: String) = when (status) {
 internal fun mayPromote(status: String): Boolean = status == "staging"
 
 private val memoryLayers = listOf(null to "全部", "global" to "全局", "session" to "会话")
-private val memoryStates = listOf(null to "所有状态", "staging" to "暂存", "active" to "生效",
+private val memoryStates = listOf(null to "常规", "staging" to "暂存", "active" to "生效",
     "archived" to "归档", "superseded" to "已替代")
 
-@Composable internal fun Memories(admin: AdminApi, go: (Destination) -> Unit) {
-    var query by remember { mutableStateOf(MemoryQuery(limit = 25)) }
+@Composable internal fun Memories(admin: AdminApi, go: (Destination) -> Unit, current: () -> Boolean) {
+    val inspector = admin.memoryInspection
+    var showCapacity by remember { mutableStateOf(false) }
+    var days by remember { mutableIntStateOf(0) }
+    var since by remember { mutableStateOf("") }
+    var until by remember { mutableStateOf("") }
+    var filterError by remember { mutableStateOf<String?>(null) }
+    var query by remember { mutableStateOf(MemoryQuery(limit = MEMORY_PAGE_SIZE)) }
     var search by remember { mutableStateOf("") }
     var namespace by remember { mutableStateOf("") }
     var filters by remember { mutableStateOf(false) }
@@ -328,14 +446,42 @@ private val memoryStates = listOf(null to "所有状态", "staging" to "暂存",
     val cursors = remember { mutableStateListOf<String>() }
     fun reset(next: MemoryQuery) {
         cursors.clear()
+        pending = null
+        filterError = null
         query = next.copy(cursor = null)
         selected = null
         refresh++
     }
     Feedback(op, go)
     if (!admin.writable || op.readOnly) Hint("当前会话仅可查看。")
-    fun applyFilters(next: MemoryQuery) = reset(next.copy(
-        q = search.trim().ifBlank { null }, namespace = namespace.trim().ifBlank { null }))
+    fun applyFilters(next: MemoryQuery) {
+        val ns = namespace.trim()
+        val range = if (days < 0) MemoryDateRange.parse(since, until) else null
+        filterError = when {
+            days < 0 && range == null -> "请填写有效的 UTC 日期范围，至少填一端；列表暂时保留上次有效条件。"
+            search.trim().length > 200 -> "搜索词不能超过 200 字。"
+            ns.isNotEmpty() && !Regex("[a-z0-9][a-z0-9:_-]{0,63}").matches(ns) ->
+                "命名空间为 1 到 64 位小写字母、数字、冒号、横线或下划线，以字母或数字开头。"
+            else -> null
+        }
+        if (filterError != null) return
+        reset(next.copy(q = search.trim().ifBlank { null }, namespace = ns.ifBlank { null },
+            from = if (days > 0) System.currentTimeMillis() / 1000L - days * 86_400L else range?.start, to = range?.end))
+    }
+    if (inspector != null) {
+        VadeLiquidTextButton(selected = showCapacity, text = if (showCapacity) "收起容量" else "查看记忆容量",
+            enabled = !op.working, onClick = { showCapacity = !showCapacity })
+        if (showCapacity) Remote(refresh to op.revision, go, { inspector.capacity().valueOrThrow() }) { capacity ->
+            Hint(capacity.label)
+            if (capacity.full) {
+                Hint("全局容量已满，晋升或恢复可能导致服务端归档其他记录。")
+                VadeLiquidTextButton(text = "去整理全局记忆", enabled = !op.working, onClick = {
+                    search = ""; namespace = ""; since = ""; until = ""; days = 0
+                    reset(MemoryQuery(layer = "global", status = "active", limit = MEMORY_PAGE_SIZE))
+                })
+            }
+        }
+    }
     BackHandler(selected != null && !op.working) { selected = null }
     Panel {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -353,7 +499,7 @@ private val memoryStates = listOf(null to "所有状态", "staging" to "暂存",
                 enabled = !op.working, onClick = { filters = !filters })
             Spacer(Modifier.weight(1f))
             VadeLiquidButton(enabled = !op.working, onClick = {
-                search = ""; namespace = ""; filters = false; reset(MemoryQuery(limit = 25))
+                search = ""; namespace = ""; since = ""; until = ""; filters = false; days = 0; reset(MemoryQuery(limit = MEMORY_PAGE_SIZE))
             }) { Text("重置", color = VadeDesign.colors.textPrimary) }
         }
         if (filters) {
@@ -363,14 +509,34 @@ private val memoryStates = listOf(null to "所有状态", "staging" to "暂存",
                 cursorBrush = SolidColor(VadeDesign.colors.accent))
             FilterStrip {
                 for ((value, label) in memoryStates)
-                    Choice(label, query.status == value) { if (!op.working) applyFilters(query.copy(status = value)) }
+                    VadeChoice(label, query.status == value) { if (!op.working) applyFilters(query.copy(status = value)) }
             }
-            VadeLiquidButton(primary = true, enabled = !op.working, onClick = { applyFilters(query); filters = false }) { Text("应用筛选", color = VadeDesign.colors.onAccent) }
+            FilterStrip {
+                for (n in listOf(0, 1, 7, 30, 90)) VadeChoice(if (n == 0) "不限时间" else "近 $n 天", days == n) {
+                    if (!op.working) { days = n; applyFilters(query) }
+                }
+            }
+            VadeChoice("自定义日期（UTC）", selected = days == -1, enabled = !op.working,
+                onClick = { days = -1 })
+            if (days == -1) {
+                TextField(since, { since = it }, label = "从 YYYY-MM-DD 起", singleLine = true,
+                    enabled = !op.working, modifier = Modifier.fillMaxWidth().editorSurface(), colors = editorColors())
+                TextField(until, { until = it }, label = "至 YYYY-MM-DD 止（含当天）", singleLine = true,
+                    enabled = !op.working, modifier = Modifier.fillMaxWidth().editorSurface(), colors = editorColors())
+            }
+            VadeLiquidButton(primary = true, enabled = !op.working, onClick = { applyFilters(query); if (filterError == null) filters = false }) { Text("应用筛选", color = VadeDesign.colors.onAccent) }
         }
     }
-    Hint(listOfNotNull("第 ${cursors.size + 1} 页", query.q?.let { "关键词：$it" }, query.namespace,
+    filterError?.let { Hint(it) }
+    val appliedDates = listOfNotNull(query.from?.let { "起 " + kotlin.time.Instant.fromEpochSeconds(it).toString().take(10) },
+        query.to?.let { "至 " + kotlin.time.Instant.fromEpochSeconds(it).toString().take(10) })
+    Hint(listOfNotNull("第 ${cursors.size + 1} 页", appliedDates.takeIf { it.isNotEmpty() }?.joinToString(" ", postfix = " UTC"), query.q?.let { "关键词：$it" }, query.namespace,
         memoryStates.find { it.first == query.status }?.second).joinToString(" · "))
-    Remote(Triple(query, op.revision, refresh), go, { admin.listMemory(query).valueOrThrow() }) { page ->
+    Remote(Triple(query, op.revision, refresh), go, {
+        val result = admin.listMemory(query).valueOrThrow()
+        if (!result.isValidMemoryPage(cursors)) throw UserIssue("管理面返回的记忆分页无效，请重置筛选。")
+        result
+    }) { page ->
         if (page.items.isEmpty()) EmptyState("没有匹配的记忆", "可更改搜索词或重置筛选条件。")
         page.items.forEach { item ->
             val id = item.id
@@ -382,14 +548,28 @@ private val memoryStates = listOf(null to "所有状态", "staging" to "暂存",
                     Text(item.text, maxLines = if (selected == id) Int.MAX_VALUE else 3,
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                     if (item.tags.isNotEmpty()) Hint(item.tags.joinToString(" · "))
-                    VadeLiquidTextButton(selected = selected == id, text = if (selected == id) "收起" else "详情",
+                    VadeLiquidTextButton(enabled = !op.working, selected = selected == id, text = if (selected == id) "收起" else "详情",
                         onClick = { selected = if (selected == id) null else id })
                     if (selected == id) {
                         Hint("$id · 已命中 ${item.hit_count} 次")
-                        item.session_id?.let { Hint("会话 $it") }
-                        item.turn_id?.let { Hint("回合 $it") }
-                        if (item.supersedes.isNotEmpty()) Hint("替代：" + item.supersedes.joinToString())
-                        if (admin.writable && !op.readOnly) {
+                        item.session_id?.takeIf { it.isNotBlank() }?.let { Hint("会话 $it") }
+                        item.turn_id?.takeIf { it.isNotBlank() }?.let { Hint("回合 $it") }
+                        if (item.supersedes.isNotEmpty()) Hint("直接替代：" + item.supersedes.joinToString())
+                        suspend fun verify(): MemoryInspectionResult {
+                            if (!current() || inspector == null) throw UserIssue("管理面绑定已变化，请重新打开记忆。")
+                            val detail = inspector.detail(id).valueOrThrow()
+                            if (!current() || selected != id || !detail.matches(item))
+                                throw UserIssue("记忆已变化，请刷新并重新核对。")
+                            return detail
+                        }
+                        if (inspector != null) Remote(item, go, { verify() }) { detail ->
+                            if (detail.chain.isNotEmpty()) Hint("关联记录 · 服务端顺序")
+                            detail.chain.forEach { link ->
+                                val state = memoryStates.firstOrNull { it.first == link.status }?.second ?: "未知"
+                                Hint("${link.id} · $state")
+                            }
+                        }
+                        if (inspector != null && admin.writable && !op.readOnly) {
                             var reason by remember { mutableStateOf("") }
                             val archive = item.status == "active"
                             if (archive) TextField(reason, { reason = it.take(300) }, label = "归档原因（必填）",
@@ -399,8 +579,10 @@ private val memoryStates = listOf(null to "所有状态", "staging" to "暂存",
                             Actions {
                                 if (mayPromote(item.status)) VadeLiquidTextButton(text = "提升",
                                     enabled = !op.working, onClick = {
-                                    pending = Change("提升记忆", item.text) {
+                                    pending = Change("提升记忆", item.text + "\n可能与已有全局记录合并，容量不足时可能归档其他条目。") {
+                                        verify()
                                         admin.promoteMemory(id).valueOrThrow().checked()
+                                        if (current()) reset(query)
                                         "已提升记忆"
                                     }
                                 })
@@ -408,14 +590,18 @@ private val memoryStates = listOf(null to "所有状态", "staging" to "暂存",
                                     enabled = !op.working && reason.isNotBlank(), onClick = {
                                     val note = reason.trim()
                                     pending = Change("归档记忆", item.text + "\n" + note) {
+                                        verify()
                                         admin.archiveMemory(id, note).valueOrThrow().checked()
+                                        if (current()) reset(query)
                                         "已归档记忆"
                                     }
                                 })
                                 if (item.status == "archived") VadeLiquidTextButton(text = "恢复",
                                     enabled = !op.working, onClick = {
-                                    pending = Change("恢复记忆", item.text) {
+                                    pending = Change("恢复记忆", item.text + "\n可能重新参与召回，受配额和遗忘规则限制。") {
+                                        verify()
                                         admin.restoreMemory(id).valueOrThrow().checked()
+                                        if (current()) reset(query)
                                         "已恢复记忆"
                                     }
                                 })
@@ -426,13 +612,13 @@ private val memoryStates = listOf(null to "所有状态", "staging" to "暂存",
             }
         }
         Actions {
-            if (cursors.isNotEmpty()) VadeLiquidButton(onClick = {
+            if (cursors.isNotEmpty()) VadeLiquidButton(enabled = !op.working, onClick = {
                 cursors.removeAt(cursors.lastIndex)
                 query = query.copy(cursor = cursors.lastOrNull())
                 selected = null
             }) { Text("上一页", color = VadeDesign.colors.textPrimary) }
             page.next_cursor?.takeIf { it.isNotBlank() && it !in cursors }?.let { cursor ->
-                VadeLiquidButton(onClick = { cursors.add(cursor); query = query.copy(cursor = cursor); selected = null }) { Text("下一页", color = VadeDesign.colors.textPrimary) }
+                VadeLiquidButton(enabled = !op.working, onClick = { cursors.add(cursor); query = query.copy(cursor = cursor); selected = null }) { Text("下一页", color = VadeDesign.colors.textPrimary) }
             }
         }
     }

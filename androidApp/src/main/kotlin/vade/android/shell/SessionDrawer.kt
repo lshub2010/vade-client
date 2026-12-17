@@ -26,7 +26,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.LayoutDirection
 import top.yukonga.miuix.kmp.basic.Text
-import vade.android.design.components.VadeAction
+import vade.android.design.components.VadeHeaderAction
 import vade.android.design.motion.VadeMotion
 import vade.android.design.tokens.VadeDesign
 import vade.ui.icon.VadeIcons
@@ -105,7 +105,7 @@ internal fun SessionDrawer(
         ) {
             Text("会话", style = t.typography.title, color = t.colors.textPrimary,
                 modifier = Modifier.weight(1f).semantics { heading() })
-            VadeAction(VadeIcons.Close, "收起会话列表", Modifier.focusRequester(focus), onClick = close)
+            VadeHeaderAction(VadeIcons.Close, "收起会话列表", Modifier.focusRequester(focus), onClick = close)
         }
         CompositionLocalProvider(LocalCloseSessionDrawer provides close) {
             Box(Modifier.weight(1f)) { list() }

@@ -1,18 +1,27 @@
 package vade.ui
 
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.CompositionLocalProvider
+import vade.ui.app.LocalDesktopConsolePane
+import vade.ui.app.LocalCloseDesktopConsole
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import vade.ui.app.VadeApp
+import vade.ui.pages.modules.NavigationRequest
 import vade.ui.app.WorkspaceHost
 import vade.ui.app.VadeAppTabs
 import vade.ui.icon.IconGallery
 import vade.ui.pages.profile.VadeThemeMode
 import vade.ui.app.ConnectionGate
+import vade.ui.app.desktopDeviceVault
+import vade.ui.app.DesktopWorkspaceAdmin
 import vade.ui.data.rawSourceStrings
+import vade.ui.ds.motion.DesktopMotionProvider
 import java.awt.GraphicsEnvironment
 
 /**
@@ -25,9 +34,10 @@ import java.awt.GraphicsEnvironment
  *   --panel=open                   start with the ≥1200dp right panel expanded
  *   --dark                         start in the dark theme (otherwise follow the system;
  *                                  the in-app 「我的 → 外观」 switch still works)
- *   --reduce-motion                K1: 宿主级「减少动效」信号。桌面没有系统级媒体查询可读，
- *                                  所以把 `vade.reducedMotion=true` 系统属性在组合前立起来，
- *                                  `rememberReducedMotion()`（desktop actual）读到的就是它。
+ *   --reduce-motion                Force reduced motion even if Windows animations are on.
+ *                                  Normal launch follows the system when available.
+ *   --verify-install               check the packaged providers and link envelope offline, then exit
+ *   --vade-open <uri>              isolated external session/settings hint; no other flags
  *   --demo                         use a labelled, isolated fixture instead of pairing
  *   --gallery                      w2-icons: the IconGallery grid (every VadeIcons vector on
  *                                  the §2 dark canvas) instead of the app shell. `--light`
@@ -42,15 +52,32 @@ import java.awt.GraphicsEnvironment
  * window testing, and users can resize to the narrow single-column layout.
  */
 fun main(args: Array<String>) {
+    val activation = desktopProtocolLaunch(args)
+    if (activation == DesktopProtocolLaunch.Reject) return
+    if (args.singleOrNull() == "--verify-install") {
+        verifyDesktopProtocolEnvelope()
+        verifyDesktopInstallation()
+        println("Vade: packaged native and JVM providers are available.")
+        return
+    }
+
+    val demo = args.has("--demo") || System.getenv("VADE_SOURCE")?.lowercase() == "fixtures"
+    // Never open a real profile from an explicitly isolated fixture launch.
+    if (activation == DesktopProtocolLaunch.Hint && demo) return
+
     // K1 · 必须在 `application {}` 组合之前立起来：`rememberReducedMotion()` 在首次组合
     // 就读它，晚一步会让首帧先播满速动画再降级。
     if (args.has("--reduce-motion")) {
         System.setProperty("vade.reducedMotion", "true")
     }
 
-    val dest = args.flag("--dest=")?.let(::parseDest) ?: 0
+    val navigation = if (activation == DesktopProtocolLaunch.Hint) {
+        NavigationRequest.launch(args[1])
+    } else NavigationRequest.desktop(args)
+    // A navigation delivery must not combine with developer flags that load/save dock panes.
+    val dest = if (navigation == null) args.flag("--dest=")?.let(::parseDest) ?: 0 else 0
     val (width, height) = args.flag("--size=")?.let(::parseSize) ?: initialWindowSize()
-    val panelOpen = args.flag("--panel=")?.equals("open", ignoreCase = true) == true
+    val panelOpen = navigation == null && args.flag("--panel=")?.equals("open", ignoreCase = true) == true
     val dark = args.has("--dark") || System.getenv("VADE_DARK") == "1"
     // w2-icons: IconGallery acceptance page (--gallery), dark §2 canvas unless --light.
     val gallery = args.has("--gallery")
@@ -72,24 +99,36 @@ fun main(args: Array<String>) {
                     labelColor = if (galleryLight) Color(0xFF6B6B73) else Color(0xFF9A9AA3),
                     background = if (galleryLight) Color(0xFFF7F7F8) else Color(0xFF0E0E10),
                 )
-            } else {
+            } else DesktopMotionProvider {
                 WorkspaceHost(
                     browser = false,
                     reduceTransparency = args.has("--reduce-transparency"),
                     picker = remember(window) { DesktopWorkspacePicker(window) },
+                    bell = remember(window) { DesktopWorkspaceBell(window) },
                 ) {
                     ConnectionGate(
-                        demo = args.has("--demo") || System.getenv("VADE_SOURCE")?.lowercase() == "fixtures",
-                        desktopLaunch = ::rawSourceStrings,
+                        demo = demo,
+                        desktopLaunch = if (navigation == null) ::rawSourceStrings else null,
+                        navigation = navigation,
+                        deviceVault = remember { desktopDeviceVault() },
+                        admin = remember { DesktopWorkspaceAdmin() },
                         diagnosticSave = remember(window) { DesktopDiagnosticSave(window) },
                     ) { sources ->
-                        VadeApp(
-                            initialDest = dest,
-                            moduleLink = args.flag("--module-link=") ?: args.firstOrNull { it.startsWith("vade://module/") },
-                            initialPanelOpen = panelOpen,
-                            initialThemeMode = if (dark) VadeThemeMode.Dark else VadeThemeMode.FollowSystem,
-                            realSources = sources,
-                        )
+                        val consoleScope = rememberCoroutineScope()
+                        val localConsole = remember(sources) { DesktopLocalConsole(consoleScope) }
+                        DisposableEffect(localConsole) { onDispose { localConsole.stop(clear = true) } }
+                        CompositionLocalProvider(
+                            LocalDesktopConsolePane provides { DesktopLocalConsolePane(localConsole) },
+                            LocalCloseDesktopConsole provides { localConsole.stop(clear = true) },
+                        ) {
+                            VadeApp(
+                                initialDest = dest,
+                                navigation = navigation,
+                                initialPanelOpen = panelOpen,
+                                initialThemeMode = if (dark) VadeThemeMode.Dark else VadeThemeMode.FollowSystem,
+                                realSources = sources,
+                            )
+                        }
                     }
                 }
             }

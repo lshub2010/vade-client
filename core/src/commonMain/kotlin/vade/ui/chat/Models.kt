@@ -116,6 +116,8 @@ data class ChatMessage(
     val quote: MessageQuote? = null,
     /** This row as a source, only once a server-assigned identity is known. */
     val quoteSource: MessageQuote? = null,
+    /** Display-only RFC-0022 preview. Never edit or quote until refreshed from history. */
+    val incompleteProjection: Boolean = false,
 ) {
     /** RFC-0004 §6.2 projection (text + `[image: …]` placeholders). */
     val projection: String get() = parts.textProjection()

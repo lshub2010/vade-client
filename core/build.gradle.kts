@@ -64,6 +64,9 @@ kotlin {
             implementation("dev.whyoleg.cryptography:cryptography-provider-optimal:0.6.0")
         }
 
+        // Shared JVM-only identity checks, signed device challenges and refresh.
+        // No native private-key or refresh-token code is included in Wasm.
+        androidMain { kotlin.srcDir("src/nativeJvmMain/kotlin") }
         androidMain.dependencies {
             implementation("io.ktor:ktor-client-okhttp:3.6.1")
             implementation("dev.whyoleg.cryptography:cryptography-provider-jdk-bc:0.6.0")
@@ -74,6 +77,7 @@ kotlin {
         }
 
         val desktopMain by getting
+        desktopMain.kotlin.srcDir("src/nativeJvmMain/kotlin")
         desktopMain.dependencies {
             implementation("io.ktor:ktor-client-cio:3.6.1")
             implementation("io.ktor:ktor-client-okhttp:3.6.1")

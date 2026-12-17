@@ -10,8 +10,21 @@ import vade.ui.pages.real.RealActivitySource
 import vade.ui.pages.real.RealCoreLink
 import vade.ui.protocol.*
 
-/** Real protocol and connection ownership, deterministic in-memory server frames; no launches or writes. */
+/** Real protocol and connection ownership, deterministic in-memory server frames; no calls to external services. */
 class ActivityAccessTest {
+    @Test fun elapsedTicksWithoutRpcsAndCannotOverflowOrReverse() {
+        assertEquals(5_100L, addElapsed(4_000L, 1_100L))
+        assertEquals(4_000L, addElapsed(4_000L, -1L))
+        assertEquals(Long.MAX_VALUE, addElapsed(Long.MAX_VALUE - 1, 1_200))
+    }
+
+    @Test fun previewBoundsCountScalarValuesRatherThanSurrogates() {
+        assertTrue(vade.ui.pages.real.validRunPreview("🚅".repeat(500)))
+        assertFalse(vade.ui.pages.real.validRunPreview("a".repeat(501)))
+        assertFalse(vade.ui.pages.real.validRunPreview("\uD800"))
+        assertFalse(vade.ui.pages.real.validRunPreview("\uDC00"))
+    }
+
     private class Fixture {
         val factory = FakeTransportFactory()
         val session = RealSessionSource(dataTestConfig(timeoutMs = 4_000), factory)
@@ -151,5 +164,162 @@ class ActivityAccessTest {
         } finally {
             f.close()
         }
+    }
+
+    @Test fun cancelRequiresOneCurrentReviewAndReadOnlyRefusalStopsFurtherWrites() = runBlocking {
+        val f = Fixture()
+        try {
+            val original = f.show(this)
+            assertNull(f.source.reviewCancel(original.copy(id = "not-listed")))
+            assertNull(f.source.reviewCancel(original.copy(sessionId = "other")))
+            val review = assertNotNull(f.source.reviewCancel(original))
+            assertTrue(f.frames("task/cancel").isEmpty())
+            val response = async { f.source.cancel(review) }
+            val write = f.frame("task/cancel")
+            val params = json(requestOf(write).second)
+            assertEquals("\"t1\"", params["task_id"].toString())
+            assertNull(f.source.cancel(review))
+            f.wire.push(errorFrame(idOf(write), "READ_ONLY_SESSION", "no"))
+            assertTrue(assertNotNull(response.await()).contains("只读"))
+            val list = f.frame("task/list", 1)
+            f.answer(list, """{"tasks":[{"task_id":"t1","state":"running","name":"local"}]}""")
+            waitUntil { f.entry()?.cancellable == false }
+            assertNull(f.source.reviewCancel(original))
+            assertEquals(1, f.frames("task/cancel").size)
+        } finally { f.close() }
+    }
+
+    @Test fun aStaleOrOtherOwnerReviewCannotReachAnotherTasksSocket() = runBlocking {
+        val first = Fixture()
+        val other = Fixture()
+        try {
+            val row = first.show(this)
+            val request = assertNotNull(first.source.reviewCancel(row))
+            other.show(this)
+            assertNull(other.source.cancel(request))
+            first.tab.cancelAndJoin()
+            first.show(this)
+            assertNull(first.source.cancel(request))
+            assertTrue(first.frames("task/cancel").isEmpty())
+            assertTrue(other.frames("task/cancel").isEmpty())
+        } finally { first.close(); other.close() }
+    }
+
+    @Test fun forcedCancellationDoesNotClaimExecutionStoppedOrResend() = runBlocking {
+        val f = Fixture()
+        try {
+            val request = assertNotNull(f.source.reviewCancel(f.show(this)))
+            val response = async { f.source.cancel(request) }
+            f.answer(f.frame("task/cancel"), """{"ok":true,"state":"cancelled","forced":true}""")
+            assertTrue(assertNotNull(response.await()).contains("无法确认执行端已停止"))
+            f.answer(f.frame("task/list", 1), """{"tasks":[{"task_id":"t1","state":"cancelled"}]}""")
+            waitUntil { f.entry()?.status == ActivityStatus.Cancelled }
+            assertNull(f.source.cancel(request))
+            assertEquals(1, f.frames("task/cancel").size)
+        } finally { f.close() }
+    }
+
+    @Test fun independentRunsUseOpaqueCursorsAndFetchPreviewOnlyOnDemand() = runBlocking {
+        val f = Fixture()
+        try {
+            f.show(this)
+            f.tab.cancelAndJoin()
+            f.tab = launch { f.source.whileVisible(ActivityView.RUNS) }
+            val first = f.frame("subagent/list")
+            val request = json(requestOf(first).second)
+            assertEquals("50", request["limit"].toString())
+            assertNull(request["cursor"])
+            val id = "run_" + "a".repeat(32)
+            val agent = """{"run_id":"$id","parent_session_id":"parent","child_session_id":"child",
+                "state":"completed","label":"local","created_at":12,"duration_ms":200,"result_preview":"short"}"""
+            f.answer(first, """{"runs":[$agent],"next_cursor":"opaque+/="}""")
+            fun current() = f.source.activities.value as? ActivityState.Loaded
+            waitUntil { current()?.runs?.size == 1 }
+            val row = current()!!.runs.single()
+            assertNull(row.run.resultPreview)
+            assertTrue(f.frames("subagent/get").isEmpty())
+            val inspect = async { f.source.inspect(row) }
+            val get = f.frame("subagent/get")
+            assertEquals("\"$id\"", json(requestOf(get).second)["run_id"].toString())
+            f.answer(get, agent)
+            assertEquals("short", inspect.await()?.resultPreview)
+            val wrong = async { f.source.inspect(row) }
+            f.answer(f.frame("subagent/get", 1), agent.replace("\"child\"", "\"other\""))
+            assertNull(wrong.await())
+            val move = launch { f.source.move(row.grant, true) }
+            val second = f.frame("subagent/list", 1)
+            assertEquals("\"opaque+/=\"", json(requestOf(second).second)["cursor"].toString())
+            f.answer(second, """{"runs":[$agent],"next_cursor":"opaque+/="}""")
+            move.join()
+            val page = assertNotNull(current())
+            assertEquals(2, page.page)
+            assertFalse(page.hasMore)
+            assertNotSame(row.grant, page.grant)
+            assertNull(f.source.inspect(row))
+            assertTrue(f.frames("task/cancel").isEmpty())
+            assertTrue(f.frames("ui/attach").isEmpty())
+            assertEquals(2, f.frames("subagent/get").size)
+        } finally { f.close() }
+    }
+
+    @Test fun recentIsExactlyTheLatestFiftyTerminalStatesNotAllTasks() = runBlocking {
+        val f = Fixture()
+        try {
+            f.show(this)
+            f.tab.cancelAndJoin()
+            f.tab = launch { f.source.whileVisible(ActivityView.RECENT) }
+            val list = f.frame("task/list", 1)
+            val params = json(requestOf(list).second)
+            assertEquals("50", params["limit"].toString())
+            assertEquals("""["completed","failed","cancelled"]""", params["states"].toString())
+            assertNull(params["order"])
+            f.answer(list, """{"tasks":[{"task_id":"done","state":"completed"}],"next_cursor":"old"}""")
+            waitUntil { f.entry()?.id == "done" }
+            val page = assertIs<ActivityState.Loaded>(f.source.activities.value)
+            assertFalse(page.hasMore)
+            assertNull(f.source.reviewCancel(assertNotNull(f.entry())))
+            assertTrue(f.source.hideRecent(page))
+            assertFalse(f.source.hideRecent(page))
+            assertEquals(1, assertIs<ActivityState.Loaded>(f.source.activities.value).hiddenCount)
+            assertNull(f.entry())
+            assertEquals(2, f.frames("task/list").size)
+            val read = launch { f.source.refresh() }
+            val rows = """{"tasks":[{"task_id":"new","state":"failed"},{"task_id":"done","state":"completed"}]}"""
+            f.answer(f.frame("task/list", 2), rows)
+            read.join()
+            assertEquals("new", f.entry()?.id)
+            assertFalse(f.source.hideRecent(page))
+            val second = assertIs<ActivityState.Loaded>(f.source.activities.value)
+            val restore = launch { f.source.restoreRecent(second) }
+            f.answer(f.frame("task/list", 3), rows)
+            restore.join()
+            val restored = assertIs<ActivityState.Loaded>(f.source.activities.value)
+            assertEquals(listOf("new", "done"), restored.entries.map { it.id })
+            assertEquals(0, restored.hiddenCount)
+            assertTrue(f.wire.record.all { requestOf(it).first == "task/list" })
+        } finally { f.close() }
+    }
+
+    @Test fun sessionRunPanelDoesNotReplaceTaskReadsOrShowAnotherParentsRuns() = runBlocking {
+        val f = Fixture()
+        try {
+            val row = f.show(this)
+            val local = RealActivitySource(RealCoreLink(f.session), runParent = "parent")
+            val panel = launch { local.whileVisible(ActivityView.RUNS) }
+            try {
+                val query = f.frame("subagent/list")
+                assertEquals(kotlinx.serialization.json.JsonPrimitive("parent"), json(requestOf(query).second)["session_id"])
+                val id = "run_" + "c".repeat(32)
+                val foreign = """{"run_id":"$id","parent_session_id":"foreign","state":"completed",
+                    "label":"local","created_at":12,"duration_ms":200}"""
+                f.answer(query, """{"runs":[$foreign]}""")
+                waitUntil { local.activities.value is ActivityState.Failed }
+                assertNotNull(f.source.reviewCancel(row))
+                assertEquals(1, f.frames("task/list").size)
+                assertTrue(f.frames("subagent/get").isEmpty())
+                assertTrue(f.frames("ui/attach").isEmpty())
+            } finally { panel.cancelAndJoin() }
+            assertTrue(f.source.isCurrent(assertNotNull(row.grant)))
+        } finally { f.close() }
     }
 }

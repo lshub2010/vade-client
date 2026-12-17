@@ -263,7 +263,11 @@ internal class WorkspaceIntake(
     fun dismissFailure() { failure = null }
 
     fun select(selection: WorkspaceSelection? = null) {
-        if (owner.isDisposed) return
+        if (!owner.allowsChanges) return
+        if (!owner.canStageFiles) {
+            failure = "请等待本次附件发送完成后再添加。"
+            return
+        }
         if (preparing != null) {
             failure = "请等待现有选择处理完成，再添加新附件。"
             return
@@ -303,6 +307,7 @@ internal class WorkspaceIntake(
 @Composable
 internal fun rememberWorkspaceIntake(
     owner: ChatState?, attachments: WorkspaceAttachments?, active: Boolean,
+    listenToWindowDrop: Boolean = true,
 ): WorkspaceIntake? {
     if (owner == null || attachments?.available != true || !active) return null
     return key(owner, attachments) {
@@ -313,9 +318,9 @@ internal fun rememberWorkspaceIntake(
             if (over) delay(200)
             intake.hovering = over
         }
-        DisposableEffect(intake) {
-            val unsubscribe = attachments.picker?.observe({ intake.select(it) }, { over = it })
-            onDispose { unsubscribe?.invoke() }
+        DisposableEffect(intake, listenToWindowDrop) {
+            val unsubscribe = if (listenToWindowDrop) attachments.picker?.observe({ intake.select(it) }, { over = it }) else null
+            onDispose { unsubscribe?.invoke(); over = false; intake.hovering = false }
         }
         intake
     }

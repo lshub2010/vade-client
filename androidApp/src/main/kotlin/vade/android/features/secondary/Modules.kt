@@ -8,35 +8,43 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import java.util.UUID
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeout
+import vade.ui.pages.modules.phonePages
+import vade.ui.pages.modules.verifiedPhonePage
+import vade.ui.pages.modules.isPhoneLinkCurrent
 import vade.android.design.glass.VadeSwitchRow
 import vade.android.design.tokens.VadeDesign
 import vade.android.design.glass.VadeLiquidButton
 import vade.ui.module.*
+import vade.ui.navigation.GuardInboundRoute
 import vade.ui.protocol.*
 
-private data class Route(val moduleId: String, val instanceId: String, val pageId: String)
+private data class LoadedPage(val root: PageNode, val state: kotlinx.serialization.json.JsonObject?)
 private data class Request(val description: String, val invoke: suspend () -> String)
-private data class Offered(val params: ToolCallParams, val approval: ApprovalOffer)
 
 internal fun approvalMatches(params: ToolCallParams, offer: ApprovalOffer, now: Long): Boolean =
-    params.callId?.isNotBlank() == true && params.approvalId == offer.requestId && offer.requestId.isNotBlank() &&
-        params.tool == offer.tool && params.args == offer.args && (offer.expiresAt?.let { it > now } == true)
+    matchesPageApproval(params, offer, now)
 
 internal fun UiModulePage.supported() = version in 1..ModulePageParser.SUPPORTED_PAGE_VERSION
 
 @Composable internal fun Modules(client: VadeClient, sessionId: String?, inbox: SecondaryInbox,
-                                onOpenSession: ((String) -> Unit)?, go: (Destination) -> Unit) {
+                                onOpenSession: ((String) -> Unit)?, onSettings: (String) -> Unit,
+                                initial: ModulePageKey?, leave: () -> Unit) {
     var refresh by remember { mutableIntStateOf(0) }
-    val routes = remember { mutableStateListOf<Route>() }
+    val routes = remember(initial) { mutableStateListOf<ModulePageKey>().apply { initial?.let { add(it) } } }
     val route = routes.lastOrNull()
-    val back: () -> Unit = { if (routes.isNotEmpty()) routes.removeAt(routes.lastIndex) }
+    val back: () -> Unit = {
+        if (routes.size == 1 && initial != null) leave()
+        else if (routes.isNotEmpty()) routes.removeAt(routes.lastIndex)
+    }
     BackHandler(routes.isNotEmpty(), back)
     Actions {
-        if (route != null) VadeLiquidButton(onClick = back) { Text(if (routes.size > 1) "上一页" else "模块列表", color = VadeDesign.colors.textPrimary) }
+        if (route != null) VadeLiquidButton(onClick = back) { Text(if (routes.size > 1) "上一页" else if (initial != null) "返回能力" else "模块列表", color = VadeDesign.colors.textPrimary) }
         VadeLiquidButton(onClick = { refresh++ }) { Text("刷新", color = VadeDesign.colors.textPrimary) }
     }
-    Remote(inbox.moduleRevision to refresh, fetch = { client.uiModules() }) { manifest ->
+    Remote(inbox.moduleRevision to refresh, fetch = { withTimeout(5_000) { client.uiModules() } }) { manifest ->
         val modules = manifest.modules
+        val directory = remember(manifest) { manifest.phonePages() }
         if (route == null) {
             Hint("在线 ${modules.count { it.online }} / ${modules.size} · 清单版本 ${manifest.revision}")
             if (modules.isEmpty()) EmptyState("没有已注册的模块")
@@ -48,18 +56,19 @@ internal fun UiModulePage.supported() = version in 1..ModulePageParser.SUPPORTED
                     module.pages.filterNot { it.supported() }.forEach { page ->
                         Hint("「${page.title.ifBlank { page.id }}」需要页面版本 ${page.version}，当前客户端不支持。")
                     }
-                    module.pages.filter { it.supported() }.forEach { page ->
+                    directory[module].orEmpty().forEach { page ->
                         VadeLiquidButton(enabled = module.online, onClick = {
-                            routes.add(Route(module.moduleId, module.instanceId, page.id))
+                            routes.add(ModulePageKey(module.moduleId, module.instanceId, page.id))
                         }) { Text(page.title.ifBlank { page.id }) }
                     }
                 }
             }
         } else {
-            val module = modules.find { it.moduleId == route.moduleId && it.instanceId == route.instanceId }
-            val page = module?.pages?.find { it.id == route.pageId }
-            if (module == null || !module.online || page == null) Hint("模块离线或已撤回此页面。")
-            else if (!page.supported()) Hint("此页面已更新到不支持的版本。")
+            val module = modules.singleOrNull { it.moduleId == route.moduleId && it.instanceId == route.instanceId }
+            val available = module?.let { directory[it] }.orEmpty()
+            val page = available.singleOrNull { it.id == route.pageId }
+            if (initial != null && !manifest.isPhoneLinkCurrent(initial)) Hint("原页面已离线、撤回或不再唯一。")
+            else if (module == null || !module.online || page == null) Hint("模块离线或已撤回此页面。")
             else key(route, page.version) {
                 Hint((listOf(module.displayName ?: module.moduleId) + routes.dropLast(1).map { crumb ->
                     module.pages.find { it.id == crumb.pageId }?.title ?: crumb.pageId
@@ -69,12 +78,20 @@ internal fun UiModulePage.supported() = version in 1..ModulePageParser.SUPPORTED
                 if (sessionId == null) Hint("请先打开会话，才能提交消息。")
                 val source = remember(client) { RealModulePageSource(client) }
                 val ids = module.pages.map { it.id }.toSet()
-                Remote(route, fetch = { source.fetchPage(module.moduleId, module.instanceId, page.id, ids).root }) { root ->
-                    ModuleBody(client, sessionId, module, page, source, root) { target ->
+                Remote(route, fetch = {
+                    withTimeout(5_000) {
+                        val body = client.uiPageGet(PageGetParams(module.moduleId, module.instanceId, page.id))
+                        val root = verifiedPhonePage(module, page, body)
+                        val first = if (referencesPageState(root))
+                            source.fetchState(module.moduleId, module.instanceId, page.id) else null
+                        LoadedPage(root, first)
+                    }
+                }) { loaded ->
+                    ModuleBody(client, sessionId, module, page, source, loaded) { target ->
                         when (target) {
                             is NavigateTarget.ModulePage -> when {
                                 target.pageId !in ids -> "未声明此页面。"
-                                module.pages.none { it.id == target.pageId && it.supported() } -> "此页面版本不受支持。"
+                                available.none { it.id == target.pageId } -> "此页面版本不受支持。"
                                 routes.size >= 3 -> "已到页面嵌套上限，请先返回。"
                                 else -> { routes.add(route.copy(pageId = target.pageId)); null }
                             }
@@ -84,12 +101,7 @@ internal fun UiModulePage.supported() = version in 1..ModulePageParser.SUPPORTED
                                 else { onOpenSession(id); null }
                             }
                             is NavigateTarget.Settings -> {
-                                go(when (target.tab) {
-                                    "models" -> Destination.Models
-                                    "devices" -> Destination.Devices
-                                    "about" -> Destination.About
-                                    else -> Destination.Settings
-                                })
+                                onSettings(target.tab)
                                 null
                             }
                         }
@@ -109,20 +121,26 @@ private fun toolResult(result: ToolCallResult): String = when (result.statusEnum
 
 @Composable private fun ModuleBody(client: VadeClient, sessionId: String?, module: UiModuleEntry,
                                    page: UiModulePage, source: RealModulePageSource,
-                                   root: PageNode, navigate: (NavigateTarget) -> String?) {
+                                   loaded: LoadedPage, navigate: (NavigateTarget) -> String?) {
+    val root = loaded.root
     val op = rememberMutation()
     val inputs = remember { mutableStateMapOf<String, String>() }
-    var confirmation by remember { mutableStateOf<Request?>(null) }
-    var offered by remember { mutableStateOf<Offered?>(null) }
+    var confirmation by remember(client, sessionId, module, page) { mutableStateOf<Request?>(null) }
+    var offered by remember(client, sessionId, module, page) { mutableStateOf<PageReview?>(null) }
     var note by remember { mutableStateOf<String?>(null) }
-    var state by remember { mutableStateOf<kotlinx.serialization.json.JsonObject?>(null) }
+    var state by remember(loaded) { mutableStateOf(loaded.state) }
     var error by remember { mutableStateOf<UserIssue?>(null) }
     var attempt by remember { mutableIntStateOf(0) }
+    GuardInboundRoute { inputs.isNotEmpty() || confirmation != null || offered != null || op.working }
     val dynamic = remember(root) { referencesPageState(root) }
-    LaunchedEffect(dynamic, attempt, op.revision) {
+    LaunchedEffect(loaded, attempt, op.revision) {
+        if (dynamic && attempt == 0 && op.revision == 0) {
+            if (page.refreshS <= 0) return@LaunchedEffect
+            delay(page.refreshS.coerceAtLeast(5) * 1000L)
+        }
         if (dynamic) while (true) {
             try {
-                state = source.fetchState(module.moduleId, module.instanceId, page.id)
+                state = withTimeout(5_000) { source.fetchState(module.moduleId, module.instanceId, page.id) }
                 error = null
             } catch (e: Exception) {
                 error = issue(e)
@@ -157,6 +175,7 @@ private fun toolResult(result: ToolCallResult): String = when (result.statusEnum
                     val params = SubmitParams(sessionId, UUID.randomUUID().toString(), parts.map { ContentPart.TextPart(it) })
                     confirmation = Request("发送至会话 $sessionId\n" + parts.joinToString("\n")) {
                         val result = client.uiSubmit(params)
+                        if (result.turnId.isBlank() || result.queuePos < 0) throw UserIssue("未收到可核对的会话回执。")
                         "已提交 · ${result.turnId}"
                     }
                 }
@@ -167,15 +186,16 @@ private fun toolResult(result: ToolCallResult): String = when (result.statusEnum
                 else {
                     val params = ToolCallParams(module.moduleId, module.instanceId, page.id, action.tool,
                         args, UUID.randomUUID().toString(), sessionId)
-                    confirmation = Request(listOfNotNull("工具：${action.tool}", args.toString(), action.confirmText).joinToString("\n")) {
-                        val result = client.uiToolCall(params)
+                    val token = client.currentApprovalLease(sessionId)
+                    confirmation = Request(listOfNotNull("工具：" + params.moduleId + "/" + params.tool,
+                        "完整参数：" + args, action.confirmText).joinToString("\n")) {
+                        if (token !== client.currentApprovalLease(sessionId)) throw UserIssue("会话已更换，请重新确认。")
+                        val result = if (token != null) client.uiToolCallAuthorized(params, token)
+                            else client.uiToolCall(params)
                         if (result.statusEnum == ToolCallStatus.APPROVAL_REQUIRED) {
-                            val offer = result.approval ?: throw UserIssue("审批信息不完整。")
-                            val next = params.copy(callId = result.callId, approvalId = offer.requestId)
-                            if (!approvalMatches(next, offer, System.currentTimeMillis())) throw UserIssue("审批已过期或参数不匹配。")
-                            offered = Offered(next, offer)
+                            offered = PageReview.from(client, token, params, result)
                             "内核要求单独授权。"
-                        } else toolResult(result)
+                        } else toolResult(verifiedPageResult(result, params.clientCallId))
                     }
                 }
             }
@@ -191,14 +211,24 @@ private fun toolResult(result: ToolCallResult): String = when (result.statusEnum
             op.run(request.invoke)
         }
     }
-    offered?.let { (params, offer) ->
-        Confirm("批准本次工具调用？", listOfNotNull(params.tool, params.args.toString(), offer.risk).joinToString("\n"),
-            "仅批准这一次", { offered = null; note = "未授权，已取消本次调用。" }) {
+    offered?.let { review ->
+        LaunchedEffect(review) {
+            while (review.current()) delay(300)
+            if (offered === review) { offered = null; note = "审批已失效，请重新发起。" }
+        }
+        fun respond(decision: ApprovalDecision) {
+            if (offered !== review) return
             offered = null
             op.run {
-                if (!approvalMatches(params, offer, System.currentTimeMillis())) throw UserIssue("审批已过期。")
-                toolResult(client.uiToolCall(params))
+                val receipt = review.decide(decision)
+                if (receipt != null) toolResult(receipt) else "已拒绝，本次工具未执行。"
             }
+        }
+        review.details()?.let { details ->
+            Confirm("批准本次工具调用？", details, "仅批准这一次",
+                dismiss = { if (offered === review) offered = null },
+                decline = { respond(ApprovalDecision.DENY) },
+                accept = { respond(ApprovalDecision.APPROVE) })
         }
     }
 }
@@ -232,7 +262,7 @@ private fun toolResult(result: ToolCallResult): String = when (result.statusEnum
                 onClick = { part.action?.let(perform) }) { Text(part.text, color = VadeDesign.colors.onAccent) }
             is ResolvedComponent.TextField -> Column(verticalArrangement = Arrangement.spacedBy(VadeDesign.spacing.space4)) {
                 TextField(
-                    part.value, { value -> part.inputId?.let { input(it, value.take(part.maxLength)) } },
+                    part.value, { value -> part.inputId?.let { input(it, boundedModuleInput(value, part.maxLength)) } },
                     label = part.label?.takeIf { it.isNotBlank() } ?: part.placeholder.orEmpty(),
                     useLabelAsPlaceholder = part.label.isNullOrBlank(),
                     singleLine = !part.multiline, enabled = !busy && part.enabled && part.inputId != null,

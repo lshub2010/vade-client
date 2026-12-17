@@ -1,5 +1,14 @@
 package vade.android.integration
 
+import vade.noise.PairingDrafts
+
+import vade.noise.DraftCipher
+import vade.noise.DraftProof
+import vade.noise.SealedRows
+import vade.ui.chat.ChatState
+import vade.ui.chat.ChatTurnGateway
+import vade.ui.chat.InMemoryTurnGateway
+import vade.ui.chat.PendingAttachment
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -54,6 +63,40 @@ class PairingDraftsTest {
         assertNull(cipher().read("vade.draft.$sid"))
         assertEquals(1, rows.data.size)
         b2.finish()
+    }
+
+    @Test fun unsentFileReceiptsNeedTheSameCredentialAndCannotResumeARead() = runBlocking {
+        val real = object : ChatTurnGateway by InMemoryTurnGateway() { override val synthetic = false }
+        val original = owner()
+        assertTrue(original.prepare(sid))
+        val state = ChatState(sid, turns = real, drafts = original.store)
+        assertNotNull(state.stageUpload(PendingAttachment("private-pick.txt", "text/plain", 17)))
+        state.dispose()
+        original.finish()
+        assertEquals(1, rows.data.size)
+        assertFalse(rows.data.toString().contains("private-pick.txt"))
+        assertFalse(rows.data.toString().contains(sid))
+
+        val other = owner(cookie("test-pair-B"))
+        assertTrue(other.prepare(sid))
+        val foreign = ChatState(sid, turns = real, drafts = other.store)
+        assertTrue(foreign.staged.isEmpty())
+        foreign.dispose()
+        other.finish()
+
+        val back = owner()
+        assertTrue(back.prepare(sid))
+        val restored = ChatState(sid, turns = real, drafts = back.store)
+        val chip = restored.staged.single()
+        assertEquals("private-pick.txt", chip.attachment.fileName)
+        assertTrue(chip.requiresSelection)
+        assertNull(chip.pending)
+        assertNull(chip.uploadId)
+        assertNull(restored.submit())
+        restored.removeStaged(chip.attachment.fileId)
+        restored.dispose()
+        back.finish()
+        assertTrue(rows.data.isEmpty())
     }
 
     @Test fun identityIncludesBothPeersTransportHostPortAndSession() {

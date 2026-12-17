@@ -3,15 +3,13 @@ package vade.ui.pages.activity
 import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.delay
 import vade.ui.protocol.TaskLogTailResult
+import vade.ui.subagent.SubagentRunView
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * 活动页的数据缝（第 4B 棒定义形状，不接真 core）。
- *
- * 页面只认 [ActivityState] 这一个状态流。真源接线（第 5 棒）时让数据层实现
- * [ActivitySource]（`turn.*` / `tool.*` / `subagent.*` 事件折成时间线行），页面一行不用改。
+ * 活动页只读一个状态流。任务和独立子代理运行记录有各自的查询与身份，不能互作 ID。
  *
  * 四态互斥，与 `pages/sessions/SessionsSource` 同一口径：
  *
@@ -36,8 +34,40 @@ interface ActivitySource {
     /** Active tab only. Real sources release their cursor scope as the tab leaves composition. */
     suspend fun whileVisible() { refresh() }
 
+    /** View changes dispose the old connection grant and all page cursors. */
+    val views: Boolean get() = false
+    val lastView: ActivityView get() = ActivityView.TASKS
+    suspend fun whileVisible(view: ActivityView) { whileVisible() }
+    suspend fun move(grant: ActivityGrant, forward: Boolean) {}
+    fun isCurrent(grant: ActivityGrant): Boolean = false
+    suspend fun inspect(run: ActivityRun): SubagentRunView? = null
+    fun reviewCancel(entry: ActivityEntry): CancelTask? = null
+    suspend fun cancel(request: CancelTask): String? = null
+    /** Visibility only. Neither method deletes server history or task output. */
+    fun hideRecent(page: ActivityState.Loaded): Boolean = false
+    suspend fun restoreRecent(page: ActivityState.Loaded) {}
+
     /** Read-only, explicitly opened task. Null = stale grant or source without a log channel. */
     suspend fun logTail(entry: ActivityEntry, cursor: String?): TaskLogTailResult? = null
+}
+
+enum class ActivityView(val label: String, internal val states: List<String>? = null) {
+    TASKS("全部任务"),
+    LIVE("进行中", listOf("queued", "running", "waiting_approval", "cancelling")),
+    RECENT("最近结束", listOf("completed", "failed", "cancelled")),
+    RUNS("子代理运行"),
+}
+
+/** A run is not a task. Keep the preview out of the list, and never call task/cancel with a run ID. */
+data class ActivityRun internal constructor(val grant: ActivityGrant, val run: SubagentRunView) {
+    val clock = if (run.state == vade.ui.subagent.SubagentState.RUNNING ||
+        run.state == vade.ui.subagent.SubagentState.SPAWNED) ActivityElapsed(run.durationMs) else null
+}
+
+/** One explicit confirmation bound to a single live row. Never persist or replay. */
+class CancelTask internal constructor(internal val entry: ActivityEntry) {
+    internal var used = false
+    val question: String get() = "取消任务「${entry.title}」？子任务也可能受影响。已完成的操作不会撤销。"
 }
 
 /** Opaque lifetime identity; not an access token and never persisted or sent to Core. */
@@ -96,6 +126,11 @@ data class ActivityEntry(
     val progressPct: Int? = null,
     val logAvailable: Boolean = false,
     val grant: ActivityGrant? = null,
+    val sessionId: String? = null,
+    val childSessionId: String? = null,
+    val cancellable: Boolean = false,
+    val startedAt: Long? = null,
+    val clock: ActivityElapsed? = null,
 )
 
 /** 活动时间线的状态。 */
@@ -105,7 +140,15 @@ sealed interface ActivityState {
     data object Loading : ActivityState
 
     /** 读到了。 */
-    data class Loaded(val entries: List<ActivityEntry>) : ActivityState
+    data class Loaded(
+        val entries: List<ActivityEntry>,
+        val runs: List<ActivityRun> = emptyList(),
+        val view: ActivityView = ActivityView.TASKS,
+        val page: Int = 1,
+        val hasMore: Boolean = false,
+        val grant: ActivityGrant? = null,
+        val hiddenCount: Int = 0,
+    ) : ActivityState
 
     /** 读到了，答案是空（core 真的没有活动记录）。 */
     data object Empty : ActivityState

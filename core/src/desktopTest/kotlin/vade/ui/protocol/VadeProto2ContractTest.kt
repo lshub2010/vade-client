@@ -243,6 +243,34 @@ class VadeProto2ContractTest {
     }
 
     @Test
+    fun closeIsDistinctFromArchiveAndRequiresAConfirmedTerminalResult() {
+        val factory = FakeTransportFactory()
+        val client = testClient(factory)
+        val transport = connectAndAwait(client, factory)
+        runBlocking {
+            try {
+                val call = async { client.sessionClose(SessionCloseParams("s1")) }
+                val frame = transport.awaitSent()
+                assertEquals("session/close", requestOf(frame).first)
+                assertEquals("""{"session_id":"s1"}""", requestOf(frame).second)
+                transport.push(responseFrame(idOf(frame), """{"ok":true,"state":"closed"}"""))
+                assertEquals(SessionCloseResult(true, "closed"), withTimeout(5000) { call.await() })
+                assertTrue("s1" in client.closedSessions.value)
+                assertEquals(VadeErrorCodes.READ_ONLY_SESSION, assertFailsWith<VadeException> {
+                    client.sessionModelSet(SessionModelSetParams("s1", Optional.Null))
+                }.code)
+                assertFailsWith<VadeException> { SessionCloseParams(" ").toJson() }
+                assertEquals("""{"session_id":"s1","csrf":"fixture"}""", SessionCloseParams("s1").toJson("fixture").toString())
+                for (result in listOf("""{"ok":false,"state":"closed"}""", """{"ok":true}""", """{"ok":true,"state":"open"}""")) {
+                    assertFailsWith<PayloadDecodeException> {
+                        SessionCloseResult.fromJson(VadeJson.default.parseToJsonElement(result) as JsonObject)
+                    }
+                }
+            } finally { client.close() }
+        }
+    }
+
+    @Test
     fun sessionArchiveRoundTripCarriesRequiredArchivedFlag() {
         val factory = FakeTransportFactory()
         val client = testClient(factory)

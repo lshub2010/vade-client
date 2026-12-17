@@ -31,6 +31,11 @@ interface ChatTurnGateway {
      */
     fun transcript(): ChatTranscriptSource? = null
 
+    /** No demo or partial adapter can silently pretend to have closed a real session. */
+    val supportsClose: Boolean get() = false
+    fun sessionModels(sessionId: String): SessionModels? = null
+    suspend fun closeSession(sessionId: String): Unit = throw IllegalStateException("session/close unavailable")
+
     /**
      * `message/edit_resubmit` — [messageId] MUST be the **original** user message id
      * (rows are immutable: core appends a NEW user message and points the old one at it;

@@ -88,10 +88,23 @@ fun SessionDetailPage(
     onCompose: (() -> Unit)? = null,
     onRetry: (() -> Unit)? = null,
     onOpenList: (() -> Unit)? = null,
+    externalChatRuntime: Boolean = false,
+    showDesktopActions: Boolean = false,
 ) {
     val ready = state as? SessionDetailState.Ready
     Box(modifier.fillMaxSize().background(VadeDesign.colors.background)) {
         Column(Modifier.fillMaxSize().padding(contentPadding)) {
+            if (showDesktopActions && ready != null) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(ready.session.title, Modifier.weight(1f), style = VadeDesign.typography.subtitle,
+                        color = VadeDesign.colors.onSurface, maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    SessionMore(ready.session, detail = true)
+                }
+            }
             if (showHeader) {
                 GlassTopBar(
                     title = ready?.session?.title ?: DETAIL_TITLE,
@@ -137,6 +150,7 @@ fun SessionDetailPage(
                         state = chat,
                         modifier = Modifier.fillMaxSize(),
                         connected = connected,
+                        externalRuntime = externalChatRuntime,
                     )
                 } else {
                     when (state) {

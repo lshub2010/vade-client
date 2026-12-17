@@ -149,6 +149,8 @@ data class SessionItem(
     val groupId: String? = null,
     /** 本地新建、尚未被权威列表接管的占位行。 */
     val isDraft: Boolean = false,
+    /** Terminal transcript lifecycle is independent of archive/pin status. */
+    val closed: Boolean = false,
 )
 
 /** 「未分组」兜底桶的 id / 标题（列表页与菜单共用这一份）。 */

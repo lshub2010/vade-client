@@ -39,7 +39,10 @@ class DraftStore(
     private val debounceMs: Long = DEFAULT_DEBOUNCE_MS,
     /** 防抖协程的作用域；默认一个进程级 Default 作用域（写盘不占 UI 线程）。 */
     private val scope: CoroutineScope = WriterScope,
+    /** Explicit, pairing-bound encrypted rows only. Unavailable on the browser. */
+    sealedFileRows: PreferenceStore? = null,
 ) {
+    internal val files = DraftFiles(sealedFileRows)
 
     private val drafts = HashMap<String, String>()
 
@@ -76,6 +79,8 @@ class DraftStore(
             clear(sessionId)
             return
         }
+        // A second pane may receive focus before the first one's debounce expires.
+        if (pendingSessionId != null && pendingSessionId != sessionId) flush()
         known += sessionId
         drafts[sessionId] = text
         if (store == null) return
@@ -104,6 +109,12 @@ class DraftStore(
         store?.let { runCatching { it.write(key(sessionId), null) } }
     }
 
+    /** Only after the matching, explicitly confirmed Core deletion succeeded. */
+    fun forgetDeletedSession(sessionId: String) {
+        clear(sessionId)
+        files.clear(sessionId)
+    }
+
     /** 把防抖窗口里的写入**立刻**落盘（失焦 / 页面销毁）。没有待写内容时是 no-op。 */
     fun flush() {
         val sessionId = pendingSessionId ?: return
@@ -123,15 +134,23 @@ class DraftStore(
 
     /** 清空全部会话的草稿（含落盘值）—— 只给测试 / 整机重置用。 */
     fun clearAll() {
+        val targets = known.toList()
+        targets.forEach(files::clear)
+        forgetMemory()
+        store?.let { target ->
+            targets.forEach { sessionId -> runCatching { target.write(key(sessionId), null) } }
+        }
+    }
+
+    /** A login ended. Never delete another user's encrypted drafts on disk. */
+    fun forgetMemory() {
         pendingGeneration += 1
         pendingJob?.cancel()
         pendingJob = null
         pendingSessionId = null
         pendingText = ""
         drafts.clear()
-        store?.let { target ->
-            known.forEach { sessionId -> runCatching { target.write(key(sessionId), null) } }
-        }
+        files.forget()
         known.clear()
     }
 
@@ -157,6 +176,9 @@ class DraftStore(
         const val DEFAULT_DEBOUNCE_MS: Long = 500L
 
         private const val KEY_PREFIX: String = "vade.draft."
+
+        /** Separate row namespace so arbitrary user text is never decoded as a list of files. */
+        fun filesKey(sessionId: String): String = "vade.draft-files.v1.$sessionId"
 
         /**
          * 防抖协程的作用域：进程级、不占 UI 线程。写盘是 fire-and-forget，失败已经由

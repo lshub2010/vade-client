@@ -1,6 +1,7 @@
 package vade.ui.protocol
 
 import io.ktor.client.HttpClient
+import kotlinx.coroutines.cancel
 import io.ktor.client.plugins.websocket.webSocketSession
 import io.ktor.client.request.delete
 import io.ktor.client.request.header
@@ -30,6 +31,9 @@ import kotlin.concurrent.Volatile
  * client through an in-memory implementation of this interface.
  */
 interface VadeTransport {
+    /** True only on the established, peer-key-verified IK socket. Not an approval grant. */
+    val verifiedNativePeer: Boolean get() = false
+
     /** Frames from the core. Completes when the transport closes (then [VadeClient] reconnects). */
     val incoming: Flow<String>
 
@@ -63,6 +67,12 @@ interface VadeTransportFactory {
      * factory，于是重连**不再**兑换一次性码（码已经被消费）。
      */
     val sessionCookie: String? get() = null
+
+    /** A POST would overwrite the same browser cookie that a subsequent DELETE revokes. */
+    val requiresDisconnectBeforePairing: Boolean get() = false
+
+    /** A double-submit proof for this page's own cookie only. Not an authentication token. */
+    fun browserSubmissionProof(): String? = null
 
     /** Open a new transport. Throws on failure; the client treats any throw as "retry later". */
     suspend fun connect(): VadeTransport
@@ -124,6 +134,29 @@ fun parseSessionToken(body: String): String? {
 class BrowserCookieUnavailableException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
 /**
+ * Same-origin browser tabs share the HttpOnly cookie. Bind the *readable* companion
+ * proof once to a single pairing, never adopt a later tab's replacement or a missing
+ * value. Never persist this object or put it in a diagnostic.
+ */
+internal class BrowserCookieLease(private val current: () -> String?) {
+    private var original: String? = null
+    private var attempted = false
+
+    fun bind() {
+        if (!attempted) {
+            attempted = true
+            original = current()?.takeIf { it.isNotBlank() }
+        }
+    }
+
+    fun proof(): String? = original?.takeIf { it == current() }
+    fun retire() {
+        attempted = true
+        original = null
+    }
+}
+
+/**
  * Browser-session transport factory (RFC-0004 §8.2, the "pairing" path).
  *
  * 1. `POST /ui/session` with `{pair_code, client_name}` — mints the `__Host-ac_ui`
@@ -134,11 +167,9 @@ class BrowserCookieUnavailableException(message: String, cause: Throwable? = nul
  *
  * ## Two credential channels, one session (T5/D8)
  *
- * A JVM/Android engine reads `Set-Cookie` and uses it directly. A browser (wasm)
- * cannot: `Set-Cookie` is a forbidden response header. So the request opts in with
- * `x-vade-session-token: 1` and the core — only for an allowlisted browser Origin —
- * mirrors the same token in the JSON body. The value is the *same* session row, so
- * `DELETE /ui/session` revokes it exactly like the cookie.
+ * A JVM/Android engine reads `Set-Cookie` and uses it directly, with support for
+ * the legacy body fallback. A browser (wasm) never asks Core to make the HttpOnly
+ * credential script-readable. Only the companion CSRF proof lives in memory.
  *
  * If neither channel yields a value (an older core, or a response the browser was
  * allowed to receive but could not read), this factory does **not** throw: the
@@ -180,8 +211,14 @@ class KtorTransportFactory(
     private var disposed = false
 
     private val bootstrapMutex = Mutex()
+    private val lease = if (platformOwnsSessionCookie) BrowserCookieLease { sameOriginSessionProof(config) } else null
 
-    override val isUsable: Boolean get() = !disposed
+    override fun browserSubmissionProof(): String? = if (disposed) null else lease?.proof()
+    override val isUsable: Boolean get() = !disposed &&
+        (lease == null || !browserManagedCookie || browserSubmissionProof() != null)
+
+    override val requiresDisconnectBeforePairing: Boolean
+        get() = platformOwnsSessionCookie || browserManagedCookie
 
     override val sessionCookie: String?
         get() = cookieHeader?.substringAfter("=", "")?.takeIf { it.isNotEmpty() }
@@ -194,13 +231,13 @@ class KtorTransportFactory(
             )
         }
         val cookie = ensureSessionCookie()
+        if (lease != null && browserSubmissionProof() == null)
+            throw BrowserCookieUnavailableException("Browser pairing is missing or has changed on this site.")
         val session = try {
             client.webSocketSession {
                 url(websocketUrl())
-                if (cookie != null) {
-                    // The JS engine may refuse custom headers on the upgrade — a browser
-                    // carries cookies itself, so a refusal there is harmless; on JVM the
-                    // header is the whole authentication.
+                if (cookie != null && !platformOwnsSessionCookie) {
+                    // The browser carries its own HttpOnly cookie. Native engines need this header.
                     runCatching { header(HttpHeaders.Cookie, cookie) }
                 }
             }
@@ -230,11 +267,16 @@ class KtorTransportFactory(
             }
             throw t
         }
+        if (lease != null && browserSubmissionProof() == null) {
+            session.cancel()
+            throw BrowserCookieUnavailableException("Browser pairing changed while connecting.")
+        }
         return KtorVadeTransport(session)
     }
 
     override suspend fun dispose() {
         disposed = true
+        lease?.retire()
         client.close()
     }
 
@@ -272,21 +314,15 @@ class KtorTransportFactory(
      */
     override suspend fun revokeSession() {
         val cookie = cookieHeader
-        if (cookie == null) {
-            if (!browserManagedCookie) return
-            val response = client.delete { url(httpUrl() + "/ui/session") }
-            if (response.status.value !in 200..299) {
-                throw VadeException(
-                    code = VadeErrorCodes.AUTH_FAILED,
-                    message = "DELETE /ui/session failed with HTTP ${response.status.value}: " +
-                        response.bodyAsText().take(200),
-                )
-            }
-            return
-        }
+        if (cookie == null && !browserManagedCookie) return
+        // An older tab must not revoke a newer login. The header also protects
+        // the interval between checking the cookie jar and Core receiving DELETE.
+        val proof = if (lease == null) null else browserSubmissionProof()
+            ?: throw VadeException(VadeErrorCodes.ORIGIN_MISMATCH, "Browser pairing changed on this site.")
         val response = client.delete {
             url(httpUrl() + "/ui/session")
-            header(HttpHeaders.Cookie, cookie)
+            if (proof != null) header("x-vade-csrf", proof)
+            if (cookie != null && !platformOwnsSessionCookie) header(HttpHeaders.Cookie, cookie)
         }
         if (response.status.value !in 200..299) {
             throw VadeException(
@@ -297,6 +333,8 @@ class KtorTransportFactory(
         }
         // 到这里 core 已经确认吊销：本机再留着这张 cookie 只会冒充登录态。
         cookieHeader = null
+        browserManagedCookie = false
+        lease?.retire()
     }
 
     private suspend fun ensureCookie(): String? = bootstrapMutex.withLock {
@@ -307,9 +345,8 @@ class KtorTransportFactory(
             val response = client.post {
                 url(httpUrl() + "/ui/session")
                 contentType(ContentType.Application.Json)
-                // T5 · 显式声明「本运行时读不到 Set-Cookie」。core 只在 Origin 也通过
-                // 闸门时才把同一个 token 放进 body；原生客户端不带 Origin，永远走 cookie。
-                header(SESSION_TOKEN_HEADER, "1")
+                // No script-readable copy of the HttpOnly cookie in the Web client.
+                if (lease == null) header(SESSION_TOKEN_HEADER, "1")
                 setBody(
                     """{"pair_code":${jsonString(config.browserSession!!.pairCode)},""" +
                         """"client_name":${jsonString(config.clientName)}}""",
@@ -327,6 +364,11 @@ class KtorTransportFactory(
                     message = "POST /ui/session failed with HTTP ${response.status.value}: " +
                         (coreError?.second ?: body.take(200)),
                 )
+            }
+            if (lease != null) {
+                browserManagedCookie = true
+                lease.bind()
+                return@run null
             }
             val body = response.bodyAsText()
             // Cookie first: when the engine can read it, that is the credential the

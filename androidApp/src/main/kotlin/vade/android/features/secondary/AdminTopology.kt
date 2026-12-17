@@ -3,81 +3,20 @@ package vade.android.features.secondary
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.runtime.*
-import kotlinx.serialization.json.*
+import kotlinx.serialization.json.JsonObject
+import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Text
 import vade.android.design.glass.VadeLiquidTextButton
 import vade.android.design.tokens.VadeDesign
 import vade.android.integration.VadeConnection
-import vade.ui.admin.AdminClient
-import vade.ui.admin.AdminResult
+import vade.ui.admin.AdminNode
+import vade.ui.admin.NodeReview
+import vade.ui.admin.NodeDirectory
+import vade.ui.admin.parseNodeDirectory
 
-/** The read-only C-08 projection. No endpoint, auth_mode, tool names, transport or clocks. */
-internal data class NodeSummary(
-    val id: String, val label: String?, val kind: String, val roles: List<String>,
-    val status: String, val toolCount: Int?,
-)
-
-private fun JsonElement?.stringValue(): String? = (this as? JsonPrimitive)?.takeIf { it.isString }?.content
-
-private fun JsonElement?.displayName(): String? = stringValue()?.takeIf { value ->
-    value.length in 1..256 && value.isNotBlank() && value.none {
-        it.isISOControl() || it in '\u2028'..'\u202E' || it in '\u2066'..'\u2069'
-    }
-}
-
-internal fun parseAdminNodes(response: JsonObject): List<NodeSummary> {
-    fun invalid(): Nothing = throw UserIssue("无法核验节点列表，请刷新后重试。", retry = true)
-    val nodes = response["items"] as? JsonArray ?: invalid()
-    val seen = mutableSetOf<String>()
-    return nodes.map { raw ->
-        val node = raw as? JsonObject ?: invalid()
-        val id = node["id"].displayName()?.takeIf { seen.add(it) } ?: invalid()
-        val kind = when (node["kind"].stringValue()) {
-            "module" -> "模块"
-            "device" -> "设备"
-            else -> "类型未知"
-        }
-        val roles = (node["capabilities"] as? JsonArray).orEmpty().mapNotNull {
-            when (it.stringValue()) {
-                "tools" -> "工具"
-                "prompts" -> "提示词"
-                "events" -> "事件"
-                "model" -> "模型"
-                "memory" -> "记忆"
-                "bridge" -> "桥接"
-                else -> null
-            }
-        }.distinct()
-        // Only an unambiguous registry snapshot can establish availability.
-        val status = if (node["revoked"] != JsonPrimitive(false)) "状态未知" else when (node["state"].stringValue()) {
-            "online" -> "在线"
-            "offline" -> "离线"
-            else -> "状态未知"
-        }
-        val count = (node["tool_count"] as? JsonPrimitive)?.takeUnless { it.isString }
-            ?.intOrNull?.takeIf { it >= 0 }
-        NodeSummary(id, node["label"].displayName()?.takeUnless { it == id }, kind, roles, status, count)
-    }
-}
-
-internal suspend fun readAdminNodes(admin: AdminClient, isCurrent: () -> Boolean): List<NodeSummary> {
-    fun checkOwner() {
-        if (!isCurrent()) throw UserIssue("请核验当前管理登录后再查看节点。", auth = true)
-    }
-    checkOwner()
-    // The pinned resolver can renew on this explicit request. An expired
-    // in-memory token alone is not a lost enrollment.
-    val result = admin.get("/admin/api/nodes", JsonObject.serializer())
-    checkOwner()
-    return when (result) {
-        is AdminResult.Ok -> parseAdminNodes(result.value)
-        AdminResult.Unauthorized -> throw UserIssue("管理登录已失效，请重新验证。", auth = true)
-        AdminResult.Forbidden -> throw UserIssue("当前管理身份无权查看节点。")
-        AdminResult.NotImplemented -> throw UserIssue("当前内核不支持查看节点。")
-        is AdminResult.Failure -> throw UserIssue("无法读取节点，请检查管理面连接后重试。", retry = true)
-    }
-}
+internal fun parseAdminNodes(response: JsonObject): List<AdminNode> =
+    parseNodeDirectory(response) ?: throw UserIssue("无法核验节点列表，请刷新后重试。", retry = true)
 
 /** CurrentAdmin's exact API owner plus its pinned client. Never query the paired chat route. */
 @Composable
@@ -85,12 +24,13 @@ internal fun AdminTopology(connection: VadeConnection, go: (Destination) -> Unit
     val owner = connection.admin
     val client = connection.adminClient
     val state = connection.adminState
+    val access = owner?.nodeAccess
     key(owner, client) {
         var open by remember { mutableStateOf(false) }
-        var revision by remember { mutableIntStateOf(0) }
+        val scope = rememberCoroutineScope()
         Panel {
             Section("节点拓扑")
-            if (owner == null || client == null) {
+            if (owner == null || client == null || access == null) {
                 Hint(when {
                     state.busy -> "正在核验管理登录。"
                     state.indexUnreadable || state.canRetry -> state.message
@@ -98,15 +38,42 @@ internal fun AdminTopology(connection: VadeConnection, go: (Destination) -> Unit
                 })
                 if (!state.busy) VadeLiquidTextButton("管理登录", onClick = { go(Destination.Bind) })
             } else {
-                Hint("管理面返回的只读快照，不会自动刷新。")
-                VadeLiquidTextButton(if (open) "收起节点" else "查看节点", selected = open, onClick = { open = !open })
-                if (open) Remote(revision, go, fetch = {
-                    readAdminNodes(client) {
+                val model = remember(access) {
+                    NodeDirectory(access) {
                         connection.admin === owner && connection.adminClient === client &&
                             connection.adminOwner.state.value.client === client
                     }
-                }) { nodes ->
-                    TopologyRows(nodes) { revision++ }
+                }
+                DisposableEffect(model) { onDispose { model.dispose() } }
+                Hint("在线状态与管理开关相互独立。")
+                if (open) {
+                    LaunchedEffect(model) { model.watch() }
+                    Hint(if (model.live) "正在实时同步节点状态。" else "可手动刷新节点状态。")
+                }
+                VadeLiquidTextButton(if (open) "收起节点" else "查看节点",
+                    enabled = !model.busy, selected = open, onClick = {
+                        open = !open
+                        model.cancel()
+                        if (open) scope.launch { model.refresh() }
+                    })
+                if (open) {
+                    model.notice?.let { Hint(it) }
+                    if (model.busy) Hint("正在核验节点状态…")
+                    else if (model.question != null) {
+                        model.preview?.let { Hint(it.summary) }
+                        model.question.orEmpty().lines().chunked(8).forEach { Hint(it.joinToString("\n")) }
+                        val label = if (model.chosen?.permanent == true) "确认吊销全部已列绑定" else "确认变更"
+                        Actions {
+                            VadeLiquidTextButton(label, onClick = { scope.launch { model.confirm() } })
+                            VadeLiquidTextButton("取消", onClick = { model.cancel() })
+                        }
+                    } else if (model.preview != null) {
+                        model.preview?.let { TopologyReview(model, it) }
+                    } else if (model.hasSnapshot) {
+                        TopologyRows(model.rows, model.requiresPreview, { node ->
+                            scope.launch { model.review(node) }
+                        }) { scope.launch { model.refresh() } }
+                    } else VadeLiquidTextButton("刷新节点", onClick = { scope.launch { model.refresh() } })
                 }
             }
         }
@@ -114,7 +81,31 @@ internal fun AdminTopology(connection: VadeConnection, go: (Destination) -> Unit
 }
 
 @Composable
-private fun TopologyRows(nodes: List<NodeSummary>, refresh: () -> Unit) {
+private fun TopologyReview(model: NodeDirectory, preview: NodeReview) {
+    var page by remember(preview) { mutableIntStateOf(0) }
+    Hint(preview.id)
+    Hint(preview.summary)
+    Hint(preview.mode)
+    VadeLiquidTextButton("返回节点列表", onClick = { model.cancel() })
+    for (control in preview.controls)
+        VadeLiquidTextButton(control.label, onClick = { model.choose(control) })
+    val first = page * 4
+    if (preview.tools.isNotEmpty()) Hint("工具风险 · 第 ${first + 1}–${minOf(first + 4, preview.tools.size)} 个")
+    for (tool in preview.tools.drop(first).take(4)) {
+        Hint(tool.description)
+        Actions {
+            for (action in preview.actionsFor(tool))
+                VadeLiquidTextButton(action.label, onClick = { model.choose(action) })
+        }
+    }
+    Actions {
+        if (page > 0) VadeLiquidTextButton("上一组工具", onClick = { page-- })
+        if (first + 4 < preview.tools.size) VadeLiquidTextButton("下一组工具", onClick = { page++ })
+    }
+}
+
+@Composable
+private fun TopologyRows(nodes: List<AdminNode>, review: Boolean, propose: (AdminNode) -> Unit, refresh: () -> Unit) {
     val t = VadeDesign.tokens
     var page by remember(nodes) { mutableIntStateOf(0) }
     val size = 8
@@ -131,6 +122,12 @@ private fun TopologyRows(nodes: List<NodeSummary>, refresh: () -> Unit) {
                 if (node.label != null) Hint(node.id)
                 Text("${node.status} · ${node.kind} · " + (node.toolCount?.let { "$it 个工具" } ?: "工具数未知"),
                     style = t.typography.body, color = t.colors.textPrimary)
+                Hint(node.management)
+                node.enabled?.let { enabled ->
+                    val label = if (review) "查看影响与管理操作"
+                        else if (enabled) "停用此节点…" else "允许此节点重连…"
+                    VadeLiquidTextButton(label, onClick = { propose(node) })
+                }
                 Hint(if (node.roles.isEmpty()) "角色未提供" else "角色：" + node.roles.joinToString("、"))
             }
         }

@@ -65,18 +65,21 @@ class FakeMemorySourceTest {
     }
 
     @Test
-    fun promoteTurnsASessionMemoryGlobal() {
+    fun promoteOnlyConsumesAStagedCandidate() {
         val source = FakeMemorySource()
         val before = loaded(source)
         assertEquals(MemoryLayer.Session, before.byId("m2").layer)
-
-        // 原缺陷（第 6 棒报告记录）：三个写动作发射的是**旧快照**
-        // （`Loaded(_state.value.items)` 而不是更新后的 `items`），必须重读一次才看到新值。
-        // 父代理已改成统一走 publish()；这里**故意不 refresh**，钉住「写动作立即生效」。
-        runBlocking { source.promote("m2") }
+        assertEquals(MemoryStatus.Staging, before.byId("m3").status)
+        runBlocking {
+            source.promote("m2")
+            source.archive("m3", "未生效不可归档")
+            source.restore("m3")
+        }
+        assertEquals(before, source.memories.value)
+        runBlocking { source.promote("m3") }
         val after = assertIs<MemoryState.Loaded>(source.memories.value)
-        assertEquals(MemoryLayer.Global, after.byId("m2").layer)
-        assertEquals(MemoryStatus.Active, after.byId("m2").status, "promote 只改层级")
+        assertEquals(MemoryLayer.Global, after.byId("m3").layer)
+        assertEquals(MemoryStatus.Active, after.byId("m3").status)
     }
 
     @Test
@@ -93,10 +96,10 @@ class FakeMemorySourceTest {
         loaded(source)
         val before = source.memories.value
 
-        runBlocking { source.archive("m3", "   ") }
+        runBlocking { source.archive("m2", "   ") }
         assertEquals(before, source.memories.value, "空理由不发：core 侧 reason 必填")
 
-        runBlocking { source.archive("m3", "") }
+        runBlocking { source.archive("m2", "") }
         assertEquals(before, source.memories.value)
     }
 
@@ -105,10 +108,10 @@ class FakeMemorySourceTest {
         val source = FakeMemorySource()
         loaded(source)
         // 同 promote：不 refresh，钉住「归档立即生效」。
-        runBlocking { source.archive("m3", "内容已过期") }
+        runBlocking { source.archive("m2", "内容已过期") }
         assertEquals(
             MemoryStatus.Archived,
-            assertIs<MemoryState.Loaded>(source.memories.value).byId("m3").status,
+            assertIs<MemoryState.Loaded>(source.memories.value).byId("m2").status,
         )
     }
 
@@ -143,8 +146,8 @@ class FakeMemorySourceTest {
         val source = FakeMemorySource()
         loaded(source)
         runBlocking {
-            source.promote("m2")
-            source.archive("m3", "过期")
+            source.promote("m3")
+            source.archive("m2", "过期")
             source.restore("m6")
         }
         val state = assertIs<MemoryState.Loaded>(source.memories.value)

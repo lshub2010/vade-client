@@ -35,24 +35,6 @@ class AndroidAdminState internal constructor(
     }
 }
 
-class AdminCertificateReview internal constructor(internal val invite: BindUri, spki: ByteArray) {
-    val address = "https://${invite.host}"
-    val identityShort = invite.fp8
-    val hasInvitationPin = invite.tlsPin != null
-    private val verifiedKey = spki.copyOf()
-    internal val spki get() = verifiedKey.copyOf()
-    val leaf = adminSha256(verifiedKey)
-}
-
-class AdminIdentityReview internal constructor(internal val hello: NativeHello) {
-    val address = hello.peer.address
-    val identity = hello.peer.identity
-    val leaf = hello.peer.leaf
-    val firstSetup = hello.firstSetup
-    fun problem(password: String): String? = passwordProblem(password, firstSetup)
-    internal val consumed = AtomicBoolean()
-}
-
 /** Single-owner Android façade. No data-plane source, pairing store, draft vault or JS dependency. */
 class AndroidAdminOwner(context: Context) {
     private companion object {
@@ -70,6 +52,7 @@ class AndroidAdminOwner(context: Context) {
 
     private class Lease(val slot: AdminSlot, val grant: NativeAdminGrant) {
         val enabled = AtomicBoolean(true)
+        val accountLease = Any()
     }
 
     /** Called from the new Activity before a background restore can start. */
@@ -120,6 +103,7 @@ class AndroidAdminOwner(context: Context) {
             baseUrl = target.address,
             tokenProvider = ::token,
             http = PinnedAdminChannel.business(target) { isActive(owner) },
+            streamHttp = PinnedAdminChannel.nodeStream(target) { isActive(owner) },
             resolveForRequest = {
                 if (!isActive(owner)) null else token() ?: withContext(Dispatchers.IO) {
                     changes.withLock {
@@ -143,6 +127,7 @@ class AndroidAdminOwner(context: Context) {
                 }
             },
         )
+        api.skillInstall?.bindArchive(target, handle) { isActive(owner) && live.value.client === api }
         if (closed) { api.close(); return }
         lease = owner
         live.value = AndroidAdminState("硬件密钥已绑定", api, target.address, slot.device, canLogin = true)
@@ -159,7 +144,7 @@ class AndroidAdminOwner(context: Context) {
         val handle = try { own(slot) } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            val error = "原硬件密钥不可用。请先核对并撤销原设备登记，再停用本机身份重新绑定。"
+            val error = "无法核验原证书或硬件密钥。请检查证书有效期、主机名与设备状态，未替换已有登记。"
             show(error, slot, slots.pending != null, canLogin = true)
             return error
         }
@@ -174,7 +159,7 @@ class AndroidAdminOwner(context: Context) {
 
     private fun blocked(slot: AdminSlot, pending: Boolean, outcome: GrantOutcome): String {
         val message = when {
-            outcome == GrantOutcome.NotSent -> "尚未发送续期请求。请检查网络、系统信任的 HTTPS 证书与原证书指纹，再重试。"
+            outcome == GrantOutcome.NotSent -> "尚未发送续期请求。请检查网络、HTTPS 证书有效期与原证书指纹，再重试。"
             outcome == GrantOutcome.ClockCheckRequired -> "登录挑战有效期无法确认，未提交密码。请检查系统时间后再试。"
             pending -> "上次登记结果待核对。请先用同一设备密钥登录，避免重复占用设备名额。"
             outcome == GrantOutcome.InvalidRecord -> "本机凭据无法核验，请使用原设备密钥重新登录。"
@@ -202,6 +187,24 @@ class AndroidAdminOwner(context: Context) {
             }
             recover(slots)
         }
+    }
+
+    fun reviewAccount(expected: AdminClient, action: AdminAccountAction): AdminAccountReview? {
+        val bound = lease ?: return null
+        if (!isActive(bound) || live.value.client !== expected) return null
+        return bound.grant.review(bound.accountLease, action)
+    }
+
+    suspend fun confirmAccount(expected: AdminClient, request: AdminAccountRequest): String = action {
+        val bound = lease ?: return@action AccountResult.Stale.message
+        fun current() = isActive(bound) && live.value.client === expected
+        if (!current()) return@action AccountResult.Stale.message
+        val saved = index.read()
+        if (saved.pending != null || saved.active != bound.slot) return@action AccountResult.Stale.message
+        bound.grant.account(bound.accountLease, request, ::current) { message ->
+            // Drop this management client (including SSE), not the hardware key, slot or chat pairing.
+            if (current()) show(message, bound.slot, canLogin = true)
+        }.message
     }
 
     /** Must follow a native confirmation displaying the exact saved address and device. */

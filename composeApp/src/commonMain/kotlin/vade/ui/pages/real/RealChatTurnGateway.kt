@@ -62,14 +62,26 @@ import vade.ui.protocol.VadeException
  */
 class RealChatTurnGateway(
     private val session: RealSessionSource,
-) : ChatTurnGateway {
+    private val textOutbox: Boolean = session.config.tls && !session.config.allowInsecureTls &&
+        vade.ui.data.PairingRuntime.pairedFactory?.let(session::usesFactory) == true,
+) : ChatTurnGateway, vade.ui.chat.ReviewBoundApprovals by session {
 
     private val link = RealCoreLink(session)
 
     /** 与写通道同一条连接上的读通道（快照 + 原始事件流）。 */
-    private val chatTranscript: ChatTranscriptSource by lazy { RealChatTranscriptSource(link) }
+    private val chatTranscript: ChatTranscriptSource by lazy { RealChatTranscriptSource(link, textOutbox) }
 
     override fun transcript(): ChatTranscriptSource = chatTranscript
+
+    override val supportsClose: Boolean get() = true
+
+    override fun sessionModels(sessionId: String) =
+        vade.ui.chat.SessionModels(sessionId, session.observeEvents()) { session.client }
+
+    override suspend fun closeSession(sessionId: String) {
+        val client = session.client ?: throw VadeException(VadeErrorCodes.UNAVAILABLE, "当前连接不可用")
+        client.sessionClose(vade.ui.protocol.SessionCloseParams(sessionId))
+    }
 
     override suspend fun editResubmit(
         sessionId: String,

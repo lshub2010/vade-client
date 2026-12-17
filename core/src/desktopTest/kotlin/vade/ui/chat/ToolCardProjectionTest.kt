@@ -44,7 +44,17 @@ class ToolCardProjectionTest {
     /** 真通道替身（`synthetic` 默认 false = 真源）；记录 `approval/decide` 出网。 */
     private class ToolCardProbe(
         private val channel: ChatTranscriptSource? = null,
-    ) : ChatTurnGateway {
+    ) : ChatTurnGateway, ReviewBoundApprovals {
+        var lease: Any? = Any()
+        override fun eventApprovalLease(event: TurnApprovalRequired): Any? = lease
+        override fun currentApprovalLease(sessionId: String): Any? = lease.takeIf { sessionId == "s-real" }
+        override suspend fun decideReviewedApproval(
+            sessionId: String, requestId: String, decision: ApprovalDecision, scope: ApprovalScope, lease: Any,
+        ) {
+            check(currentApprovalLease(sessionId) === lease)
+            decideApproval(requestId, decision, scope)
+        }
+
 
         val decides = mutableListOf<String>()
 
@@ -347,7 +357,7 @@ class ToolCardProjectionTest {
         assertTrue(chat.hasPendingApproval)
 
         // 归位后既有读口语义不变：点击仍按 callId 走，出网带服务端 request_id
-        assertTrue(chat.decideApproval("call-1", Decision.Approve))
+        assertTrue(chat.decideApproval("call-1", Decision.Approve, chat.approvalReview("call-1")))
         assertEquals(listOf("req-9"), probe.decides, "approval/decide 恰好一次，request_id 是服务端的")
     }
 

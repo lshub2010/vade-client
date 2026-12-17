@@ -21,6 +21,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import vade.android.design.components.VadeAction
+import vade.android.design.components.VadeSegments
 import vade.android.design.tokens.VadeDesign
 import vade.android.design.glass.VadeLiquidButton
 import vade.android.integration.VadeConnection
@@ -34,6 +35,7 @@ import vade.ui.icon.VadeIcons
 import vade.ui.meta.MetaColors
 import vade.ui.pages.sessions.*
 import vade.ui.protocol.*
+import vade.ui.navigation.GuardInboundRoute
 
 private val LocalConversations = staticCompositionLocalOf<ConversationMemory> { error("No pairing") }
 
@@ -85,6 +87,7 @@ fun AndroidSessions(
         val workspace = connection.workspace
         val archived = workspace.tab == 2
         var prompt by remember { mutableStateOf<SessionPrompt?>(null) }
+        GuardInboundRoute { prompt != null }
         var revision by remember { mutableIntStateOf(0) }
         val activeState = workspace.lists[workspace.tab]
         val collapsed = workspace.collapsed
@@ -113,18 +116,9 @@ fun AndroidSessions(
         SessionListFrame(modifier.fillMaxSize().padding(top = insets.calculateTopPadding())) { stackTime ->
             Row(Modifier.fillMaxWidth().padding(horizontal = gap.space16, vertical = gap.space4),
                 verticalAlignment = Alignment.CenterVertically) {
-                val t = VadeDesign.tokens
-                TabRowWithContour(
-                    tabs = listOf("最近", "分组", "归档"),
-                    selectedTabIndex = workspace.tab,
-                    onTabSelected = { workspace.tab = it },
-                    modifier = Modifier.weight(1f), height = t.metrics.touchTargetMin,
-                    itemSpacing = t.spacing.space4, contentAlignment = Alignment.CenterStart,
-                    colors = TabRowDefaults.tabRowColors(
-                        backgroundColor = t.colors.surface, contentColor = t.colors.textSecondary,
-                        selectedBackgroundColor = t.colors.background, selectedContentColor = t.colors.accent,
-                    ),
-                )
+                VadeSegments(listOf("最近", "分组", "归档"), workspace.tab, Modifier.weight(1f)) {
+                    workspace.tab = it
+                }
                 if (workspace.tab == 1 && (state is SessionsState.Loaded || state == SessionsState.Empty)) VadeAction(VadeIcons.FolderPlus, "新建分组") { prompt = SessionPrompt.CreateGroup }
             }
             val bottom = insets.calculateBottomPadding() + gap.space16
@@ -299,7 +293,7 @@ private fun SessionEntry(
     val bottom = if (last) t.radii.lg else t.metrics.zero
     val shape = RoundedCornerShape(top, top, bottom, bottom)
     val locallyUnread = LocalConversations.current.marked(item.id)
-    val title = item.title.ifBlank { "未命名会话" }
+    val title = (if (item.closed) "已结束 · " else "") + item.title.ifBlank { "未命名会话" }
     Column(Modifier.fillMaxWidth().clip(shape).background(t.colors.surface)
         .background(if (active) t.colors.accent.copy(alpha = .09f) else Color.Transparent)
         .combinedClickable(onClick = { open(item) }, onLongClick = { manage(item) }, onLongClickLabel = "会话操作")

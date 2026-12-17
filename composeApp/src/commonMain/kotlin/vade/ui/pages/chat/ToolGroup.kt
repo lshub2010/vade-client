@@ -1,6 +1,5 @@
 package vade.ui.pages.chat
 
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -30,7 +29,6 @@ import vade.ui.chat.ToolRunState
 import vade.ui.ds.components.GlassSurface
 import vade.ui.ds.motion.VadeMotion
 import vade.ui.ds.motion.pressScale
-import vade.ui.ds.motion.rememberReducedMotion
 import vade.ui.ds.tokens.VadeDesign
 import vade.ui.icon.VadeIcon
 import vade.ui.icon.VadeIcons
@@ -131,16 +129,11 @@ internal fun toolGroupTitle(count: Int, failed: Int): String =
 @Composable
 internal fun ToolGroupRow(state: ChatState, group: ChatRowNode.ToolGroup) {
     val colors = VadeDesign.colors
-    val reduced = rememberReducedMotion()
     var expanded by remember(group.groupKey) { mutableStateOf(false) }
     val failed = group.failed > 0
     val tint = if (failed) colors.danger else colors.textSecondary
     val interaction = remember { MutableInteractionSource() }
-    val chevron by animateFloatAsState(
-        targetValue = if (expanded) 180f else 0f,
-        animationSpec = VadeMotion.tween(durationMs = if (reduced) 0 else VadeMotion.FastMs),
-        label = "toolGroupChevron",
-    )
+    val chevron by rememberExpansionAngle(expanded, VadeMotion.FastMs, "toolGroupChevron")
 
     Column(
         modifier = Modifier.fillMaxWidth(),

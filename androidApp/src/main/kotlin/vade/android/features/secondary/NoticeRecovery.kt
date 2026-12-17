@@ -1,9 +1,9 @@
 package vade.android.features.secondary
 
+import vade.noise.DraftCipher
 import java.security.MessageDigest
 import kotlinx.serialization.json.*
 import vade.ui.protocol.TaskListParams
-import vade.android.integration.DraftCipher
 import vade.ui.pages.profile.NotificationKind
 import vade.ui.protocol.TaskView
 

@@ -13,11 +13,17 @@ import vade.ui.pages.profile.NotificationKind
 class SecondaryTest {
     private val args = buildJsonObject { put("format", "plain") }
     private val params = ToolCallParams("module", "instance", "page", "read", args, "client",
-        callId = "call", approvalId = "request")
-    private val offer = ApprovalOffer("request", "read", args, "low", 5000L, null)
+        sessionId = "s", callId = "call", approvalId = "request")
+    private val offer = ApprovalOffer("request", "module/read", args, "high", 5000L,
+        "sha256:b584ec093d46c1568b82ac43b20f48d95407a77e74cc5b1a9b58df3405524297")
 
     @Test fun secondStageRequiresExactUnexpiredOffer() {
         assertTrue(approvalMatches(params, offer, 4999L))
+        assertFalse(approvalMatches(params, offer.copy(tool = "read"), 0L))
+        assertFalse(approvalMatches(params, offer.copy(tool = "wrong.module/read"), 0L))
+        assertFalse(approvalMatches(params, offer.copy(argsDigest = null), 0L))
+        assertFalse(approvalMatches(params, offer.copy(argsDigest = "sha256:bad"), 0L))
+        assertFalse(approvalMatches(params.copy(sessionId = null), offer, 0L))
         assertFalse(approvalMatches(params, offer, 5000L))
         assertFalse(approvalMatches(params, offer.copy(expiresAt = null), 0L))
         assertFalse(approvalMatches(params.copy(callId = null), offer, 0L))
@@ -62,24 +68,17 @@ class SecondaryTest {
         assertEquals("正在连接", connectionTitle(false, false, RealSessionState.Connecting, false))
     }
 
-    @Test fun approvalRequiresLiveMatchingRequestAndWaitsForResolved() {
-        val backend = InMemoryPreferenceBackend()
-        val inbox = SecondaryInbox(backend)
-        val now = System.currentTimeMillis()
-        val request = TurnApprovalRequiredPayload("turn", "req", "read", args, "low",
-            now + 60_000, "s", null, null, null)
-        inbox.receive(TurnApprovalRequired(1, false, request))
+    @Test fun approvalListHasNoArgumentsOrGrantAndObservesServerLifetime() {
+        val inbox = SecondaryInbox(InMemoryPreferenceBackend())
+        val deadline = System.currentTimeMillis() + 60_000
+        val signal = ApprovalNotice("session", "turn", "private-id", deadline)
+        inbox.approvals = listOf(signal)
         assertEquals(1, inbox.activityCount)
-        assertTrue(inbox.awaiting(request, now))
-        assertFalse(inbox.awaiting(request.copy(tool = "changed"), now))
-        assertFalse(inbox.awaiting(request, request.expiresAt))
-        inbox.submitted["req"] = ApprovalDecision.APPROVE
-        assertFalse(inbox.awaiting(request, now))
-        assertTrue(inbox.approvals.containsKey("req"))
-        inbox.receive(TurnApprovalResolved(2, false, TurnApprovalResolvedPayload("other", "req",
-            "deny", "admin", "once", "failed", null, null, null, null)))
-        assertTrue(inbox.approvals.isEmpty())
-        assertTrue(inbox.submitted.isEmpty())
+        assertFalse(signal.toString().contains("private-id"))
+        assertTrue(signal.expired(deadline))
+        assertTrue(signal.expired(deadline - 10))
+        assertEquals(1, inbox.activityCount) // local timeout is not a terminal decision
+        inbox.approvals = emptyList()
         assertEquals(0, inbox.activityCount)
     }
 
@@ -87,16 +86,15 @@ class SecondaryTest {
         val backend = InMemoryPreferenceBackend()
         val inbox = SecondaryInbox(backend)
         val deadline = System.currentTimeMillis() + 60_000
-        val request = TurnApprovalRequiredPayload("turn", "req", "read", args, "low", deadline, null, null, null, null)
-        inbox.receive(TurnApprovalRequired(1, false, request, "event-session"))
-        assertEquals("event-session", inbox.approvals["req"]?.sessionId)
+        inbox.approvals = listOf(ApprovalNotice("event-session", "turn", "req", deadline))
+        assertEquals("event-session", inbox.approvals.single().sessionId)
         inbox.setNotification(NotificationKind.Approval, false)
         assertEquals(0, inbox.activityCount)
         assertFalse(SecondaryInbox(backend).notificationEnabled(NotificationKind.Approval))
         assertEquals(1, inbox.approvals.size)
         inbox.setNotification(NotificationKind.Approval, true)
         assertEquals(1, inbox.activityCount)
-        inbox.expire(deadline)
+        inbox.approvals = emptyList()
         assertEquals(0, inbox.activityCount)
         assertEquals(0L, remainingSeconds(deadline, deadline))
         assertEquals(1L, remainingSeconds(deadline, deadline - 1L))

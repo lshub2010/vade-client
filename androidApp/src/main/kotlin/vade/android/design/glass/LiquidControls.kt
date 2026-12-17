@@ -28,6 +28,8 @@ import kotlinx.coroutines.flow.filterIsInstance
 import top.yukonga.miuix.kmp.basic.Text
 import vade.android.design.motion.VadeMotion
 import vade.android.design.tokens.VadeDesign
+import vade.ui.ds.theme.LocalAppearance
+import vade.ui.ds.theme.Skin
 
 val LocalLiquidReducedMotion = staticCompositionLocalOf { false }
 internal val LocalBackdropWindow = staticCompositionLocalOf<View?> { null }
@@ -78,8 +80,9 @@ fun VadeLiquidButton(
     content: @Composable RowScope.() -> Unit,
 ) {
     val t = VadeDesign.tokens
-    val tier = vadeGlassTier()
-    val shape = CircleShape
+    val skin = LocalAppearance.current?.skin ?: Skin.Glass
+    val tier = if (skin == Skin.Glass) vadeGlassTier(LocalView.current.isHardwareAccelerated) else VadeGlassTier.Flat
+    val shape = if (skin == Skin.Glass) CircleShape else RoundedCornerShape(t.radii.md)
     val source = remember { MutableInteractionSource() }
     val focused by source.collectIsFocusedAsState()
     val colors = t.colors.buttonColors(
@@ -90,7 +93,7 @@ fun VadeLiquidButton(
         .then(if (selected != null) Modifier.semantics { this.selected = selected } else Modifier)
         .then(if (enabled && focused) Modifier.border(t.metrics.strokeBold, colors.ink, shape) else Modifier)
     CompositionLocalProvider(LocalContentColor provides colors.ink) {
-        if (tier != VadeGlassTier.Flat && LocalView.current.isHardwareAccelerated) {
+        if (tier == VadeGlassTier.Refraction) {
             LiquidButton(
                 onClick = onClick,
                 backdrop = controlBackdrop(),
@@ -98,7 +101,7 @@ fun VadeLiquidButton(
                 enabled = enabled,
                 interactionSource = source,
                 isInteractive = !LocalLiquidReducedMotion.current,
-                refraction = tier == VadeGlassTier.Refraction,
+                refraction = true,
                 tint = if (colors.emphasized) colors.fill else Color.Unspecified,
                 surfaceColor = colors.fill.copy(alpha = colors.opacity(t.glass)),
                 content = content,
@@ -107,7 +110,8 @@ fun VadeLiquidButton(
             Row(
                 target.clip(shape)
                     .vadeGlass(
-                        backdrop = null, shape = shape, tintColor = colors.fill,
+                        backdrop = if (tier == VadeGlassTier.Blur) controlBackdrop() else null,
+                        shape = shape, tintColor = colors.fill,
                         tintAlpha = if (colors.emphasized) 1f else t.glass.fallbackTintAlpha,
                     ).clickable(
                         enabled = enabled, role = Role.Button, onClick = onClick,
@@ -144,7 +148,8 @@ internal fun VadeLiquidTextButton(
 fun Modifier.vadeLiquidField(focused: Boolean = false): Modifier {
     val t = VadeDesign.tokens
     return vadeGlass(
-        backdrop = controlBackdrop(), shape = RoundedCornerShape(t.radii.lg),
+        backdrop = if ((LocalAppearance.current?.skin ?: Skin.Glass) == Skin.Glass) controlBackdrop() else null,
+        shape = RoundedCornerShape(t.radii.lg),
         tintColor = t.colors.surfaceElevated,
         borderColor = if (focused) t.colors.accent else t.colors.border,
         borderWidth = if (focused) t.metrics.strokeBold else t.metrics.strokeHairline,

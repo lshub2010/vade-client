@@ -30,6 +30,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
+import kotlinx.coroutines.flow.first
+import vade.ui.app.LocalWorkspaceNotices
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -82,7 +85,20 @@ fun ActivityPage(
     val scope = rememberCoroutineScope()
     val active = LocalWindowInfo.current.isWindowFocused
     var retryIndex by remember(source) { mutableStateOf(0) }
-    var expanded by remember(source) { mutableStateOf<String?>(null) }
+    var view by remember(source) { mutableStateOf(source.lastView) }
+    var expanded by remember(source, view) { mutableStateOf<String?>(null) }
+    var message by remember(source, view, active) { mutableStateOf<String?>(null) }
+    var cancelling by remember(source, view, active) { mutableStateOf(false) }
+    val confirm: (CancelTask) -> Unit = { request ->
+        if (active && !cancelling) {
+            cancelling = true
+            message = "正在提交取消请求…"
+            scope.launch {
+                try { message = source.cancel(request) ?: "任务或连接已改变，请重新核对。" }
+                finally { cancelling = false }
+            }
+        }
+    }
     val visibleIds by remember(listState) {
         derivedStateOf { listState.layoutInfo.visibleItemsInfo.map { it.key }.toSet() }
     }
@@ -92,8 +108,38 @@ fun ActivityPage(
     }
 
     // 首读：页面进来读一次（与 SessionsPage 的 `LaunchedEffect(source)` 同一条口径）。
-    LaunchedEffect(source, active, retryIndex) {
-        if (active) source.whileVisible()
+    LaunchedEffect(source, active, retryIndex, view) {
+        if (active) source.whileVisible(view)
+    }
+    val notices = LocalWorkspaceNotices.current
+    val jump = notices?.jump
+    LaunchedEffect(view) { listState.scrollToItem(0) }
+    LaunchedEffect(source, view, jump, active) {
+        if (!active || jump == null || notices == null || !source.views) return@LaunchedEffect
+        if (view != ActivityView.RECENT) {
+            view = ActivityView.RECENT
+            return@LaunchedEffect
+        }
+        // A notice is an untrusted lookup hint, not a row or an automatic log/attachment read.
+        source.refresh()
+        val page = source.activities.first {
+            it is ActivityState.Loaded && it.view == ActivityView.RECENT ||
+                it is ActivityState.Empty || it is ActivityState.Failed
+        } as? ActivityState.Loaded
+        if (notices.jump !== jump) return@LaunchedEffect
+        val index = page?.entries?.indexOfFirst { it.id == jump.id } ?: -1
+        if (index >= 0 && page?.grant?.let(source::isCurrent) == true) {
+            message = null
+            expanded = jump.id
+            withFrameNanos { }
+            if (notices.jump === jump && source.isCurrent(page.grant)) {
+                // This real, non-demo page has a filters row and summary before the tasks.
+                listState.scrollToItem(2 + index)
+            }
+        } else {
+            message = "这条任务不在最近 50 条中，或重读失败。请在全部任务中核对。"
+        }
+        notices.resolved(jump)
     }
     if (onScrollOffsetChange != null) {
         LaunchedEffect(listState, onScrollOffsetChange) {
@@ -118,22 +164,34 @@ fun ActivityPage(
             item(key = "fixture-note", contentType = "note") { PageFixtureNote() }
         }
 
+        if (source.views) {
+            item(key = "views") { ActivityFilters(view) { view = it } }
+            message?.let { note ->
+                item(key = "notice") { PageText(note, style = VadeDesign.typography.caption) }
+            }
+        }
         when (val current = state) {
             ActivityState.Loading -> item(key = "loading", contentType = "status") {
                 PageStatusCard(
                     icon = VadeIcons.Waiting,
                     title = "正在读取活动记录",
-                    body = "还没有结果。读取完成前不显示任何占位条目 ——「还没读到」不是「没有活动」。",
+                    body = "正在与 Core 同步。",
                 )
             }
 
             ActivityState.Empty -> item(key = "empty", contentType = "status") {
                 PageStatusCard(
                     icon = VadeIcons.Empty,
-                    title = "还没有活动记录",
+                    title = when (view) {
+                        ActivityView.RUNS -> "还没有子代理运行记录"
+                        ActivityView.LIVE -> "没有进行中的任务"
+                        ActivityView.RECENT -> "还没有已结束的任务"
+                        ActivityView.TASKS -> "还没有任务记录"
+                    },
                     actionLabel = if (!source.isFake) "刷新活动" else null,
                     onAction = if (!source.isFake) retry else null,
-                    body = "core 已成功返回，但时间线是空的。跑一次任务或调用一次工具后，记录会出现在这里。",
+                    body = if (view == ActivityView.RUNS) "子代理的独立运行记录会显示在这里。"
+                        else "可切换分类或刷新查看最新状态。",
                 )
             }
 
@@ -141,22 +199,25 @@ fun ActivityPage(
                 val retryable = current.retryable
                 PageStatusCard(
                     icon = if (retryable) VadeIcons.Failed else VadeIcons.Pending,
-                    title = if (retryable) "读取活动记录失败" else "core 不支持活动记录",
-                    body = if (retryable) {
-                        "${current.message}。点下面的按钮再读一次；还是失败就把这句原话一起报上来。"
-                    } else {
-                        "${current.message}。重试不会变好 —— 这个 core 版本还没有这条读取方法。"
-                    },
+                    title = "暂时无法读取活动记录",
+                    body = if (retryable) "请确认连接后重试。" else "请核对 Core 版本和当前连接的访问权限。",
                     tone = if (retryable) PageTone.Danger else PageTone.Warning,
                     actionLabel = if (retryable) "重试" else null,
                     onAction = if (retryable) retry else null,
                 )
             }
 
-            is ActivityState.Loaded -> {
+            is ActivityState.Loaded -> if (current.view == view) {
                 item(key = "summary", contentType = "summary") {
-                    ActivitySummary(counts = state.counts(), total = current.entries.size,
+                    ActivitySummary(view = view, counts = state.counts(),
+                        total = current.entries.size + current.runs.size,
                         refresh = if (!source.isFake) retry else null)
+                }
+                items(current.runs, key = { "run:" + it.run.runId }, contentType = { "run" }) { run ->
+                    val id = "run:" + run.run.runId
+                    ActivityRunCard(source, run, active && id in visibleIds, expanded == id) {
+                        expanded = if (expanded == id) null else id
+                    }
                 }
                 items(
                     items = current.entries,
@@ -166,18 +227,29 @@ fun ActivityPage(
                     ActivityRow(
                         entry = entry,
                         source = source,
+                        cancelling = cancelling,
+                        confirm = confirm,
                         visible = active && "task:" + entry.id in visibleIds,
                         expanded = entry.id == expanded,
-                        onToggle = { expanded = if (expanded == entry.id) null else entry.id },
+                        onToggle = {
+                            if (expanded != entry.id) notices?.read(entry.id)
+                            expanded = if (expanded == entry.id) null else entry.id
+                        },
                     )
                 }
-                item(key = "tail", contentType = "tail") {
-                    PageText(
-                        text = "时间线只列 core 真的发出过的事件；没有发生的事不会补一行占位。",
-                        modifier = Modifier.padding(top = VadeDesign.spacing.space8),
-                        style = VadeDesign.typography.micro,
-                        color = colors.textDisabled,
-                    )
+                if (current.view == ActivityView.RECENT && source.views) {
+                    item(key = "history-visibility") { RecentVisibility(source, current) }
+                }
+                item(key = "pager") {
+                    val grant = current.grant
+                    if (grant != null) ActivityPager(source, current) { forward ->
+                        if (active && !cancelling) scope.launch {
+                            expanded = null
+                            message = null
+                            source.move(grant, forward)
+                            listState.scrollToItem(0)
+                        }
+                    }
                 }
             }
         }
@@ -186,13 +258,13 @@ fun ActivityPage(
 
 /** 顶部汇总：每个状态一枚药丸，数量为 0 的不画（0 不是信息，是噪音）。 */
 @Composable
-private fun ActivitySummary(counts: Map<ActivityStatus, Int>, total: Int, refresh: (() -> Unit)?) {
+private fun ActivitySummary(view: ActivityView, counts: Map<ActivityStatus, Int>, total: Int, refresh: (() -> Unit)?) {
     Row(
         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = VadeDesign.spacing.space4),
         horizontalArrangement = Arrangement.spacedBy(VadeDesign.spacing.space8),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        PageSectionLabel(text = "最近活动（$total）")
+        PageSectionLabel(text = if (view == ActivityView.RECENT) "最近结束 · 最多 50 条（$total）" else "本页 $total 条")
         if (refresh != null) PageTextButton("刷新活动", refresh)
         for (status in ActivityStatus.entries) {
             val count = counts[status] ?: 0
@@ -213,6 +285,8 @@ private fun ActivitySummary(counts: Map<ActivityStatus, Int>, total: Int, refres
 private fun ActivityRow(
     entry: ActivityEntry,
     source: ActivitySource,
+    cancelling: Boolean,
+    confirm: (CancelTask) -> Unit,
     visible: Boolean,
     expanded: Boolean,
     onToggle: () -> Unit,
@@ -262,17 +336,20 @@ private fun ActivityRow(
                 PageChevron(expanded = expanded)
             }
 
+            val duration = observedElapsed(entry.clock, visible)?.let {
+                vade.ui.pages.real.durationLabel(it, running = true)
+            } ?: entry.durationLabel
             val meta = buildString {
                 entry.progressPct?.let { append("进度 $it%") }
-                if (entry.durationLabel.isNotBlank()) {
+                if (duration.isNotBlank()) {
                     if (isNotEmpty()) append(" · ")
-                    append(entry.durationLabel)
+                    append(duration)
                 }
                 if (entry.summary.isNotBlank()) {
                     if (isNotEmpty()) append(" · ")
                     append(entry.summary)
                 }
-                if (entry.timeLabel.isNotBlank()) {
+                if (entry.timeLabel.isNotBlank() && entry.clock == null) {
                     if (isNotEmpty()) append(" · ")
                     append(entry.timeLabel)
                 }
@@ -304,6 +381,7 @@ private fun ActivityRow(
                         color = colors.danger,
                     )
                 }
+                if (visible && source.views) TaskControls(source, entry, cancelling, confirm)
                 if (entry.logAvailable) ActivityLog(source, entry, visible)
                 if (entry.steps.isNotEmpty()) {
                     PageText(
@@ -343,7 +421,7 @@ private fun ActivityRow(
                     }
                 } else if (entry.failureReason == null && !entry.logAvailable) {
                     PageText(
-                        text = "这条记录只有汇总，没有更细的步骤 —— 真源没有给出，这里也不补。",
+                        text = "此任务没有可查看的步骤或日志。",
                         modifier = Modifier.padding(top = VadeDesign.spacing.space8),
                         style = VadeDesign.typography.micro,
                         color = colors.textDisabled,

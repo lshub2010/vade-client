@@ -10,6 +10,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LocalContentColor
 import vade.ui.ds.tokens.LocalVadeTokens as LocalLegacyTokens
 import vade.ui.ds.tokens.VadeTokens as LegacyTokens
+import vade.ui.ds.tokens.withSkin
+import vade.ui.ds.theme.AppearanceState
+import vade.ui.ds.theme.LocalAppearance
+import vade.ui.ds.theme.Skin
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
@@ -50,16 +54,19 @@ import vade.android.design.tokens.VadeTokens
 @Composable
 fun VadeTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
+    appearance: AppearanceState? = LocalAppearance.current,
     content: @Composable () -> Unit,
 ) {
-    val lightPalette = remember { VadeColors.light() }
-    val darkPalette = remember { VadeColors.dark() }
+    val skin = appearance?.skin ?: Skin.Glass
+    val light = remember(skin) { androidTokens(false, skin) }
+    val dark = remember(skin) { androidTokens(true, skin) }
+    val tokens = if (darkTheme) dark else light
 
-    val controller = remember(darkTheme) {
+    val controller = remember(darkTheme, skin) {
         ThemeController(
             colorSchemeMode = ColorSchemeMode.System,
-            lightColors = lightPalette.toMiuixColors(dark = false),
-            darkColors = darkPalette.toMiuixColors(dark = true),
+            lightColors = light.colors.toMiuixColors(dark = false),
+            darkColors = dark.colors.toMiuixColors(dark = true),
             isDark = darkTheme,
         )
     }
@@ -68,9 +75,8 @@ fun VadeTheme(
         controller = controller,
         textStyles = remember { defaultTextStyles() },
     ) {
-        val tokens = remember(darkTheme) { VadeTokens.of(darkTheme) }
         val c = tokens.colors
-        val scheme = remember(darkTheme) {
+        val scheme = remember(tokens) {
             (if (darkTheme) materialDark() else materialLight()).copy(
                 primary = c.accent, onPrimary = c.onAccent,
                 primaryContainer = c.accent.copy(alpha = .13f), onPrimaryContainer = c.accent,
@@ -107,7 +113,7 @@ fun VadeTheme(
         // Existing feature screens still consume their own composition local. Bridge the
         // semantic colours here so a user-selected dark theme survives an in-app handoff.
         val legacy = remember(tokens) {
-            val original = LegacyTokens.of(darkTheme)
+            val original = LegacyTokens.of(darkTheme).withSkin(skin)
             original.copy(colors = original.colors.copy(
                 background = c.background, onBackground = c.textPrimary,
                 surface = c.surface, surfaceElevated = c.surfaceElevated, onSurface = c.textPrimary,
@@ -118,6 +124,7 @@ fun VadeTheme(
         }
         MaterialTheme(colorScheme = scheme, typography = type, shapes = shapes) {
             CompositionLocalProvider(
+                LocalAppearance provides appearance,
                 LocalVadeTokens provides tokens, LocalLegacyTokens provides legacy,
                 LocalContentColor provides c.textPrimary,
                 content = content,
@@ -170,5 +177,31 @@ private fun VadeColors.toMiuixColors(dark: Boolean): Colors {
         disabledPrimaryButton = surfaceElevated,
         disabledOnPrimaryButton = textTertiary,
         disabledOnSurface = textTertiary,
+    )
+}
+
+/** Project the shared visual hierarchy without changing the Android hit targets or selector metrics. */
+internal fun androidTokens(dark: Boolean, skin: Skin): VadeTokens {
+    val base = VadeTokens.of(dark)
+    if (skin == Skin.Glass) return base
+    val style = LegacyTokens.of(dark).withSkin(skin)
+    return base.copy(
+        colors = base.colors.copy(
+            background = style.colors.background, surface = style.colors.surface,
+            surfaceElevated = style.colors.surfaceElevated, accent = style.colors.primary,
+            border = style.colors.divider,
+        ),
+        spacing = base.spacing.copy(
+            space12 = style.spacing.space12, space16 = style.spacing.space16, space20 = style.spacing.space20,
+        ),
+        radii = base.radii.copy(sm = style.radii.sm, md = style.radii.md, lg = style.radii.lg, xl = style.radii.xl),
+        typography = base.typography.copy(
+            title = style.typography.title, subtitle = style.typography.subtitle,
+            body = style.typography.body, caption = style.typography.caption,
+        ),
+        motion = base.motion.copy(
+            fastMs = style.motion.fastMs, standardMs = style.motion.standardMs,
+            enter = style.motion.enter, move = style.motion.move,
+        ),
     )
 }

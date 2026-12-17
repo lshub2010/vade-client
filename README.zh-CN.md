@@ -17,20 +17,20 @@
 
 ## 发布状态
 
-- **当前发布：`0.0.5-alpha`** —— [下载页](https://github.com/lshub2010/vade-client/releases/tag/v0.0.5-alpha)。下列产物由 CI 构建并挂在该 Release 上。
-- 唯一的版本源（[`gradle.properties`](gradle.properties) 里的 `vadeVersion`）是 `0.0.5-alpha`；Android 的 `versionName` 与 MSI 的 `packageVersion`（数字部分 `0.0.4`）都由它派生。
-- Android APK 由 `:composeApp:assembleDebug` 构建，使用 **debug 签名**（见[debug 签名说明](#debug-签名说明)）。
+- **最新已发布的预发行版：[`v0.2.0-beta.1`](https://github.com/lshub2010/vade-client/releases/tag/v0.2.0-beta.1)。** 安装该版时请使用与之配套的 Core。
+- **当前检出的是尚未发布的候选。** [`gradle.properties`](gradle.properties) 设置 `vadeVersion=0.8.0-beta`，拟用标签为 `v0.8.0-beta`。本地构建不代表已经发布。
+- 下方是 `0.0.5-alpha` 的历史下载，旧 APK 使用 [debug 签名](#debug-签名说明)。
 
 ## 三端状态
 
 | 平台 | 状态 | 说明 |
 |---|---|---|
-| Android | ✅ 可用 | minSdk 24，targetSdk 36，compileSdk 37。已在 API 30 真机与 API 37 模拟器上验证。 |
-| 桌面 · Windows | ✅ 可用 | 可用 MSI 安装器或免安装 zip（自带运行时）；也可用 `gradle :composeApp:run` 直接运行。 |
+| Android | 🟡 提供 APK 构建目标 | minSdk 24，targetSdk 36，compileSdk 37.2。候选版尚未验证真机安装和覆盖升级。 |
+| 桌面 · Windows | ✅ 支持 Windows 客户端 | 历史发布提供 MSI 或免安装 zip（自带运行时），不代表候选版已通过安装验收。 |
 | 桌面 · macOS / Linux | ⚠️ 未验证 | 源码与构建路径相同，但没有现成产物，也没有记录在案的验证结果。需自备 JDK 21 从源码构建。 |
-| Web · wasmJs | 🟡 能编译，CI 会打包静态站点 | 页面与 core 同源（或 Origin 在白名单）时可以完成首次配对；构建出的站点尚未在真实浏览器验证。 |
+| Web · wasmJs | 🟡 候选构建已在隔离的 Chromium 中验证，尚未发布 | 生产构建从匹配 Core 的 HTTPS 数据面同源加载，完成了配对和聊天；不代表托管发布版已验收。 |
 
-## 下载与安装（0.0.5-alpha）
+## 历史下载（0.0.5-alpha）
 
 发布页：**<https://github.com/lshub2010/vade-client/releases/tag/v0.0.5-alpha>**
 
@@ -39,14 +39,13 @@
 | `vade-ui-0.0.5-alpha-android.apk` | Android | 允许「未知来源」后侧载安装。 |
 | `vade-ui-0.0.5-alpha-windows-x64.msi` | Windows | 运行安装器。若某次发布没有 MSI（WiX 步骤允许失败），改用 zip。 |
 | `vade-ui-0.0.5-alpha-windows-x64.zip` | Windows | 解压到任意目录，运行 `vade-ui.exe`。自带 jlink 运行时，目标机器不需要 JDK。 |
-| `vade-ui-0.0.5-alpha-web.zip` | Web | 解压后用 HTTP 静态服务器托管该目录；不能直接以 `file://` 打开。 |
+| `vade-ui-0.0.5-alpha-web.zip` | Web | 历史压缩包。解压后通过静态服务器打开，不能直接使用 `file://`。当前源码的用法见下方 Web 说明。 |
 
 ### debug 签名说明
 
-APK 来自 `debug` 构建变体，本仓库没有配置 release 签名，因此它携带的是 Android **debug 密钥**：
+历史 APK 和候选版的 debug 构建仅供测试和侧载，不用于应用商店或正式分发。不同机器或 CI 构建的 debug APK 可能使用不同签名密钥。
 
-- 只适合测试与侧载，不要用于应用商店或正式分发；
-- debug 密钥不是稳定的发布密钥：不同机器或不同 CI 运行产出的 APK 可能不是同一把密钥。若 Android 在覆盖安装时报签名不一致，请先卸载旧版本。
+**Android 提示签名不一致时，请保留旧版，不要卸载。** [Android 更新规则](https://developer.android.com/google/play/app-updates)要求覆盖升级使用已核实匹配的签名，或由该 Android 版本认可的有效签名轮换记录。候选版尚无从旧 APK 覆盖升级的已验证路径。卸载会清掉本机应用数据，包括未发送的草稿和设置；全新安装不会自动恢复这些数据。需要测试全新安装时，请使用另一台设备或独立的 Android 系统；同一系统里的第二用户或工作资料不能用来并装不同签名的同包名 APK。
 
 ### Windows MSI 与 alpha 版本
 
@@ -54,25 +53,13 @@ APK 来自 `debug` 构建变体，本仓库没有配置 release 签名，因此�
 
 ## 连接 core
 
-客户端默认处于**假数据模式**：只显示本地示例数据，不发出任何网络请求，适合离线预览界面。要使用真实会话、模型、工具与审批，需要先启动 core，再把客户端指向它。
+要使用真实会话、模型和工具，请先启动 Core，再连接客户端。当前 Web 客户端默认打开连接页；附加 `?demo=1` 可预览本地示例，不会连接 Core。
 
 ### 1. 启动 core
 
-core 不在本仓库，请在 [lshub2010/Vade](https://github.com/lshub2010/Vade) 根目录运行：
+在受支持的 Linux 主机上运行配套的 [Vade Core](https://github.com/lshub2010/Vade)。从源码启动请查看对应版本 Core 仓库中的 `docs/QUICKSTART.md`；使用已核验的 Linux 压缩包请看 `docs/DEPLOYMENT.zh-CN.md`。
 
-```bash
-# Linux / macOS —— PYTHONPATH 里两处都必须有
-export PYTHONPATH="core:protocol/core/python"
-.venv/bin/python -m vade --config core.toml
-```
-
-```powershell
-# Windows —— 分隔符是分号
-$env:PYTHONPATH = "core;protocol/core/python"
-.venv\Scripts\python.exe -m vade --config core.toml
-```
-
-`PYTHONPATH` 必须同时包含 `core`（`vade` 包本身）与 `protocol/core/python`（原生 `vade_protocol` 绑定）。少了前者会报 `No module named vade`，少了后者会报 `protocol core python binding is not importable`。
+Windows 桌面客户端用于连接 Core，不支持在 Windows 上原生部署 Core。WSL2 或 Linux 虚拟机可作为 Linux 环境备选，但候选版尚未验收安装、本机端口转发及来宾系统重启后的重连。
 
 core 启动后会打印一行配对码，形如：
 
@@ -84,14 +71,14 @@ pair_code=茶源-45JV2U purpose=browser expires_in=600s
 
 ### 2. 让客户端连上 core
 
-三端使用同一组键：**`source`**、**`host`**、**`port`**、**`pair_code`**，区别只在传参方式。
+下面的原生端启动示例使用 **`source`**、**`host`**、**`port`**、**`pair_code`**。这些不是 Web 地址栏参数；Web 请按下文在页面内配对。
 
 | 键 | 是否必填 | 含义 |
 |---|---|---|
 | `source` | 否 | 只有精确值 `real` 才切到真实 core；缺省或其它值都保持假数据模式。 |
 | `host` | 否 | core 地址，默认 `127.0.0.1`。 |
 | `port` | 否 | core 端口，默认 `8443`；非空但格式非法时直接报错，不会静默回落到默认值。 |
-| `pair_code` | 实际必填 | 一次性配对码。不传时 WebSocket 升级会被当作设备 peer，客户端无法 attach。 |
+| `pair_code` | 使用配对码时必填 | 一次性配对码，不是设备密钥。 |
 
 **Android** —— 用 ADB 传 intent extras。键名是**裸键**（`source`，不是 `vade.source`）：
 
@@ -110,22 +97,16 @@ VADE_SOURCE=real VADE_HOST=192.168.1.10 VADE_PORT=8443 VADE_PAIR_CODE=ABCDEFGH .
 $env:VADE_SOURCE="real"; $env:VADE_HOST="192.168.1.10"; $env:VADE_PORT="8443"; $env:VADE_PAIR_CODE="ABCDEFGH"; .\vade-ui.exe
 ```
 
-**Web** —— URL 查询参数：
+**Web（当前源码）** —— 用 `gradle :composeApp:wasmJsBrowserDistribution` 构建。从与匹配 Core **数据面**相同的受信任 HTTPS 源托管产物（协议、主机、端口一致），不要从 `file://` 或独立管理站点加载。本地 HTTP 工具 [`tools/wasm-serve.py`](tools/wasm-serve.py) 只用于预览构建，不用于联机。
 
-```text
-http://localhost:8080/?source=real&host=192.168.1.10&port=8443&pair_code=ABCDEFGH
-```
-
-> Web 端会解析 `pair_code`，并在配对请求里带 `x-vade-session-token: 1`；页面 Origin 通过 core 闸门时，core 会把同一个会话 token 放进 JSON 响应体。页面必须与 core 同源（或 Origin 在白名单）；拿不到 body token 时仍会尝试浏览器托管的 cookie，失败时提示“浏览器没有保存会话”，而不是“码错”。
-
-也可以什么参数都不传：首次启动时会话列表顶部会出现一张配对卡，可在卡里填写 host、port 和一次性配对码；配对成功后客户端会按这个 core 重建真实数据源。桌面、Android 与同源 Web 页面都可以发起兑换。
+打开站点并核对地址，在**连接到 Core** 页面填入新的一次性浏览器配对码，点击**配对并连接**。连接目标就是当前站点，不要在地址栏里放配对码或其他凭据。浏览器托管会话 cookie；需要防护的请求还会附带页面的 CSRF 校验凭据。页面脚本拿不到会话 token。已连接时要重新配对，先在**我的 → 连接与更换 Core**里断开；重新加载页面需要重新配对。独立的浏览器管理站点保持只读，也不会授权聊天页。
 
 ### 3. 开始使用
 
-1. 点右上角 **✎**（手机）或按 **⌘N / Ctrl+N**（桌面）新建会话。会话是在 core 上真实创建的，不是本地草稿。
+1. 在工作区选择**新建会话**，桌面端也可以按 **⌘N / Ctrl+N**。会话在 Core 上创建，不是本地草稿。浏览器保留快捷键时，请用页面按钮。
 2. 在底部悬浮输入框输入，点右侧圆形按钮发送。
 3. 想换模型：点输入框右下角的**模型 chip**；面板里的刷新按钮会让 core 重新拉取上游 `/models` 列表（0.0.3）。
-4. 模型要执行高风险动作时会弹出**内联审批卡**：✓ 只允许这一次调用，✕ 拒绝。超时无人处理即拒绝（fail-closed，安全默认）。
+4. 工具调用需要审批时，请在已授权的原生设备上处理：✓ 只允许这一次调用，✕ 拒绝。浏览器不能批准。超时未处理则拒绝该调用。
 
 ## 功能概览
 
@@ -174,17 +155,17 @@ gradle :composeApp:compileKotlinWasmJs
 
 ## 数据与隐私
 
-- 配对码**只走内存**，不落盘、不进日志，并有专门的守卫测试盯着。例外是 Web 启动方式会把它放在 URL 查询参数里传输，在共用机器上请避免这种形式。
-- 鉴权 token 由 core 下发，客户端不打印、不上报。
+- Web 配对码只在你信任的站点表单中输入，不要放在 URL 里，也不要分享。
+- Web 会话 cookie 由 Core 下发、浏览器托管，页面脚本拿不到会话 token。
 - 假数据模式**不发出任何网络请求**。
 
 ## 已知限制
 
-1. **Web 首次配对要求同源页面。** 浏览器读不到 `Set-Cookie`，Web 构建会向 core 请求 body token；core 只在页面 Origin 与 `/ws` 通过同一闸门时返回。把 Web 静态站点与 core 放在同一 origin（或把页面 Origin 加进白名单）。构建出的站点尚未在真实浏览器验证。
+1. **Web 配对和聊天需要 Core 的 HTTPS 数据面同源。** 单独托管的静态预览不是联机客户端。不要用跨源托管代替同源部署，也不要为此放宽服务端校验。
 2. **会话中段没有连接状态指示。** 断线会自动重连（指数退避，上限 30 秒），但连接状态只在会话列表首次加载时显示。
 3. **同一会话在一条连接上可能 attach 两次。** 这是既有基线问题。正常使用基本无感，但长连接下事件可能被处理两次；重启客户端即可回收。
 
-**验证缺口。** macOS 与 Linux 桌面端未验证；Android 只在 API 30 真机与 API 37 模拟器上测试过，未覆盖更多机型。真实 core 的流式聊天链路（`ui/submit` / `turn.delta`）尚未在本仓库重新做端到端验证；协议层的 attach 与配对已有测试覆盖。
+**Web 验证缺口。** 尚未发布的候选已在隔离的 Chromium 环境通过静态托管、配对与重配、聊天与文件上传、同一登录内的草稿恢复和合成输入法事件测试。联机测试使用同源回环 HTTPS/WSS、匹配的 Core 和脚本模型。托管部署、Safari、操作系统的真实拼音输入法和最终发布 ZIP（含第三方元数据复核）不在这批测试范围内。见[客户端验收说明](docs/CLIENT-VERIFICATION.md)，了解测试范围、命令及各原生端单独的验收要求。
 
 ## 文档
 

@@ -9,7 +9,7 @@ import kotlinx.serialization.json.put
  * B1 · 管理面 API 的窄口。页面只认这个接口，不认 [AdminClient]，于是测试可以注入一个
  * 行为固定的假实现（`SkillsScreenStateTest` 就是这么做的），不需要起 socket。
  *
- * 技能预检仅上传明文 SKILL.md；不接受 URL、不保存令牌、不安装。
+ * 旧 previewSkill 仍只预检文本。只有固定签名设备的 skillInstall 可接受明确确认的待审提交。
  *
  * 所有方法都返回 [AdminResult]：401/403/501 是**状态**，不是异常；页面必须能分别渲染。
  */
@@ -17,6 +17,15 @@ interface AdminApi {
 
     /** 当前有没有可写凭据。`false` = 只读/未授权，页面必须在组合期就不渲染写按钮。 */
     val writable: Boolean
+
+    /** Do not forward via dynamic routes. Invite actions bind to a single native owner. */
+    val moduleInvites: ModuleInviteAccess? get() = null
+    val localModules: LocalModuleAccess? get() = null
+    val nodeAccess: NodeAccess? get() = null
+    val skillInstall: SkillInstallAccess? get() = null
+    val managementDevices: ManagementDeviceAccess? get() = null
+    val memoryInspection: MemoryInspection? get() = null
+    val policyAccess: PolicyAccess? get() = null
 
     // ---- 技能 ----
 
@@ -66,6 +75,13 @@ interface AdminApi {
 class HttpAdminApi(private val client: AdminClient) : AdminApi {
 
     override val writable: Boolean get() = client.hasToken
+    override val moduleInvites: ModuleInviteAccess? get() = client.moduleInvites
+    override val localModules: LocalModuleAccess? get() = client.localModules
+    override val nodeAccess: NodeAccess? get() = client.nodeAccess
+    override val skillInstall: SkillInstallAccess? get() = client.skillInstall
+    override val managementDevices: ManagementDeviceAccess? get() = client.managementDevices
+    override val memoryInspection: MemoryInspection? get() = client.memoryInspection
+    override val policyAccess: PolicyAccess? get() = client.policyAccess
 
     override suspend fun listSkills(): AdminResult<SkillList> =
         client.get("/admin/api/skills", SkillList.wireSerializer)

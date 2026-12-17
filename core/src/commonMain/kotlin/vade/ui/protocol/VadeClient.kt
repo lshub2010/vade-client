@@ -16,6 +16,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -25,6 +27,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -40,7 +43,10 @@ data class BrowserPairing(
     val pairCode: String,
     /** Free-form name, <=64 chars, shown in the admin device list. */
     val clientName: String = "vade-ui",
-)
+) {
+    // Pairing codes are single-use credentials, including inside config diagnostics.
+    override fun toString(): String = "BrowserPairing(<redacted>)"
+}
 
 /**
  * P0-1 · `__Host-ac_ui` 的**值**（不含头名）。单独一个类型只为一件事：`toString` 永远
@@ -48,7 +54,7 @@ data class BrowserPairing(
  *
  * 这个值会被塞进 [VadeClientConfig]，而配置是 data class —— 默认的 `toString()` 会把
  * cookie 原样打进日志/崩溃报告/测试输出。cookie 是**唯一**的长期凭据（配对码一次性、
- * 用完即焚），泄露它等于泄露这台 core 的完整 UI 权限（含 `approval/decide`）。
+ * 用完即焚），泄露它等于泄露该浏览器会话的 UI 权限，但不授予原生审批权。
  * 因此这里覆盖 `toString`，值只在需要发请求时通过 [value] 显式读取。
  */
 class SessionCookie(val value: String) {
@@ -183,6 +189,7 @@ enum class VadeMethod(val wire: String) {
     SESSION_RENAME("session/rename"),
     SESSION_PIN("session/pin"),
     SESSION_ARCHIVE("session/archive"),
+    SESSION_CLOSE("session/close"),
     SESSION_DELETE("session/delete"),
     SESSION_GROUP_LIST("session/group.list"),
     SESSION_GROUP_CREATE("session/group.create"),
@@ -300,6 +307,13 @@ class VadeClient(
      */
     internal fun transportIsPublished(): Boolean = transport != null
 
+    /** Read-only route decision from this exact connected socket; never expose the transport. */
+    fun routeConnectionCheck(): (() -> Boolean)? {
+        val opened = transport ?: return null
+        if (_state.value != VadeConnectionState.Connected || closed) return null
+        return { transport === opened && !closed && _state.value == VadeConnectionState.Connected }
+    }
+
     @Volatile
     private var closed = false
 
@@ -317,9 +331,72 @@ class VadeClient(
 
     private val sessionMutex = Mutex()
 
+    // Only a committed named attach may open this lane. Connected precedes auto-reattach.
+    private val attachedText = MutableStateFlow<TextAttachment?>(null)
+    val textAttachment: StateFlow<TextAttachment?> = attachedText.asStateFlow()
+    private var textRoute = Any()
+    private var requestTextOnResume = false
+    private fun textReply(obj: JsonObject): Boolean? =
+        if ("text_outbox_v1" !in obj) null else obj["text_outbox_v1"] == JsonPrimitive(true)
+
     // Draft RFC-0019. Reconnect remembers the request, never the grant. A grant is
     // published only after the latest attach commits on the socket that sent it.
+    // Only an explicitly enrolled native UI can receive this grant. Never export the
+    // wire lease to observers, DTOs, logs, or serialized chat history.
+    private class NativeGrant(val session: String, val socket: VadeTransport, val proof: String) {
+        val token = Any()
+    }
+    @Volatile private var activeGrant: NativeGrant? = null
+    private var requestNativeOnResume = false // guarded by sessionMutex
+    private val proofFormat = Regex("[0-9a-f]{32}")
+
+    private fun currentGrant(session: String?): NativeGrant? {
+        val grant = activeGrant ?: return null
+        return grant.takeIf {
+            !closed && grant.session == session && visibleSessionId == session && attachedSessionId == session &&
+                session !in terminal.value && grant.socket === transport && grant.socket.verifiedNativePeer &&
+                _state.value == VadeConnectionState.Connected
+        }
+    }
+
+    fun currentApprovalLease(session: String?): Any? = currentGrant(session)?.token
+
+    private fun checkedGrant(session: String?, token: Any): NativeGrant =
+        currentGrant(session)?.takeIf { it.token === token }
+            ?: throw VadeException(VadeErrorCodes.APPROVER_INVALID, "请在当前设备会话中重新审阅请求")
+
+    private fun grantedProof(o: JsonObject, session: String?): String? {
+        if (session.isNullOrBlank() || o["session_id"] != JsonPrimitive(session) ||
+            o["native_approval_v1"] != JsonPrimitive(true)) return null
+        val snapshot = o.obj("snapshot") ?: return null
+        val owner = snapshot.obj("session") ?: return null
+        val cursor = o.lngStrict("from_seq") ?: return null
+        if (cursor < 0 || snapshot.lngStrict("from_seq") != cursor || owner["id"] != JsonPrimitive(session) ||
+            owner["state"] != JsonPrimitive("open")) return null
+        return (o["approval_lease"] as? JsonPrimitive)
+            ?.takeIf { it.isString && proofFormat.matches(it.content) }?.content
+    }
+
     private var requestQuotesOnResume = false // guarded by sessionMutex
+    private var requestQueuedUserOnResume = false // guarded by sessionMutex
+    @Volatile private var queuedSession: String? = null
+    // A bounded reconnect snapshot is an alternative to replay, not another RPC.
+    // Do not cache one in a replaying flow across page or account changes.
+    private val resumed = MutableSharedFlow<AttachResult>()
+    internal val resumedSnapshots: SharedFlow<AttachResult> = resumed
+    // A terminal transcript stays closed across page navigation and socket reconnects.
+    // The client instance is replaced on a new login; no session ids go to preferences.
+    private val approvalFeed = ApprovalNotices()
+    val approvalNotices: StateFlow<List<ApprovalNotice>> = approvalFeed.rows
+    private val terminal = MutableStateFlow<Set<String>>(emptySet())
+    val closedSessions: StateFlow<Set<String>> = terminal.asStateFlow()
+    private fun markClosed(id: String) {
+        if (attachedText.value?.sessionId == id) attachedText.value = null
+        if (activeGrant?.session == id) activeGrant = null
+        approvalFeed.clear(id)
+        if (id.isNotBlank()) terminal.update { old -> if (id in old) old else old + id }
+    }
+
     private val activeQuotes = MutableStateFlow<String?>(null)
     internal val quoteSession: StateFlow<String?> = activeQuotes
 
@@ -362,7 +439,16 @@ class VadeClient(
 
     /** P1-1 · 单调 attach 序号：只有**最新**一次 attach 允许提交。 */
     private var attachTicket = 0L
-    private var latestAttachTicket = 0L
+    @Volatile private var latestAttachTicket = 0L
+    private var latestAttachTarget: String? = null
+    private var committedTicket = 0L
+    // An explicit detach is not a failed create; block resume until a fresh attach commits.
+    private var resumeBlockedFor: String? = null
+    // A restored backup may legitimately move the cursor backwards. Only watermarks
+    // acquired after THIS attach started may supersede its authoritative snapshot.
+    private var duringAttachCursor: Long? = null
+    private var cursorBeforeAttach = 0L
+    private var snapshotHeader: AttachResult.SnapshotHeader? = null
 
     /**
      * P0-3 · 每个会话**各自**的水位：`sessionId -> 已应用的最后一个 seq`。
@@ -423,8 +509,10 @@ class VadeClient(
      */
     suspend fun close() {
         if (closed) return
+        attachedText.value = null
         // C-06 · 关连接前摘 sink（单向下行，不等回包）。失败不阻塞关闭：socket 本来就要
         // 关，core 那边的 sink 会随连接死掉，这次 detach 只是让它在关之前先安静。
+        activeGrant = null
         val tracked = attachedSessionId
         if (tracked != null) {
             try {
@@ -434,9 +522,12 @@ class VadeClient(
             }
         }
         closed = true
+        activeGrant = null
         activeQuotes.value = null
+        queuedSession = null
         runCatching { transport?.close() }
         transport = null
+        catalog.value = null
         failPending(VadeException(VadeException.TRANSPORT_CLOSED_CODE, "client closed"))
         runnerMutex.withLock {
             runner?.cancel()
@@ -448,6 +539,25 @@ class VadeClient(
     }
 
     // ------------------------------------------------------------------ runner
+
+    private class ResumePlan(val target: String, val ticket: Long, val socket: VadeTransport)
+
+    /**
+     * Capture the old subscription BEFORE publishing Connected. A user can finish
+     * a fresh attach while the reader starts. Never reinterpret that new session
+     * as an old one to resume (which would immediately rotate its approval lease).
+     * The callback is one-shot by virtue of the ticket comparison under the lock.
+     */
+    internal suspend fun plannedReattach(next: VadeTransport): (suspend () -> Unit)? {
+        if (!config.autoReattach) return null
+        val plan = sessionMutex.withLock {
+            val tracked = attachedSessionId ?: return null
+            if (closed || tracked != visibleSessionId || attachInFlight.isNotEmpty() || createAttachInFlight > 0 ||
+                tracked == resumeBlockedFor) return null
+            ResumePlan(tracked, latestAttachTicket, next)
+        }
+        return { attachInternal(AttachParams(), resumePlan = plan); Unit }
+    }
 
     private suspend fun runLoop() {
         var attempt = 0
@@ -498,26 +608,35 @@ class VadeClient(
             // `if (transport === newTransport) transport = null`）先清 transport、状态要到
             // 下一轮才变成 Reconnecting/Closed，中间那段 rpc 会如实抛「transport is gone」。
             // 那个窗口是「连接真的没了」，与本 bug（状态撒谎说已连上）性质不同。
+            activeGrant = null
             activeQuotes.value = null
+            queuedSession = null
+            val resume = plannedReattach(newTransport)
+            attachedText.value = null
             transport = newTransport
+            catalog.value = CatalogOwner(newTransport)
             _state.value = VadeConnectionState.Connected
             val reader = scope.launch { readLoop(newTransport) }
             val keepalive = config.keepaliveIntervalMs?.let { intervalMs ->
                 scope.launch { keepaliveLoop(newTransport, intervalMs) }
             }
-            if (config.autoReattach) {
+            if (resume != null) {
                 // Reader first (it must see the attach response), then re-attach with
                 // the tracked last_seq. P1-2 · 目标和 last_seq 在同一临界区里取，且只在
                 // 没有用户 attach 在飞时发起 —— 用户切会话永远赢，重连不许把旧会话重新
                 // 钉成可见。失败只是等下一次掉线再试。
-                runCatching { attachInternal(AttachParams(), reconnect = true) }
+                runCatching { resume() }
             }
             reader.join()
             keepalive?.cancel()
             runCatching { newTransport.close() }
             if (transport === newTransport) {
+                attachedText.value = null
                 transport = null
+                catalog.value = null
+                activeGrant = null
                 activeQuotes.value = null
+                queuedSession = null
             }
             failPending(VadeException(VadeException.TRANSPORT_CLOSED_CODE, "connection closed before the reply arrived"))
             if (closed) break
@@ -528,7 +647,7 @@ class VadeClient(
 
     private suspend fun readLoop(t: VadeTransport) {
         try {
-            t.incoming.collect { frame -> onFrame(frame) }
+            t.incoming.collect { frame -> onFrame(t, frame) }
         } catch (ce: CancellationException) {
             throw ce
         } catch (_: Exception) {
@@ -548,7 +667,7 @@ class VadeClient(
 
     // ------------------------------------------------------------------ frames
 
-    private suspend fun onFrame(frame: String) {
+    private suspend fun onFrame(source: VadeTransport, frame: String) {
         val msg: JsonObject = try {
             json.parseToJsonElement(frame) as? JsonObject
                 ?: throw IllegalArgumentException("frame is not a JSON object")
@@ -560,12 +679,12 @@ class VadeClient(
         when {
             msg.containsKey("id") && method != null -> handlePeerRequest(msg)
             msg.containsKey("id") -> handleResponse(msg)
-            method != null -> handleNotification(msg)
+            method != null -> handleNotification(source, msg)
             else -> config.onMalformed?.invoke(null, IllegalArgumentException("frame is neither request, response nor notification"))
         }
     }
 
-    private suspend fun handleNotification(msg: JsonObject) {
+    private suspend fun handleNotification(source: VadeTransport, msg: JsonObject) {
         val method = (msg["method"] as? JsonPrimitive)?.content ?: return
         if (method != EVENT_METHOD) return // an unknown notification method: ignore (forward compat)
         val params = msg["params"] as? JsonObject
@@ -588,6 +707,13 @@ class VadeClient(
         val payloadOwner = (payload?.get("session_id") as? JsonPrimitive)?.contentOrNull
         val explicitOwner = envelopeOwner != null || payloadOwner != null
         val claimedOwner = envelopeOwner ?: payloadOwner
+        // RFC-0022: never use legacy ownership inference for a message body. Both
+        // event streams must see only the pointer outside a negotiated live sink.
+        val safePayload = if (type == "turn.queued" && payload != null &&
+            (envelopeOwner == null || params["session_id"] != JsonPrimitive(envelopeOwner) ||
+                queuedSession != envelopeOwner ||
+                ("session_id" in payload && payload["session_id"] != JsonPrimitive(envelopeOwner)))
+        ) JsonObject(payload - "user_message" - "user_message_truncated") else params["payload"]
         // P1-2 · 老 core（pre-C-06：信封与 payload 都没有 session_id）的归属**只在稳定态**
         // 成立：`visibleSessionId == attachedSessionId` 且没有 create 在飞 —— 没有 attach
         // 在飞、没有失败目标占着门，这条连接此刻确实只承载这一个会话（两者都为 null =
@@ -615,15 +741,30 @@ class VadeClient(
                 type,
                 seq,
                 coalesced,
-                params["payload"],
+                safePayload,
                 sessionId = null,
                 onMalformed = config.onMalformed,
             )
             if (orphan != null) _allEvents.emit(orphan)
             return
         }
-        val (applied, deliverable) = sessionMutex.withLock {
-            (seqBySession[owner] ?: 0L) to deliverableLocked(owner, explicitOwner)
+        val (applied, deliverable, token) = sessionMutex.withLock {
+            // Stash just the strict, adjacent announcement, not a dropped replay frame.
+            // The marker is unique to one named attach; it is never authority.
+            val header = snapshotHeader
+            if (header != null && header.fromSeq == null && source === transport &&
+                latestAttachTarget == owner && visibleSessionId == owner && owner !in terminal.value &&
+                type == "session.attached" && !coalesced && seq > 0 && params["seq"] == JsonPrimitive(seq) &&
+                params["session_id"] == JsonPrimitive(owner) && payload != null &&
+                payload["session_id"] == JsonPrimitive(owner) && payload["state"] == JsonPrimitive("open") &&
+                payload["snapshot"] == JsonPrimitive(true) && payload["from_seq"] == JsonPrimitive(seq - 1) &&
+                ("replay_count" !in payload || payload["replay_count"] == JsonPrimitive(0))) {
+                header.fromSeq = seq - 1
+            }
+            Triple(seqBySession[owner] ?: 0L, deliverableLocked(owner, explicitOwner),
+                if (type == "turn.approval_required" && envelopeOwner == owner && payloadOwner == owner &&
+                    params["session_id"] == JsonPrimitive(owner) && payload?.get("session_id") == JsonPrimitive(owner))
+                    currentApprovalLease(owner) else null)
         }
         if (seq <= applied) return // replay overlap: drop the duplicate, do not re-apply
         if (applied > 0 && seq > applied + 1) {
@@ -633,7 +774,7 @@ class VadeClient(
             type,
             seq,
             coalesced,
-            params["payload"],
+            safePayload,
             // 归属已确定（信封 / payload / 稳定的老 core 连接）——每一帧都带会话 id，
             // 于是 ChatState 的 `event.sessionId != sessionId` 过滤对老 core 同样生效。
             // 唯一例外是「还没有 attach 过」的兜底槽位：它不对应任何会话，按旧行为留空。
@@ -644,9 +785,25 @@ class VadeClient(
         // event still counts as applied, or a reconnect would replay it into the same dead end.
         // A frame from a session the UI is not showing STILL advances that session's own
         // watermark — switching back must resume, not replay from a stale point or drop.
-        sessionMutex.withLock { seqBySession = seqBySession + (owner to seq) }
+        sessionMutex.withLock {
+            if (seq > lastSeqFor(owner)) {
+                seqBySession = seqBySession + (owner to seq)
+                if (latestAttachTarget == owner && latestAttachTicket > committedTicket &&
+                    (attachInFlight[owner] ?: 0) > 0) duringAttachCursor = seq
+            }
+            if (event != null && deliverable && visibleSessionId == owner && owner !in terminal.value)
+                approvalFeed.record(owner, event)
+        }
         if (event != null) {
             // P1-3 · 列表刷新等消费者收全量；聊天投影只收可见会话。
+            if (event is TurnApprovalRequired && deliverable) event.approvalLeaseToken = token
+            val closedId = when (event) {
+                is SessionUpdated -> event.payload.sessionId.takeIf { event.payload.state == "closed" }
+                is SessionAttached -> event.payload.sessionId.takeIf { event.payload.state == "closed" }
+                is SessionClosed -> event.payload.sessionId
+                else -> null
+            }
+            if (closedId != null && (event.sessionId == null || event.sessionId == closedId)) markClosed(closedId)
             _allEvents.emit(event)
             if (deliverable) _events.emit(event)
         }
@@ -739,6 +896,8 @@ class VadeClient(
         socket: VadeTransport?,
         quoteSessionId: String?,
         beforeQuoteRead: (() -> Unit)?,
+        nativeGrant: NativeGrant?,
+        beforeSessionSend: (() -> Unit)?,
     ): JsonElement {
         // 读不到 transport 是一件事，`state` 是另一件事 —— 不要把两者拼成一句因果话。
         // 旧文案「not connected (state=Connected)」正是这么来的：两个字段读于不同时刻，
@@ -758,7 +917,21 @@ class VadeClient(
             put("params", paramsJson)
         }
         try {
-            if (quoteSessionId == null) {
+            if (nativeGrant != null) {
+                sessionMutex.withLock {
+                    if (nativeGrant.socket !== t || checkedGrant(nativeGrant.session, nativeGrant.token) !== nativeGrant) {
+                        throw VadeException(VadeErrorCodes.APPROVER_INVALID, "审批连接已失效")
+                    }
+                    t.send(frame.toString())
+                }
+            } else if (beforeSessionSend != null) {
+                sessionMutex.withLock {
+                    if (closed || t !== transport)
+                        throw VadeException(VadeException.TRANSPORT_CLOSED_CODE, "session transport changed")
+                    beforeSessionSend()
+                    t.send(frame.toString())
+                }
+            } else if (quoteSessionId == null) {
                 t.send(frame.toString())
             } else {
                 // Check and send in the same session critical section. Never retry,
@@ -805,9 +978,20 @@ class VadeClient(
         socket: VadeTransport? = transport,
         quoteSessionId: String? = null,
         beforeQuoteRead: (() -> Unit)? = null,
+        nativeGrant: NativeGrant? = null,
+        beforeSessionSend: (() -> Unit)? = null,
         decode: (JsonObject) -> R,
     ): R {
-        val result = rpc(method.wire, paramsJson, timeoutMs, socket, quoteSessionId, beforeQuoteRead)
+        val owner = catalog.value?.takeIf { it.socket === socket }
+        val result = try {
+            rpc(method.wire, paramsJson, timeoutMs, socket, quoteSessionId, beforeQuoteRead, nativeGrant, beforeSessionSend)
+        } catch (e: VadeException) {
+            // Only Core's explicit connection-level flag, not a closed transcript,
+            // missing proof, per-operation denials, or errors on another generation.
+            if (owner != null && ownsCatalog(owner) && e.code == VadeErrorCodes.READ_ONLY_SESSION &&
+                e.data?.get("reason") == JsonPrimitive("read_only")) owner.noteReadOnly()
+            throw e
+        }
         val obj = result as? JsonObject
         if (obj == null) {
             throw VadeException(VadeErrorCodes.PROTOCOL_MISMATCH, "result of ${method.wire} is not an object: $result")
@@ -858,10 +1042,21 @@ class VadeClient(
         val original = transport
         var lease = sessionMutex.withLock { latestAttachTicket }
         return { seq, current ->
-            val params = AttachParams(sessionId = session, forceSnapshot = true, resume = false, quoteV1 = true)
+            // A manual quote lookup replaces this sink as well. Preserve the opt-in,
+            // never the previous grant; even a successful lookup may downgrade it.
+            val params = AttachParams(sessionId = session, forceSnapshot = true, resume = false, quoteV1 = true,
+                queuedUserV1 = sessionMutex.withLock { requestQueuedUserOnResume && attachedSessionId == session },
+                textOutboxV1 = sessionMutex.withLock { requestTextOnResume && attachedSessionId == session },
+                nativeApprovalV1 = sessionMutex.withLock { requestNativeOnResume && attachedSessionId == session &&
+                    original?.verifiedNativePeer == true })
+            val fields = if (params.nativeApprovalV1)
+                JsonObject(params.toJson() + ("native_approval_v1" to JsonPrimitive(true))) else params.toJson()
+            var nativeProof: String? = null
+            var textReply: Boolean? = null
+            var nativeSnapshot: VadeSnapshot? = null
             var ticket: Long? = null
             val reply = try {
-                call(VadeMethod.UI_ATTACH, params.toJson(), socket = original, quoteSessionId = session,
+                call(VadeMethod.UI_ATTACH, fields, socket = original, quoteSessionId = session,
                     beforeQuoteRead = {
                         // Called under sessionMutex together with the normal quote grant
                         // and transport checks, immediately before sending the frame.
@@ -876,19 +1071,34 @@ class VadeClient(
                         snap.obj("session")?.strStrict("id") == session &&
                         envelope["quote_v1"] == JsonPrimitive(true) &&
                         envelope.lngStrict("from_seq") == seq && snap.lngStrict("from_seq") == seq)
-                    snap
+                    if (params.nativeApprovalV1) {
+                        // The native lease is independent of text submissions.
+                        nativeProof = grantedProof(envelope, session)
+                        if (nativeProof != null) nativeSnapshot = VadeSnapshot.fromJson(snap)
+                    }
+                    if (params.textOutboxV1) textReply = this@VadeClient.textReply(envelope)
+                    snap to (params.queuedUserV1 && envelope["queued_user_v1"] == JsonPrimitive(true))
                 }
             } catch (failure: Throwable) {
                 ticket?.let { withContext(NonCancellable) { failAttachLocked(it, params) } }
                 throw failure
             }
             // Reuse normal ticket arbitration and cleanup. No snapshot cursor write.
+            val result = AttachResult(sessionId = session, fromSeq = seq, snapshot = null, quoteV1 = true,
+                queuedUserV1 = reply.second)
+            result.textOutboxV1 = textReply
             val committed = withContext(NonCancellable) {
-                commitAttachLocked(checkNotNull(ticket), params,
-                    AttachResult(sessionId = session, fromSeq = seq, snapshot = null, quoteV1 = true), original)
+                commitAttachLocked(checkNotNull(ticket), params, result, original, nativeProof)
             }
             check(committed && !closed && original === transport && activeQuotes.value == session)
-            reply
+            val token = result.approvalLeaseToken
+            if (token != null && currentApprovalLease(session) === token && nativeSnapshot != null) {
+                sessionMutex.withLock {
+                    if (currentApprovalLease(session) === token) approvalFeed.attached(session, nativeSnapshot)
+                }
+                resumed.emit(result.copy(snapshot = nativeSnapshot).also { it.approvalLeaseToken = token })
+            }
+            reply.first
         }
     }
 
@@ -896,23 +1106,29 @@ class VadeClient(
      * 一次 attach 的完整状态机。返回 `null` 只有一种情况：重连 re-attach 发现已有用户
      * attach 在飞（P1-2，用户操作永远优先，这次重连直接放弃）。
      *
-     * @param reconnect `true` = 重连路径：目标和 lastSeq 在临界区内原子读取，且只在没有
+     * @param resumePlan 非空 = 重连路径：目标和 lastSeq 在临界区内原子读取，且只在没有
      *   在途 attach 时发起。
      * @param resolveResume `true` = 公开 [attach] 的「同会话才补 lastSeq」替换。
      */
     private suspend fun attachInternal(
         params: AttachParams,
-        reconnect: Boolean = false,
+        resumePlan: ResumePlan? = null,
         resolveResume: Boolean = false,
     ): AttachResult? {
         val begun: Pair<Long, AttachParams> = sessionMutex.withLock {
-            if (reconnect) {
+            if (resumePlan != null) {
+                if (closed || resumePlan.socket !== transport || resumePlan.ticket != latestAttachTicket ||
+                    resumePlan.target != attachedSessionId || resumePlan.target != visibleSessionId ||
+                    resumePlan.target == resumeBlockedFor) return null
                 // 用户已经发起 attach 时，重连不许插队 —— 否则它拿到更大的 ticket 会把
                 // 用户刚切过去的会话重新钉回旧的（P1-2）。
                 if (attachInFlight.isNotEmpty() || createAttachInFlight > 0) return null
                 val tracked = attachedSessionId ?: return null
                 val effective = AttachParams(
                     sessionId = tracked, lastSeq = lastSeqFor(tracked), quoteV1 = requestQuotesOnResume,
+                    queuedUserV1 = requestQueuedUserOnResume,
+                    textOutboxV1 = requestTextOnResume,
+                    nativeApprovalV1 = requestNativeOnResume,
                 )
                 beginAttachLocked(tracked) to effective
             } else {
@@ -923,16 +1139,50 @@ class VadeClient(
         val ticket = begun.first
         val effective = begun.second
         val socket = transport
+        val asksNative = effective.nativeApprovalV1 && socket?.verifiedNativePeer == true &&
+            !effective.sessionId.isNullOrBlank()
+        val request = if (!asksNative) effective.toJson()
+            else JsonObject(effective.toJson() + ("native_approval_v1" to JsonPrimitive(true)))
+        var proof: String? = null
         val result = try {
-            call(VadeMethod.UI_ATTACH, effective.toJson(), socket = socket) { obj ->
+            call(VadeMethod.UI_ATTACH, request, socket = socket, beforeSessionSend = {
+                if (ticket != latestAttachTicket) throw VadeException(VadeErrorCodes.CANCELLED, "attach superseded")
+                val target = effective.sessionId
+                if (!target.isNullOrBlank()) {
+                    snapshotHeader = AttachResult.SnapshotHeader(target) {
+                        !closed && socket === transport && latestAttachTicket == ticket &&
+                            visibleSessionId == target && attachedSessionId == target && target !in terminal.value
+                    }
+                }
+            }) { obj ->
+                if (asksNative) proof = grantedProof(obj, effective.sessionId)
                 val reply = AttachResult.fromJson(obj)
                 val requested = effective.quoteV1 && !effective.sessionId.isNullOrBlank()
-                if (requested && (effective.sessionId != reply.sessionId ||
+                val queued = effective.queuedUserV1 && !effective.sessionId.isNullOrBlank()
+                if ((requested || queued || asksNative || effective.textOutboxV1) && (effective.sessionId != reply.sessionId ||
                         reply.snapshot?.session?.id?.let { it != effective.sessionId } == true)
                 ) {
                     throw VadeException(VadeErrorCodes.PROTOCOL_MISMATCH, "ui/attach session mismatch")
                 }
-                reply.copy(quoteV1 = requested && reply.quoteV1)
+                reply.copy(quoteV1 = requested && reply.quoteV1, queuedUserV1 = queued && reply.queuedUserV1).also {
+                    val body = obj.obj("snapshot")
+                    val owner = body?.obj("session")
+                    it.matchingSnapshot = body != null && owner != null && reply.fromSeq >= 0 &&
+                        effective.sessionId == reply.sessionId && obj["session_id"] == JsonPrimitive(reply.sessionId) &&
+                        owner["id"] == JsonPrimitive(reply.sessionId) && owner["state"] == JsonPrimitive("open") &&
+                        obj["from_seq"] == JsonPrimitive(reply.fromSeq) && body["from_seq"] == JsonPrimitive(reply.fromSeq)
+                    if (effective.textOutboxV1 && !effective.sessionId.isNullOrBlank()) {
+                        val answer = textReply(obj)
+                        it.textOutboxV1 = if (answer == true && (
+                            obj["session_id"] != JsonPrimitive(effective.sessionId) ||
+                            obj["from_seq"] != JsonPrimitive(reply.fromSeq) || reply.fromSeq < 0 ||
+                            !(it.matchingSnapshot && body?.get("messages") is kotlinx.serialization.json.JsonArray &&
+                                body["turns"] is kotlinx.serialization.json.JsonArray ||
+                                obj["snapshot"] == JsonNull && effective.lastSeq != null &&
+                                reply.fromSeq > effective.lastSeq)
+                        )) false else answer
+                    }
+                }
             }
         } catch (t: Throwable) {
             // NonCancellable: 取消/失败也要把在途记账、可见门、core sink 收拾干净 ——
@@ -940,7 +1190,7 @@ class VadeClient(
             withContext(NonCancellable) { failAttachLocked(ticket, effective) }
             throw t
         }
-        val committed = withContext(NonCancellable) { commitAttachLocked(ticket, effective, result, socket) }
+        val committed = withContext(NonCancellable) { commitAttachLocked(ticket, effective, result, socket, proof, resumePlan != null) }
         if (!committed) {
             // P1-1 · 被淘汰的成功回包**不是**成功：core 那边这次 attach 的 sink 已经被
             // [retireDiscardedAttachLocked] 摘掉，客户端也没把它记成 attached。把这个
@@ -952,6 +1202,12 @@ class VadeClient(
                 "attach superseded by a newer attach; this load was discarded",
             )
         }
+        result.snapshot?.session?.let {
+            if (it.state == "closed" && (it.id == null || it.id == result.sessionId)) markClosed(result.sessionId)
+        }
+        if (resumePlan != null && (effective.queuedUserV1 || asksNative || effective.textOutboxV1) && result.snapshot != null && !closed &&
+            socket === transport && visibleSessionId == result.sessionId
+        ) resumed.emit(result)
         return result
     }
 
@@ -969,6 +1225,8 @@ class VadeClient(
         params: AttachParams,
         result: AttachResult,
         socket: VadeTransport?,
+        nativeProof: String? = null,
+        resuming: Boolean = false,
     ): Boolean =
         sessionMutex.withLock {
             if (ticket != latestAttachTicket) {
@@ -979,20 +1237,55 @@ class VadeClient(
                 return@withLock false
             }
             val previous = attachedSessionId
+            committedTicket = ticket
+            resumeBlockedFor = null
             // 提交与「离开在途集合」必须在同一个临界区里：任何空档都会让 core 已经推到
             // socket 上的 replay 帧落在「没有可见会话」的缝里。
             attachedSessionId = result.sessionId
             visibleSessionId = result.sessionId
             requestQuotesOnResume = params.quoteV1 && params.sessionId == result.sessionId
+            requestQueuedUserOnResume = params.queuedUserV1 && params.sessionId == result.sessionId
+            requestTextOnResume = params.textOutboxV1 && params.sessionId == result.sessionId
+            queuedSession = result.sessionId.takeIf {
+                requestQueuedUserOnResume && result.queuedUserV1 && !closed && socket != null && socket === transport
+            }
             activeQuotes.value = result.sessionId.takeIf {
                 result.quoteV1 && !closed && socket != null && socket === transport
             }
             // 每个会话只接受自己的水位：快照是那一会话的**权威**起点（core 重启后计数可能
             // 比本地旧值低，所以按快照逐字覆盖，不是 max）。replay 分支一个字节都不动 ——
             // 旧水位继续有效，重放的事件按 seq 顺序接上。
+            requestNativeOnResume = params.nativeApprovalV1 && params.sessionId == result.sessionId
+            activeGrant = if (requestNativeOnResume && nativeProof != null && socket != null &&
+                socket === transport && socket.verifiedNativePeer && !closed && result.sessionId !in terminal.value)
+                NativeGrant(result.sessionId, socket, nativeProof) else null
+            result.approvalLeaseToken = activeGrant?.token
+            if (requestTextOnResume && socket != null && socket === transport && !closed &&
+                result.sessionId !in terminal.value && result.snapshot?.session?.state != "closed") {
+                val token = TextAttachment(
+                    result.sessionId, result.textOutboxV1, textRoute,
+                    resuming && result.textOutboxV1 == true && result.snapshot != null,
+                )
+                result.textAttachment = token
+                attachedText.value = token
+            }
+            // Synchronize the read model independently of any capability. A valid
+            // browser snapshot may rewind the timeline, never authorize a decision.
+            result.announced = snapshotHeader?.takeIf { result.matchingSnapshot && it.current() }
+            result.resetApprovalCursor = result.announced != null && duringAttachCursor == null &&
+                result.snapshot?.let { it.fromSeq < cursorBeforeAttach } == true
+            if (socket != null && socket === transport && !closed) {
+                if (previous != result.sessionId && previous != null) approvalFeed.clear(previous)
+                approvalFeed.attached(result.sessionId, result.snapshot, result.resetApprovalCursor)
+            }
             val snapshot = result.snapshot
             if (snapshot != null) {
-                seqBySession = seqBySession + (result.sessionId to snapshot.fromSeq)
+                val cursor = when {
+                    result.resetApprovalCursor && result.announced?.fromSeq == snapshot.fromSeq -> snapshot.fromSeq + 1
+                    nativeProof != null -> maxOf(snapshot.fromSeq, duringAttachCursor ?: 0L)
+                    else -> snapshot.fromSeq
+                }
+                seqBySession = seqBySession + (result.sessionId to cursor)
             }
             endAttachLocked(params.sessionId)
             // C-06 · 切换会话 = 换一个可见会话，不是「再挂一个」：core 的 `_retire_sink` 只
@@ -1062,9 +1355,17 @@ class VadeClient(
 
     /** `ui/attach` 在途记账（调用方持有 [sessionMutex]）。返回本次的单调 ticket。 */
     private fun beginAttachLocked(sessionId: String?): Long {
+        attachedText.value = null
+        if (sessionId == null || sessionId != attachedSessionId) textRoute = Any()
         val ticket = ++attachTicket
         latestAttachTicket = ticket
+        latestAttachTarget = sessionId
+        snapshotHeader = null
+        cursorBeforeAttach = sessionId?.let(::lastSeqFor) ?: 0L
+        duringAttachCursor = null
+        activeGrant = null
         activeQuotes.value = null
+        queuedSession = null
         if (sessionId == null) {
             // 创建请求：目标 id 还不知道，门留在原处（屏上还是旧会话）。窗口内**不再**
             // 放行「其它会话」的帧（旧启发式是一条注入路径）。
@@ -1113,17 +1414,43 @@ class VadeClient(
 
     /** `ui/detach`; clears the tracked session and ITS watermark when it matches. */
     suspend fun detach(params: DetachParams): OkResult {
-        val result = call(VadeMethod.UI_DETACH, params.toJson()) { OkResult.fromJson(it) }
-        sessionMutex.withLock {
+        val epoch = sessionMutex.withLock {
+            if (params.sessionId == attachedSessionId) resumeBlockedFor = params.sessionId
             if (params.sessionId == attachedSessionId) {
+                textRoute = Any()
+                attachedText.value = null
+                requestTextOnResume = false
+            }
+            if (params.sessionId == activeGrant?.session) activeGrant = null
+            if (params.sessionId == latestAttachTarget) {
+                latestAttachTicket = ++attachTicket
+                latestAttachTarget = null
+                snapshotHeader = null
+                duringAttachCursor = null
+            }
+            attachTicket
+        }
+        val result = call(VadeMethod.UI_DETACH, params.toJson(), beforeSessionSend = {
+            if (latestAttachTicket > epoch && latestAttachTarget == params.sessionId)
+                throw VadeException(VadeErrorCodes.CANCELLED, "detach superseded by new attachment")
+        }) { OkResult.fromJson(it) }
+        sessionMutex.withLock {
+            if (committedTicket > epoch && params.sessionId == attachedSessionId) return@withLock
+            if (params.sessionId == attachedSessionId) {
+                approvalFeed.clear(params.sessionId)
                 attachedSessionId = null
                 requestQuotesOnResume = false
+                requestQueuedUserOnResume = false
+                requestNativeOnResume = false
+                activeGrant = null
                 activeQuotes.value = null
+                queuedSession = null
                 // 只丢这一个会话的水位：别的会话各自的水位继续有效（P0-3 的另一半）。
                 seqBySession = seqBySession - params.sessionId
             }
             // 摘掉的正是屏上那个会话：门也一起清掉，否则它的帧还会往 UI 走。
-            if (params.sessionId == visibleSessionId) visibleSessionId = null
+            if (params.sessionId == visibleSessionId && !(latestAttachTicket > epoch &&
+                    latestAttachTarget == params.sessionId)) visibleSessionId = null
         }
         return result
     }
@@ -1159,6 +1486,41 @@ class VadeClient(
         ) { SubmitResult.fromJson(it) }
     }
 
+    /** RFC-0032. Each negotiated text, including the first online send, asks Core
+     * to re-check this exact authorized attachment at the durable commit. */
+    suspend fun submitAttachedText(
+        binding: TextAttachment, id: String, text: String, current: () -> Boolean,
+    ): SubmitResult {
+        val session = binding.sessionId
+        require(id.isNotBlank() && text.isNotBlank())
+        val socket = transport
+        val proof = if (platformOwnsSessionCookie) factory.browserSubmissionProof()?.takeIf { it.isNotBlank() }
+            ?: throw VadeException(VadeErrorCodes.ORIGIN_MISMATCH, "配对已更换") else null
+        val params = SubmitParams(session, id, listOf(ContentPart.TextPart(text)))
+        val fields = buildJsonObject {
+            params.toJson().forEach { (key, value) -> put(key, value) }
+            put("text_outbox_v1", JsonPrimitive(true))
+            if (proof != null) put("csrf", JsonPrimitive(proof))
+        }
+        return call(VadeMethod.UI_SUBMIT, fields, socket = socket, beforeSessionSend = {
+            // Same mutex as beginAttachLocked. No late click or first frame on a
+            // replacement socket may inherit a grant from another attachment.
+            if (!config.tls || config.allowInsecureTls || socket == null ||
+                attachedText.value !== binding || binding.writable != true ||
+                visibleSessionId != session || attachedSessionId != session ||
+                session in terminal.value || !factory.isUsable ||
+                (platformOwnsSessionCookie && proof != factory.browserSubmissionProof()) ||
+                (!platformOwnsSessionCookie && !socket.verifiedNativePeer && factory.sessionCookie.isNullOrBlank()) ||
+                !current()
+            ) throw VadeException(VadeErrorCodes.PERMISSION_DENIED, "文本发送授权已失效")
+        }) { obj ->
+            val result = SubmitResult.fromJson(obj)
+            if (result.turnId.isBlank() || obj["queue_pos"] != JsonPrimitive(result.queuePos) || result.queuePos < 0)
+                throw VadeException(VadeErrorCodes.PROTOCOL_MISMATCH, "未收到完整的发送回执")
+            result
+        }
+    }
+
     /** `ui/interrupt` — stops the RUNNING turn. */
     suspend fun uiInterrupt(params: InterruptParams): OkResult =
         call(VadeMethod.UI_INTERRUPT, params.toJson()) { OkResult.fromJson(it) }
@@ -1168,6 +1530,21 @@ class VadeClient(
         call(VadeMethod.UI_QUEUE_CANCEL, params.toJson()) { OkResult.fromJson(it) }
 
     /** `approval/decide` — browser sessions get APPROVER_INVALID from core by design. */
+    /** Never fetch an unpinned replacement lease on a delayed click or a different socket. */
+    suspend fun approvalDecideAuthorized(session: String, params: ApprovalDecideParams, token: Any): OkResult {
+        require(params.requestId.isNotBlank() && params.scope == ApprovalScope.ONCE)
+        val grant = checkedGrant(session, token)
+        val fields = JsonObject(params.toJson() + mapOf(
+            "session_id" to JsonPrimitive(session), "approval_lease" to JsonPrimitive(grant.proof),
+        ))
+        return call(VadeMethod.APPROVAL_DECIDE, fields, socket = grant.socket, nativeGrant = grant) {
+            if (it["ok"] != JsonPrimitive(true) || it.size != 1)
+                throw VadeException(VadeErrorCodes.PROTOCOL_MISMATCH, "审批回执无效")
+            OkResult(true)
+        }
+    }
+
+    /** Compatibility protocol method; never attach an implicit proof. */
     suspend fun approvalDecide(params: ApprovalDecideParams): OkResult =
         call(VadeMethod.APPROVAL_DECIDE, params.toJson()) { OkResult.fromJson(it) }
 
@@ -1184,8 +1561,12 @@ class VadeClient(
         call(VadeMethod.SESSION_MODEL_GET, params.toJson()) { SessionModelGetResult.fromJson(it) }
 
     /** `session/model.set` — `modelId=null` clears the override. */
-    suspend fun sessionModelSet(params: SessionModelSetParams): SessionModelSetResult =
-        call(VadeMethod.SESSION_MODEL_SET, params.toJson()) { SessionModelSetResult.fromJson(it) }
+    suspend fun sessionModelSet(params: SessionModelSetParams): SessionModelSetResult {
+        if (params.sessionId in closedSessions.value) {
+            throw VadeException(VadeErrorCodes.READ_ONLY_SESSION, "会话已结束，不能再切换模型。")
+        }
+        return call(VadeMethod.SESSION_MODEL_SET, params.toJson()) { SessionModelSetResult.fromJson(it) }
+    }
 
     /** `session/usage.get`. */
     suspend fun sessionUsageGet(params: SessionUsageGetParams): SessionUsageGetResult =
@@ -1216,8 +1597,13 @@ class VadeClient(
         call(VadeMethod.TASK_LOG_TAIL, params.toJson()) { TaskLogTailResult.fromJson(it) }
 
     /** `task/cancel` — idempotent; a terminal task returns its state again. */
-    suspend fun taskCancel(params: TaskCancelParams): TaskCancelResult =
-        call(VadeMethod.TASK_CANCEL, params.toJson()) { TaskCancelResult.fromJson(it) }
+    suspend fun taskCancel(params: TaskCancelParams): TaskCancelResult {
+        // An older tab must never authorize a write after another page has
+        // replaced its pairing. Keep task/cancel's existing wire shape.
+        if (!factory.isUsable || (platformOwnsSessionCookie && factory.browserSubmissionProof() == null))
+            throw VadeException(VadeErrorCodes.ORIGIN_MISMATCH, "配对已更换，请重新连接后核对任务。")
+        return call(VadeMethod.TASK_CANCEL, params.toJson()) { TaskCancelResult.fromJson(it) }
+    }
 
     /** `subagent/message` — v1 answers UNSUPPORTED unless tasks.subagent_message=true. */
     suspend fun subagentMessage(params: SubagentMessageParams): SubagentMessageResult =
@@ -1284,6 +1670,13 @@ suspend fun uiStateGet(params: StateGetParams): StateGetResult =
         call(VadeMethod.UI_STATE_GET, params.toJson()) { StateGetResult.fromJson(it) }
 
     /** `ui/tool.call` — two-stage (validate → approval → redeem) per RFC-0009 §6.2. */
+    suspend fun uiToolCallAuthorized(params: ToolCallParams, token: Any): ToolCallResult {
+        val grant = checkedGrant(params.sessionId, token)
+        return call(VadeMethod.UI_TOOL_CALL, params.toJson(), socket = grant.socket, nativeGrant = grant) {
+            ToolCallResult.fromJson(it)
+        }
+    }
+
     suspend fun uiToolCall(params: ToolCallParams): ToolCallResult =
         call(VadeMethod.UI_TOOL_CALL, params.toJson()) { ToolCallResult.fromJson(it) }
 
@@ -1304,43 +1697,149 @@ suspend fun uiStateGet(params: StateGetParams): StateGetResult =
      * [SessionListParams.groupId] carries the three-state group filter.
      */
     suspend fun sessionList(params: SessionListParams): SessionListResult =
-        call(VadeMethod.SESSION_LIST, params.toJson()) { SessionListResult.fromJson(it) }
+        call(VadeMethod.SESSION_LIST, params.toJson()) { SessionListResult.fromJson(it) }.also { result ->
+            val ids = result.sessions.filter { it.state == "closed" && it.sessionId.isNotBlank() }.map { it.sessionId }
+            if (ids.isNotEmpty()) terminal.update { it + ids }
+        }
+
+    /**
+     * A non-secret socket generation, NOT a write grant. A dialog for an older
+     * generation cannot write through a new pairing, even on the same client.
+     * C-05 has no permission bit in session/list: Core remains authoritative.
+     */
+    class CatalogOwner internal constructor(internal val socket: VadeTransport) {
+        private val denied = MutableStateFlow(false)
+        val readOnly = denied.asStateFlow()
+        internal fun noteReadOnly() { denied.value = true }
+    }
+    private val catalog = MutableStateFlow<CatalogOwner?>(null)
+    val catalogOwner = catalog.asStateFlow()
+
+    fun ownsCatalog(owner: CatalogOwner): Boolean =
+        catalog.value === owner && !closed && owner.socket === transport && factory.isUsable &&
+            _state.value == VadeConnectionState.Connected &&
+            (!platformOwnsSessionCookie || !factory.browserSubmissionProof().isNullOrBlank())
+
+    private suspend fun <R> catalogWrite(
+        method: VadeMethod,
+        fields: JsonObject,
+        expected: CatalogOwner?,
+        mayWrite: (() -> Boolean)? = null,
+        decode: (JsonObject) -> R,
+    ): R {
+        val owner = expected ?: catalog.value
+            ?: throw VadeException(VadeErrorCodes.ORIGIN_MISMATCH, "请重新连接并核对会话。")
+        val proof = if (platformOwnsSessionCookie) factory.browserSubmissionProof() else null
+        fun validate() {
+            if (!ownsCatalog(owner) || (platformOwnsSessionCookie &&
+                (proof.isNullOrBlank() || factory.browserSubmissionProof() != proof))) {
+                throw VadeException(VadeErrorCodes.ORIGIN_MISMATCH, "请重新连接并核对会话。")
+            }
+            if (owner.readOnly.value) throw VadeException(VadeErrorCodes.READ_ONLY_SESSION, "当前连接不能编辑会话。")
+        }
+        validate()
+        val params = if (proof == null) fields else JsonObject(fields + ("csrf" to JsonPrimitive(proof)))
+        return call(method, params, socket = owner.socket, beforeSessionSend = {
+            validate()
+            // The renderer's still-visible/no-pending predicate is read under the same
+            // send lock after socket and proof validation. Never retry a reviewed edit.
+            if (mayWrite?.invoke() == false)
+                throw VadeException(VadeErrorCodes.ORIGIN_MISMATCH, "会话确认已经失效。")
+        }, decode = decode)
+    }
 
     /** `session/rename` — metadata only; emits session.updated (RFC-0010). */
-    suspend fun sessionRename(params: SessionRenameParams): SessionRenameResult =
-        call(VadeMethod.SESSION_RENAME, params.toJson()) { SessionRenameResult.fromJson(it) }
+    suspend fun sessionRename(
+        params: SessionRenameParams,
+        owner: CatalogOwner? = null,
+        mayWrite: (() -> Boolean)? = null,
+    ): SessionRenameResult =
+        catalogWrite(VadeMethod.SESSION_RENAME, params.toJson(), owner, mayWrite) { SessionRenameResult.fromJson(it) }
 
     /** `session/pin` — pinned sessions come first in the list order (RFC-0010 §7.4). */
-    suspend fun sessionPin(params: SessionPinParams): SessionPinResult =
-        call(VadeMethod.SESSION_PIN, params.toJson()) { SessionPinResult.fromJson(it) }
+    suspend fun sessionPin(
+        params: SessionPinParams,
+        owner: CatalogOwner? = null,
+        mayWrite: (() -> Boolean)? = null,
+    ): SessionPinResult =
+        catalogWrite(VadeMethod.SESSION_PIN, params.toJson(), owner, mayWrite) { SessionPinResult.fromJson(it) }
 
     /** `session/archive` — orthogonal to the open/closed state (RFC-0010 §10 Q5). */
-    suspend fun sessionArchive(params: SessionArchiveParams): SessionArchiveResult =
-        call(VadeMethod.SESSION_ARCHIVE, params.toJson()) { SessionArchiveResult.fromJson(it) }
+    suspend fun sessionArchive(
+        params: SessionArchiveParams,
+        owner: CatalogOwner? = null,
+        mayWrite: (() -> Boolean)? = null,
+    ): SessionArchiveResult =
+        catalogWrite(VadeMethod.SESSION_ARCHIVE, params.toJson(), owner, mayWrite) { SessionArchiveResult.fromJson(it) }
+
+    /** RFC-0021: only the browser needs a same-origin, in-memory double-submit proof. */
+    suspend fun sessionClose(params: SessionCloseParams): SessionCloseResult {
+        val proof = if (platformOwnsSessionCookie) {
+            factory.browserSubmissionProof() ?: throw VadeException(
+                VadeErrorCodes.ORIGIN_MISMATCH, "当前站点没有可用的会话校验凭据，请重新配对。",
+            )
+        } else null
+        return call(VadeMethod.SESSION_CLOSE, params.toJson(proof)) { SessionCloseResult.fromJson(it) }
+            .also { markClosed(params.sessionId) }
+    }
 
     /** `session/delete` — HARD delete; the double-confirm dialog is the caller's duty (RFC-0010 §8.2). */
-    suspend fun sessionDelete(params: SessionDeleteParams): SessionDeleteResult =
-        call(VadeMethod.SESSION_DELETE, params.toJson()) { SessionDeleteResult.fromJson(it) }
+    suspend fun sessionDelete(
+        params: SessionDeleteParams,
+        owner: CatalogOwner? = null,
+        mayWrite: (() -> Boolean)? = null,
+    ): SessionDeleteResult =
+        catalogWrite(VadeMethod.SESSION_DELETE, params.toJson(), owner, mayWrite) { SessionDeleteResult.fromJson(it) }
+            .also { if (it.ok) forgetDeletedSession(params.sessionId) }
+
+    /** Core has already detached this sink. Do not re-attach a deleted transcript on reconnect. */
+    private suspend fun forgetDeletedSession(id: String) = sessionMutex.withLock {
+        if (latestAttachTarget == id) {
+            latestAttachTicket = ++attachTicket
+            latestAttachTarget = null
+            snapshotHeader = null
+            duringAttachCursor = null
+        }
+        approvalFeed.clear(id)
+        terminal.update { it - id }
+        seqBySession = seqBySession - id
+        if (activeGrant?.session == id) activeGrant = null
+        if (visibleSessionId == id) visibleSessionId = null
+        // Do not revoke a newer attachment to a different session after a delayed delete reply.
+        if (attachedText.value?.sessionId == id) {
+            attachedText.value = null
+            textRoute = Any()
+        }
+        if (attachedSessionId == id) {
+            attachedSessionId = null
+            activeQuotes.value = null
+            queuedSession = null
+            requestQuotesOnResume = false
+            requestQueuedUserOnResume = false
+            requestNativeOnResume = false
+            requestTextOnResume = false
+        }
+    }
 
     /** `session/group.list` — re-pull after your own group mutations; v1 emits no group event. */
     suspend fun sessionGroupList(params: SessionGroupListParams): SessionGroupListResult =
         call(VadeMethod.SESSION_GROUP_LIST, params.toJson()) { SessionGroupListResult.fromJson(it) }
 
     /** `session/group.create` — groups are folders, one level, no tree (RFC-0010 §1 #2). */
-    suspend fun sessionGroupCreate(params: SessionGroupCreateParams): SessionGroupWriteResult =
-        call(VadeMethod.SESSION_GROUP_CREATE, params.toJson()) { SessionGroupWriteResult.fromJson(it) }
+    suspend fun sessionGroupCreate(params: SessionGroupCreateParams, owner: CatalogOwner? = null): SessionGroupWriteResult =
+        catalogWrite(VadeMethod.SESSION_GROUP_CREATE, params.toJson(), owner) { SessionGroupWriteResult.fromJson(it) }
 
     /** `session/group.update` — partial; icon/color null = clear, omitted = keep. */
-    suspend fun sessionGroupUpdate(params: SessionGroupUpdateParams): SessionGroupWriteResult =
-        call(VadeMethod.SESSION_GROUP_UPDATE, params.toJson()) { SessionGroupWriteResult.fromJson(it) }
+    suspend fun sessionGroupUpdate(params: SessionGroupUpdateParams, owner: CatalogOwner? = null): SessionGroupWriteResult =
+        catalogWrite(VadeMethod.SESSION_GROUP_UPDATE, params.toJson(), owner) { SessionGroupWriteResult.fromJson(it) }
 
     /** `session/group.delete` — deleting a folder never deletes sessions (RFC-0010 §8.1). */
-    suspend fun sessionGroupDelete(params: SessionGroupDeleteParams): SessionGroupDeleteResult =
-        call(VadeMethod.SESSION_GROUP_DELETE, params.toJson()) { SessionGroupDeleteResult.fromJson(it) }
+    suspend fun sessionGroupDelete(params: SessionGroupDeleteParams, owner: CatalogOwner? = null): SessionGroupDeleteResult =
+        catalogWrite(VadeMethod.SESSION_GROUP_DELETE, params.toJson(), owner) { SessionGroupDeleteResult.fromJson(it) }
 
     /** `session/group.assign` — the single membership column; null unassigns (RFC-0010 §5). */
-    suspend fun sessionGroupAssign(params: SessionGroupAssignParams): SessionGroupAssignResult =
-        call(VadeMethod.SESSION_GROUP_ASSIGN, params.toJson()) { SessionGroupAssignResult.fromJson(it) }
+    suspend fun sessionGroupAssign(params: SessionGroupAssignParams, owner: CatalogOwner? = null): SessionGroupAssignResult =
+        catalogWrite(VadeMethod.SESSION_GROUP_ASSIGN, params.toJson(), owner) { SessionGroupAssignResult.fromJson(it) }
 
     // ------------------------------------------------------------------ RFC-0014 search
 

@@ -39,7 +39,7 @@ private fun JsonObject.textList(key: String): List<String> {
     }
 }
 
-private fun projectPreview(obj: JsonObject): SkillPreview {
+internal fun projectPreview(obj: JsonObject): SkillPreview {
     // "valid" is present in the current loader but optional in the original schema.
     val valid = obj.flag("valid")
     require(valid != null || "valid" !in obj)
@@ -81,7 +81,7 @@ private val previewErrors = setOf(
 )
 
 // Never silently replace malformed pasted UTF-16 with '?' on the way to the server.
-private fun String.isDocumentText(): Boolean = indices.none { index ->
+internal fun String.isDocumentText(): Boolean = indices.none { index ->
     val ch = this[index]
     ch == '\u0000' ||
         ch.isLowSurrogate() && getOrNull(index - 1)?.isHighSurrogate() != true ||

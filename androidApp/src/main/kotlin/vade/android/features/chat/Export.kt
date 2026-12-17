@@ -14,6 +14,7 @@ import kotlinx.serialization.json.*
 import vade.android.design.components.VadeAction
 import vade.ui.chat.*
 import vade.ui.icon.VadeIcons
+import vade.ui.navigation.GuardInboundRoute
 
 @Composable
 internal fun ExportMenu(chat: ChatState, actions: ConversationActions, speech: (() -> Unit)? = null) {
@@ -21,7 +22,12 @@ internal fun ExportMenu(chat: ChatState, actions: ConversationActions, speech: (
     val scope = rememberCoroutineScope()
     var show by remember { mutableStateOf(false) }
     var writing by remember { mutableStateOf(false) }
+    var picking by remember { mutableStateOf(false) }
+    var confirmClose by remember(chat) { mutableStateOf(false) }
+    GuardInboundRoute { show || writing || picking || confirmClose }
+    val canClose = chat.canCloseSession && actions.outbox.entries.isEmpty() && !actions.outbox.draining
     fun save(uri: Uri?, json: Boolean) {
+        picking = false
         if (uri == null || uri.scheme != "content") return
         val rows = chat.items.toList()
         if (rows.isEmpty()) {
@@ -48,11 +54,15 @@ internal fun ExportMenu(chat: ChatState, actions: ConversationActions, speech: (
     val canExport = !writing && chat.items.isNotEmpty()
     Box {
         val label = "更多会话操作"
-        VadeAction(VadeIcons.More, label, selected = show, enabled = canExport || speech != null || actions.onOpenAgents != null) { show = true }
+        VadeAction(VadeIcons.More, label, selected = show, enabled = canExport || speech != null || actions.onOpenAgents != null || chat.supportsSessionClose) { show = true }
         ChatMenu(show, { show = false }) {
             fun launch(action: () -> Unit) {
                 show = false
-                runCatching(action).onFailure { Toast.makeText(context, "文件选择器不可用", Toast.LENGTH_SHORT).show() }
+                picking = true
+                runCatching(action).onFailure {
+                    picking = false
+                    Toast.makeText(context, "文件选择器不可用", Toast.LENGTH_SHORT).show()
+                }
             }
             ChatMenuAction("在会话中查找", enabled = chat.items.isNotEmpty()) {
                 show = false
@@ -71,7 +81,30 @@ internal fun ExportMenu(chat: ChatState, actions: ConversationActions, speech: (
             ChatMenuAction("导出已加载记录 · JSON", enabled = canExport, onClick = {
                 launch { json.launch("Vade.json") }
             })
+            if (chat.supportsSessionClose && !chat.sessionClosed && !chat.closeNeedsReload) {
+                ChatMenuAction("结束会话，保留记录", enabled = canClose) {
+                    show = false
+                    confirmClose = true
+                }
+            }
         }
+    }
+    if (confirmClose && !chat.sessionClosed && !chat.closeNeedsReload) {
+        ChatDialog(
+            title = "永久结束当前会话？",
+            dismiss = { if (!chat.closingSession) confirmClose = false },
+            body = {
+                top.yukonga.miuix.kmp.basic.Text("会话记录会保留，但结束后无法继续发送、编辑、重新生成或切换模型。只想整理列表请使用归档。")
+                if (chat.draft.isNotBlank()) top.yukonga.miuix.kmp.basic.Text("当前草稿不会发送。")
+                chat.closeNotice?.let { top.yukonga.miuix.kmp.basic.Text(it) }
+            },
+            actions = {
+                ChatButton("取消", enabled = !chat.closingSession) { confirmClose = false }
+                ChatButton(if (chat.closingSession) "正在结束…" else "确认永久结束", enabled = canClose) {
+                    scope.launch { chat.confirmSessionClose() }
+                }
+            },
+        )
     }
 }
 

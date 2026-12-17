@@ -1283,6 +1283,18 @@ object PairingRuntime {
             KtorTransportFactory(config)
         },
     ): CoreSwitchOutcome {
+        // Browser cookie replacement is not a transactional switch: POST changes the
+        // shared cookie before DELETE can run. Refuse *before* consuming a one-time
+        // code, even if Ktor could also read a session_token from the response body.
+        if (pairedFactory?.requiresDisconnectBeforePairing == true) {
+            return CoreSwitchOutcome(
+                SessionRevocation.NotNeeded,
+                PairingAttempt.Rejected(
+                    PairingFailureKind.NotAvailableHere,
+                    IllegalStateException("Disconnect this browser session before pairing again."),
+                ),
+            )
+        }
         // 1) 目标配置：本地就能判死的错误不许先动旧 core（也不许烧掉用户的一次性码）。
         runCatching { SourceConfig.parse(raw.source, raw.host, raw.port, enteredCode, raw.tls) }
             .getOrElse {

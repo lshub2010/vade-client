@@ -2,6 +2,7 @@ package vade.ui.pages.chat
 
 import kotlinx.coroutines.flow.emptyFlow
 import vade.ui.chat.AttachmentState
+import vade.ui.chat.ApprovalReview
 import vade.ui.chat.ChatState
 import vade.ui.chat.Decision
 import vade.ui.chat.ChatTranscriptSource
@@ -19,11 +20,11 @@ import vade.ui.chat.StagedAttachment
  * 引用那个被冻结的枚举）。这样其余所有页面文件对皮肤零引用，`grep "import vade.ui.skin"`
  * 在本目录里必须为空 —— 一个可检查的边界，而不是一句口号。
  */
-fun ChatState.approveCall(callId: String): Boolean =
-    decideApproval(callId, Decision.Approve)
+fun ChatState.approveCall(callId: String, review: ApprovalReview? = null): Boolean =
+    decideApproval(callId, Decision.Approve, review)
 
-fun ChatState.denyCall(callId: String): Boolean =
-    decideApproval(callId, Decision.Deny)
+fun ChatState.denyCall(callId: String, review: ApprovalReview? = null): Boolean =
+    decideApproval(callId, Decision.Deny, review)
 
 /**
  * 上传中（进度还在走）。

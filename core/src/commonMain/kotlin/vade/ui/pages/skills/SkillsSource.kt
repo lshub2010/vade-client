@@ -24,6 +24,9 @@ interface SkillsSource {
     /** 是否假数据（决定页面画不画「假数据」提示）。 */
     val isFake: Boolean get() = false
 
+    /** A browser admin cookie can read but must never advertise a write path. */
+    val writable: Boolean get() = true
+
     /** 重读一次列表（首读 / 重试）。 */
     suspend fun refresh()
 
@@ -67,6 +70,8 @@ data class SkillEntry(
     val revision: Int = 0,
     /** 不可用原因（只对 [SkillStatus.Unavailable] 有意义）。 */
     val unavailableReason: String = "",
+    /** Missing tools and "pending" can coexist. Do not hide an unavailable proposal. */
+    val awaitingReview: Boolean = status == SkillStatus.Pending,
 )
 
 /** 技能列表的状态。 */
@@ -102,7 +107,7 @@ sealed interface SkillsState {
 
 /** 启用 / 停用是否可写（待审核与不可用的行没有开关）。 */
 fun SkillEntry.canToggle(): Boolean =
-    status == SkillStatus.Enabled || status == SkillStatus.Disabled
+    !awaitingReview && (status == SkillStatus.Enabled || status == SkillStatus.Disabled)
 
 /** 状态 → 中文标签（页面与汇总共用一份）。 */
 fun SkillStatus.label(): String = when (this) {

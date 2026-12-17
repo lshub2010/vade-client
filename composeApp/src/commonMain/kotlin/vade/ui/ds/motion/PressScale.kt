@@ -7,6 +7,7 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import vade.ui.ds.tokens.VadeDesign
 import androidx.compose.ui.graphics.graphicsLayer
 
 /**
@@ -33,13 +34,13 @@ fun Modifier.pressScale(
     interactionSource: InteractionSource,
     enabled: Boolean = true,
     pressedScale: Float = 0.97f,
-    durationMs: Int = VadeMotion.FastMs,
+    durationMs: Int = VadeDesign.motion.fastMs,
     reducedMotion: Boolean = rememberReducedMotion(),
 ): Modifier {
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
         targetValue = if (pressed && enabled && !reducedMotion) pressedScale else 1f,
-        animationSpec = tween(durationMillis = if (reducedMotion) 0 else durationMs, easing = VadeMotion.Enter),
+        animationSpec = tween(durationMillis = if (reducedMotion) 0 else durationMs, easing = VadeDesign.motion.enter),
         label = "pressScale",
     )
     return this.graphicsLayer {

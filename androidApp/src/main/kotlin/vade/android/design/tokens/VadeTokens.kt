@@ -301,6 +301,11 @@ data class VadeMetrics(
     val iconLg: Dp = 24.dp,
     /** 最小可点区域（无障碍）。 */
     val touchTargetMin: Dp = 48.dp,
+    /** 分段选择器外轨包含 Miuix 的上下内边距。 */
+    val segmentTrackHeight: Dp = 64.dp,
+    val segmentMaxWidth: Dp = 240.dp,
+    val choiceMinHeight: Dp = 56.dp,
+    val switchTrackHeight: Dp = 34.dp,
     /** 展厅色板高度。 */
     val swatchHeight: Dp = 32.dp,
     /** 展厅间距条高度。 */

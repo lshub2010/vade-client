@@ -15,13 +15,16 @@ internal data class ModuleRoute(val module: UiModuleEntry, val page: UiModulePag
     fun canEnter(panel: Boolean): Boolean = panel || page.entry != "panel"
 }
 
-private val moduleName = Regex("[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}")
-private val pageName = Regex("[a-z][a-z0-9_-]{0,31}")
+// C-03 module_id and instance_id, not free-form URL fields.
+internal fun validModuleName(value: String) = value.length in 3..128 && moduleName.matches(value)
+private val moduleName = Regex("[a-z][a-z0-9]*([.][a-z][a-z0-9_-]*)+")
+private val instanceName = Regex("[a-z0-9][a-z0-9-]{0,31}")
+internal val pageName = Regex("[a-z][a-z0-9_-]{0,31}")
 
 internal fun UiModulesResult.workspaceRoutes(): List<ModuleRoute> {
     val peers = modules.groupingBy { it.moduleId to it.instanceId }.eachCount()
     return modules.flatMap { module ->
-        if (!moduleName.matches(module.moduleId) || module.instanceId.isBlank() ||
+        if (!validModuleName(module.moduleId) || !instanceName.matches(module.instanceId) ||
             peers[module.moduleId to module.instanceId] != 1 || module.pages.size > 8 ||
             module.pages.distinctBy { it.id }.size != module.pages.size
         ) return@flatMap emptyList()
@@ -36,10 +39,10 @@ internal fun UiModulesResult.workspaceRoutes(): List<ModuleRoute> {
 
 /** No query params, host/credential changes, guessed instances or arbitrary URLs. */
 internal fun resolveModuleLink(link: String, routes: List<ModuleRoute>, panel: Boolean): ModuleRoute? {
-    if (link.length > 190 || !link.startsWith("vade://module/")) return null
-    val parts = link.removePrefix("vade://module/").split('/')
-    if (parts.size != 2 || !moduleName.matches(parts[0]) || !pageName.matches(parts[1])) return null
-    return routes.singleOrNull { it.module.moduleId == parts[0] && it.page.id == parts[1] && it.canEnter(panel) }
+    val target = parseNavigationLink(link) as? LinkTarget.Module ?: return null
+    val owners = routes.filter { it.module.moduleId == target.module }
+    if (owners.map { it.module.instanceId }.distinct().size != 1) return null
+    return owners.singleOrNull { it.page.id == target.page && it.canEnter(panel) && it.module.online }
 }
 
 internal fun advanceModuleRoute(
@@ -120,7 +123,7 @@ internal fun verifiedModuleTree(body: PageGetResult, route: ModuleRoute): PageNo
     return parsed.root
 }
 
-/** Sole wire adapter available to this host: no tool, submission or approval APIs. */
+/** Rendering and periodic refresh are strictly read-only. Only explicit gestures can prepare actions. */
 internal interface ModuleReader {
     suspend fun catalog(): UiModulesResult
     suspend fun body(key: ModulePageKey): PageGetResult
@@ -136,7 +139,10 @@ internal class LiveModuleReader(private val client: VadeClient) : ModuleReader {
 }
 
 internal sealed interface ModuleDisplay {
-    data class Available(val content: ResolvedNode?, val warning: Boolean, val dynamic: Boolean) : ModuleDisplay
+    data class Available(
+        val content: ResolvedNode?, val warning: Boolean, val dynamic: Boolean,
+        val env: PageEnv, val digest: String,
+    ) : ModuleDisplay
     data class Problem(val label: String) : ModuleDisplay
     data object Loading : ModuleDisplay
 }
@@ -151,7 +157,8 @@ internal suspend fun readModule(
     if (!route.module.online) return ModuleDisplay.Problem(PAGE_OFFLINE)
     return try {
         withTimeoutOrNull(timeoutMs) {
-            val tree = verifiedModuleTree(reader.body(route.key), route)
+            val body = reader.body(route.key)
+            val tree = verifiedModuleTree(body, route)
             val dynamic = referencesPageState(tree)
             val values = if (dynamic) reader.state(route.key) else null
             if (values != null) {
@@ -165,7 +172,7 @@ internal suspend fun readModule(
             val env = PageEnv(values, true, route.module.version, hasSession = hasSession)
             val report = PageResolveReport()
             val content = ModulePageResolver.resolve(tree, env, report)
-            ModuleDisplay.Available(content, report.notices.isNotEmpty(), dynamic)
+            ModuleDisplay.Available(content, report.notices.isNotEmpty(), dynamic, env, body.sha256)
         } ?: ModuleDisplay.Problem(PAGE_TIMEOUT)
     } catch (e: CancellationException) {
         throw e

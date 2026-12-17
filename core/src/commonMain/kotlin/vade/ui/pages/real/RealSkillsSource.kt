@@ -53,11 +53,15 @@ class RealSkillsSource constructor(
     private val admin: AdminApi?,
 ) : SkillsSource {
 
+    /** A native review page must correspond to the exact owner of these rows. */
+    fun isOwnedBy(api: AdminApi): Boolean = admin === api
+
     private val _state = MutableStateFlow<SkillsState>(SkillsState.Loading)
     override val skills: StateFlow<SkillsState> = _state.asStateFlow()
 
     /** 真源：页面不画「假数据」提示。 */
     override val isFake: Boolean get() = false
+    override val writable: Boolean get() = admin?.writable == true
 
     override suspend fun refresh() {
         // 已有列表在屏上时不闪空（stale-while-revalidate，与其它源同一条口径）。
@@ -102,8 +106,9 @@ class RealSkillsSource constructor(
      */
     override suspend fun setEnabled(id: String, enabled: Boolean) {
         val current = (_state.value as? SkillsState.Loaded) ?: return
-        val entry = current.skills.firstOrNull { it.id == id } ?: return
-        if (!entry.canToggle()) return
+        // A pending update and its active predecessor share an ID. Only the live
+        // row is toggleable; never overwrite the proposal with the PATCH receipt.
+        val entry = current.skills.singleOrNull { it.id == id && it.canToggle() } ?: return
         val api = admin ?: run {
             _state.value = SkillsState.Unauthorized(detail = NO_ADMIN)
             return
@@ -112,8 +117,13 @@ class RealSkillsSource constructor(
         when (result) {
             is AdminResult.Ok -> {
                 val updated = result.value.toEntry()
+                if (updated.id != id || updated.awaitingReview) {
+                    _state.value = SkillsState.Failed("技能回执与操作不符，请刷新。", retryable = true)
+                    return
+                }
+                val latest = (_state.value as? SkillsState.Loaded) ?: return
                 _state.value = SkillsState.Loaded(
-                    current.skills.map { if (it.id == id) updated else it },
+                    latest.skills.map { if (it === entry) updated else it },
                 )
             }
 
@@ -173,6 +183,7 @@ fun SkillSummary.toEntry(): SkillEntry {
         origin = origin,
         revision = revision,
         unavailableReason = reason,
+        awaitingReview = rawStatus == STATUS_PENDING,
     )
 }
 

@@ -5,6 +5,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.semantics.Role
@@ -33,25 +34,20 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpSize
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.TextField as MiuixTextField
 import top.yukonga.miuix.kmp.basic.TextFieldDefaults as MiuixTextFieldDefaults
 import vade.android.design.components.VadeAction
 import vade.android.design.glass.vadeGlass
 import vade.android.design.glass.VadeLiquidButton
+import vade.android.design.components.VadeChoice
 import vade.android.design.tokens.VadeDesign
-import vade.android.features.sessions.sessionFailure
 import vade.android.integration.VadeConnection
+import vade.ui.app.BackPage
+import vade.ui.app.LocalAppBackStack
 import vade.ui.chat.*
+import vade.ui.navigation.GuardInboundRoute
 import vade.ui.icon.VadeIcons
-import vade.ui.pages.sessions.FailureKind
-import vade.ui.pages.sessions.SessionsState
-import vade.ui.protocol.ModelEntry
-import vade.ui.protocol.ModelListParams
-import vade.ui.protocol.Optional
-import vade.ui.protocol.SessionModelGetParams
-import vade.ui.protocol.SessionModelSetParams
 
 @Composable
 internal fun ChatField(
@@ -64,6 +60,7 @@ internal fun ChatField(
 ) {
     val t = VadeDesign.tokens
     var value by remember { mutableStateOf(TextFieldValue(text, TextRange(text.length))) }
+    GuardInboundRoute { value.composition != null }
     val current = if (value.text == text) value else TextFieldValue(text, TextRange(text.length))
     val enter = remember { ComposerEnter() }
     SideEffect {
@@ -120,25 +117,39 @@ internal fun ChatComposer(
     answer: (@Composable () -> Unit)?, onSent: () -> Unit, actions: ConversationActions,
 ) {
     val t = VadeDesign.tokens
+    if (chat.sessionClosed || chat.closeNeedsReload) {
+        val retry = rememberCoroutineScope()
+        Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(if (chat.sessionClosed) "会话已结束 · 仅可查看" else "结束结果未确认",
+                    color = t.colors.textPrimary, style = t.typography.body)
+                if (chat.draft.isNotBlank()) {
+                    androidx.compose.foundation.text.selection.SelectionContainer {
+                        Text("未发送草稿：${chat.draft}", maxLines = 2, color = t.colors.textSecondary, style = t.typography.caption)
+                    }
+                }
+            }
+            if (chat.closeNeedsReload) ChatButton("重新载入", enabled = connection.connected) {
+                retry.launch { chat.loadHistory() }
+            }
+            ExportMenu(chat, actions)
+        }
+        return
+    }
     val focus = LocalFocusManager.current
     val requester = remember { FocusRequester() }
     val keepFocus = preference("KeepComposerFocus", true)
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val client = connection.client
-    var modelId by remember(client) { mutableStateOf<String?>(null) }
-    var catalog by remember(client) { mutableStateOf<List<ModelEntry>?>(null) }
-    var catalogLoading by remember(client) { mutableStateOf(false) }
-    var catalogError by remember(client) { mutableStateOf<SessionsState.Failed?>(null) }
-    var switchError by remember(client) { mutableStateOf<SessionsState.Failed?>(null) }
+    val models = chat.models
+    val selection = models?.snapshot
+    val model = selection?.current
+    val switching = models?.changing == true
     var focused by remember { mutableStateOf(false) }
     var savingEdit by remember { mutableStateOf(false) }
-    var catalogRequest by remember { mutableIntStateOf(0) }
-    var showModels by remember(client) { mutableStateOf(false) }
-    var switching by remember { mutableStateOf(false) }
-    var warn by remember { mutableStateOf(false) }
+    var showModels by remember(client, chat) { mutableStateOf(false) }
     var showQueue by remember { mutableStateOf(false) }
-    val model = catalog?.find { it.id == modelId }
     val editing = chat.editingId != null
     val draft = if (editing) chat.editDraft else chat.draft
     var checking by remember { mutableIntStateOf(0) }
@@ -147,32 +158,23 @@ internal fun ChatComposer(
     val streaming = chat.streamingTickerKey
     val count = remember(draft) { draft.codePointCount(0, draft.length) }
     val outbox = actions.outbox
-    val offline = !connection.connected && chat.phase == ChatPhase.Ready && !editing && chat.quoteCheckNotice == null && chat.draftQuote == null &&
+    val offline = chat.allowsChanges && !connection.connected && chat.phase == ChatPhase.Ready && !editing && chat.quoteCheckNotice == null && chat.draftQuote == null &&
         chat.staged.isEmpty() && outbox.hasSpace && !connection.busy
     var pendingOffline by remember { mutableStateOf<String?>(null) }
+    GuardInboundRoute { focused || savingEdit || showModels || showQueue || checking != 0 || pendingOffline != null }
     val awaitingInput = chat.currentInput != null
     val valid = chat.quoteCheckNotice == null && !awaitingInput && (editing || chat.draftQuote == null || chat.quoteSupported) &&
         canSendDraft((ready && outbox.entries.isEmpty() && !outbox.draining) || offline, switching || savingEdit,
         if (editing) chat.canConfirmEdit else chat.canSend, count, unsentFiles)
-    BackHandler(enabled = editing && !savingEdit) { chat.cancelEdit() }
-    LaunchedEffect(client, catalogRequest) {
-        if (client != null) {
-            launch {
-                val info = attempt { client.sessionModelGet(SessionModelGetParams(chat.sessionId)) }
-                modelId = info?.effective?.id ?: info?.modelId ?: info?.globalDefault
-            }
-            catalogLoading = true
-            catalogError = null
-            try {
-                catalog = client.modelList(ModelListParams()).models.orEmpty().filter { it.id.isNotBlank() }
-            } catch (cancel: CancellationException) {
-                throw cancel
-            } catch (error: Exception) {
-                catalogError = sessionFailure(error, "无法读取模型列表")
-            } finally {
-                catalogLoading = false
-            }
-        }
+    val canCancelEdit = editing && !savingEdit
+    // Use the shell's return order so an open panel closes before a draft is discarded.
+    if (LocalAppBackStack.current != null) {
+        BackPage(enabled = canCancelEdit) { chat.cancelEdit() }
+    } else {
+        BackHandler(enabled = canCancelEdit) { chat.cancelEdit() }
+    }
+    LaunchedEffect(client, chat, chat.phase) {
+        if (client != null && chat.phase == ChatPhase.Ready) models?.watch()
     }
     LaunchedEffect(chat.lastNotice) {
         chat.lastNotice?.let { Toast.makeText(context, it, Toast.LENGTH_LONG).show() }
@@ -184,7 +186,7 @@ internal fun ChatComposer(
         if (keepFocus) requester.requestFocus() else focus.clearFocus()
         onSent()
     }
-    fun send(force: Boolean = false) {
+    fun send() {
         if (!valid || savingEdit) return
         if (offline) {
             pendingOffline = draft
@@ -199,12 +201,6 @@ internal fun ChatComposer(
             return
         }
         val readyFiles = chat.staged.filter { it.attachment.state == AttachmentState.Uploaded }
-        if (!force && readyFiles.any { it.part is ContentPart.Image } &&
-            model?.inputModalities?.let { "image" !in it } == true
-        ) {
-            warn = true
-            return
-        }
         if (chat.submit() != null) {
             readyFiles.mapNotNull { it.pending }.forEach(connection.attachments::release)
             complete()
@@ -250,10 +246,39 @@ internal fun ChatComposer(
                             VadeAction(VadeIcons.Close, "取消引用") { chat.cancelQuote() }
                         }
                     }
+                    val review = chat.visionReview
+                    if (review != null) {
+                        Column(Modifier.fillMaxWidth().padding(horizontal = t.spacing.space12)) {
+                            Text(review.name, style = t.typography.caption, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(review.prompt, style = t.typography.caption, color = t.colors.textSecondary)
+                            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+                                val canAct = ready && !switching && checking == 0
+                                ChatButton("切换模型", enabled = canAct) { showModels = true }
+                                if (review.asFileAllowed || review.canResume) ChatButton(review.button, enabled = canAct) {
+                                    chat.resolveVision(review, asFile = review.asFileAllowed)
+                                }
+                                ChatButton("移除图片", enabled = canAct) {
+                                    val pick = chat.staged.firstOrNull { it.uploadId == review.uploadId }?.pending
+                                    if (chat.cancelUpload(review.uploadId)) pick?.let(connection.attachments::release)
+                                }
+                            }
+                        }
+                    } else if (chat.unknownVision) {
+                        Text("图片能力未知，将由服务端判断。", Modifier.padding(start = t.spacing.space12),
+                            style = t.typography.caption, color = t.colors.textSecondary)
+                    } else if (selection?.unavailable == true) {
+                        Row(Modifier.fillMaxWidth().padding(start = t.spacing.space12),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Text("当前模型不可用", Modifier.weight(1f), style = t.typography.caption, color = t.colors.danger)
+                            ChatButton("切换模型", enabled = ready && !switching) { showModels = true }
+                        }
+                    }
                     if (checking > 0) Text("正在检查 $checking 个附件", style = t.typography.caption,
                         modifier = Modifier.padding(horizontal = t.spacing.space12))
                     if (chat.staged.any { it.attachment.state == AttachmentState.Failed }) {
-                        Text("请重试或移除上传失败的附件", style = t.typography.caption, color = t.colors.danger,
+                        val hint = if (chat.staged.any { it.requiresSelection })
+                            "草稿附件需要重新上传，请移除后重新选择" else "请重试或移除上传失败的附件"
+                        Text(hint, style = t.typography.caption, color = t.colors.danger,
                             modifier = Modifier.padding(horizontal = t.spacing.space12))
                     }
                     UploadStrip(chat, connection)
@@ -319,15 +344,15 @@ internal fun ChatComposer(
                 val strip = if (tools.scrollTools) Modifier.horizontalScroll(rememberScrollState()) else Modifier
                 Row(Modifier.weight(1f).then(strip), verticalAlignment = Alignment.CenterVertically) {
                     AttachmentMenu(chat, connection, ready && !editing && !awaitingInput && checking == 0) { checking = it }
-                    val name = model?.displayName?.ifBlank { null } ?: modelId ?: "模型"
+                    val name = model?.displayName?.ifBlank { null } ?: selection?.id ?: "模型"
                     val pill = if (tools.scrollTools) Modifier.size(t.metrics.touchTargetMin) else Modifier.weight(1f)
                     VadeLiquidButton(
-                        onClick = { switchError = null; showModels = true },
+                        onClick = { showModels = true },
                         selected = showModels,
                         modifier = pill.height(t.metrics.touchTargetMin).semantics {
                             contentDescription = if (tools.showModelName) "显示模型选项" else "显示模型选项，$name"
                         },
-                        enabled = client != null && !switching,
+                        enabled = models != null && client != null && !switching,
                     ) {
                         val ink = if (showModels) t.colors.onAccent else t.colors.textSecondary
                         if (tools.showModelName) {
@@ -391,94 +416,74 @@ internal fun ChatComposer(
             },
         )
     }
-    ChatDialog(
-        title = "此模型不支持图片",
-        show = warn,
-        dismiss = { warn = false },
-        body = { Text("继续发送可能只会读取文字。", style = t.typography.body) },
-        actions = {
-            ChatButton("切换模型") { warn = false; showModels = true }
-            ChatButton("仍然发送", primary = true) { warn = false; send(true) }
-        },
-    )
-    if (showModels) {
+    if (showModels && models != null) {
+        var filter by remember(client, chat) { mutableStateOf(SessionModelFilter.All) }
+        LaunchedEffect(client, chat) { models.refresh() }
         fun select(id: String?) {
-            if (client == null || switching) return
-            if (switchError?.kind == FailureKind.Unsupported) return
-            switching = true
-            switchError = null
+            if (client == null || !ready || !models.canChoose) return
             scope.launch {
-                try {
-                    val result = client.sessionModelSet(SessionModelSetParams(
-                        chat.sessionId, if (id == null) Optional.Null else Optional.of(id),
-                    ))
-                    modelId = result.modelId
+                if (models.select(id) {
+                        chat.allowsChanges && chat.phase == ChatPhase.Ready && connection.client === client
+                    }) {
+                    chat.recheckImagesAfterModelChange()
                     showModels = false
-                    catalogRequest++
-                } catch (cancel: CancellationException) {
-                    throw cancel
-                } catch (error: Exception) {
-                    switchError = sessionFailure(error, "无法切换模型")
-                } finally { switching = false }
+                    Toast.makeText(context, "已更新会话模型，下轮生效。", Toast.LENGTH_SHORT).show()
+                }
             }
         }
-        val allowSwitch = client != null && !switching && switchError?.kind != FailureKind.Unsupported
+        val allowSwitch = client != null && ready && models.canChoose
         ChatDialog(
             title = "会话模型",
             dismiss = { showModels = false },
             body = {
-                if (catalogLoading || switching) LinearProgressIndicator(Modifier.fillMaxWidth())
-                (switchError ?: catalogError)?.let { failure ->
-                    Text(failure.message, style = t.typography.body, color = t.colors.danger)
+                if (models.loading || switching) LinearProgressIndicator(Modifier.fillMaxWidth())
+                models.failure?.let {
+                    Text(it, style = t.typography.body, color = if (models.readOnly) t.colors.textSecondary else t.colors.danger)
                 }
-                ChatButton("使用服务端默认模型", enabled = allowSwitch, selected = modelId == null) { select(null) }
-                // One scroll owner (ChatDialog), one opaque Miuix row per model.
-                catalog.orEmpty().forEach { entry ->
-                    val active = entry.id == modelId
-                    val canSelect = allowSwitch && entry.available != false
-                    val summary = listOfNotNull(
-                        entry.provider, entry.contextWindow?.let { "上下文 $it" } ?: "上下文未知",
-                        when (entry.inputModalities?.contains("image")) {
-                            true -> "支持图片"
-                            false -> "不支持图片"
-                            null -> "图片能力未知"
-                        },
-                        when (entry.supportsTools) {
-                            true -> "支持工具"
-                            false -> "不支持工具"
-                            null -> "工具能力未知"
-                        },
-                        entry.maxImagesPerTurn?.let { "每轮最多 $it 张" },
-                        entry.maxImagePx?.let { "上限 $it 像素" },
-                        entry.maxImageBytes?.let { "单图 ≤ ${formatBytes(it)}" },
-                        "不可用".takeIf { entry.available == false },
-                    ).joinToString(" · ")
-                    BasicComponent(
-                        title = entry.displayName ?: entry.id,
-                        summary = summary.takeIf { it.isNotBlank() },
-                        enabled = canSelect, role = Role.RadioButton,
-                        modifier = Modifier.fillMaxWidth().semantics {
-                            selected = active
-                            if (!canSelect) disabled()
-                        },
-                        endActions = {
-                            if (active) Icon(VadeIcons.Check, "当前模型", tint = t.colors.accent)
-                        },
-                        insideMargin = PaddingValues(horizontal = t.spacing.space8, vertical = t.spacing.space12),
-                        onClick = { if (canSelect) select(entry.id) },
+                if (selection != null) {
+                    Text(selection.label, style = t.typography.caption, color = t.colors.textSecondary)
+                    selection.choice.globalDefault?.let {
+                        Text("全局配置 · $it", style = t.typography.caption, color = t.colors.textSecondary)
+                    }
+                    VadeChoice("跟随服务端默认模型", enabled = allowSwitch && selection.canSelect(null),
+                        selected = selection.overrideId == null) { select(null) }
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup(),
+                        horizontalArrangement = Arrangement.spacedBy(t.spacing.space8)) {
+                        SessionModelFilter.entries.forEach { item ->
+                            VadeChoice(item.label, selected = item == filter) { filter = item }
+                        }
+                    }
+                    val visible = selection.entries.filter(filter::matches)
+                    // One scroll owner (ChatDialog), one opaque Miuix row per model.
+                    visible.forEach { entry ->
+                        val active = entry.id == selection.overrideId
+                        val canSelect = allowSwitch && selection.canSelect(entry.id)
+                        BasicComponent(
+                            title = entry.displayName?.takeIf { it.isNotBlank() } ?: entry.id,
+                            summary = selection.describe(entry),
+                            enabled = canSelect, role = Role.RadioButton,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = t.metrics.choiceMinHeight).semantics {
+                                selected = active
+                                if (!canSelect) disabled()
+                            },
+                            endActions = {
+                                if (active) Icon(VadeIcons.Check, "当前模型", tint = t.colors.accent)
+                            },
+                            insideMargin = PaddingValues(horizontal = t.spacing.space8, vertical = t.spacing.space12),
+                            onClick = { if (canSelect) select(entry.id) },
+                        )
+                    }
+                    if (visible.isEmpty()) Text(
+                        if (selection.entries.isEmpty()) "暂无可选模型" else "没有符合条件的模型",
+                        color = t.colors.textSecondary,
                     )
-                }
-                if (!catalogLoading && catalogError == null && catalog.isNullOrEmpty()) {
-                    Text("暂无可选模型", color = t.colors.textSecondary)
                 }
             },
             actions = {
-                if (catalogError?.retryable != false) {
-                    ChatButton(
-                        if (catalogError == null) "刷新" else "重试",
-                        enabled = !catalogLoading && !switching,
-                    ) { catalogRequest++ }
-                }
+                if (!models.readOnly) ChatButton(
+                    if (models.failure == null) "刷新" else "重试",
+                    enabled = !models.loading && !switching,
+                ) { scope.launch { models.refresh() } }
                 ChatButton("关闭") { showModels = false }
             },
         )

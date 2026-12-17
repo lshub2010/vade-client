@@ -2,6 +2,8 @@ package vade.ui.pages.chat
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.DisposableEffect
@@ -76,6 +78,7 @@ fun ChatPage(
     animate: Boolean = true,
     connected: Boolean = true,
     advancedContent: (@Composable () -> Unit)? = null,
+    externalRuntime: Boolean = false,
 ) {
     val colors = VadeDesign.colors
     val density = LocalDensity.current
@@ -108,15 +111,8 @@ fun ChatPage(
     }
     DisposableEffect(state) { onDispose { scrollJob?.cancel() } }
 
-    ChatStreamTicker(state, animate)
-    ChatUploadTicker(state, animate)
-    key(state) { ChatUploadRunner(state, animate) }
-
-    LaunchedEffect(state) {
-        if (!state.isRealSource) return@LaunchedEffect
-        launch { state.collectLiveEvents() }
-        state.loadHistory()
-    }
+    if (!externalRuntime) ChatRuntime(state, animate)
+    val box = rememberWorkspaceOutbox(state)
 
     ChatFollowScrollEffects(viewport = viewport, state = state, animate = animate)
 
@@ -152,6 +148,9 @@ fun ChatPage(
                 verticalArrangement = Arrangement.spacedBy(ChatRowGap),
             ) {
                 ChatPhaseRow(state)
+                if (box != null && state.textResynced) {
+                    ChatPill(text = "内容可能不完整，已重新同步", color = colors.textSecondary)
+                }
                 // FR-8.52 · 连续工具卡先在**渲染层**折成组（`items` 一行不动）。
                 val nodes = buildChatRowNodes(state.items) { call ->
                     isApprovalCard(call, state.approvalOutcome(call.id))
@@ -205,11 +204,13 @@ fun ChatPage(
                         }
                     }
                 }
+                if (box != null) WorkspacePendingRows(state, box)
                 state.lastNotice?.let { notice ->
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
                         ChatPill(text = notice, color = colors.textSecondary)
                     }
                 }
+                if (connected) DesktopSpeechHint(state, viewport)
                 ChatComposerTailSpacer(viewport)
             }
         }
@@ -228,12 +229,14 @@ fun ChatPage(
                 ),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            ChatComposer(
-                state = state,
-                enabled = connected,
-                advancedContent = advancedContent,
-                modifier = Modifier.widthIn(max = columnMax),
-            )
+            CompositionLocalProvider(LocalChatOutbox provides box) {
+                ChatComposer(
+                    state = state,
+                    enabled = connected,
+                    advancedContent = advancedContent,
+                    modifier = Modifier.widthIn(max = columnMax),
+                )
+            }
         }
 
         ChatNewContentCapsule(viewport = viewport, follower = viewport.follower)
@@ -280,6 +283,20 @@ private fun AskUserBackLayer(state: ChatState) {
  * 流式 ticker：键是 `ChatState.streamingTickerKey`（派生标量）—— 每条 delta 写 `items`
  * 只让派生记录失效，布尔不翻转就不重启协程、不重组页面。
  */
+/** Chat effects survive dock remounts when a platform root owns this one composition. */
+@Composable
+internal fun ChatRuntime(state: ChatState, animate: Boolean = true) = key(state) {
+    ChatStreamTicker(state, animate)
+    ChatUploadTicker(state, animate)
+    ChatUploadRunner(state, animate)
+
+    LaunchedEffect(state) {
+        if (!state.isRealSource) return@LaunchedEffect
+        launch { state.collectLiveEvents() }
+        state.loadHistory()
+    }
+}
+
 @Composable
 private fun ChatStreamTicker(state: ChatState, animate: Boolean) {
     val streaming = state.streamingTickerKey
@@ -333,4 +350,37 @@ internal fun quoteLabel(changed: Boolean, available: Boolean): String = buildStr
     append("引用")
     if (changed) append(" · 原消息已变更")
     append(if (available) " · 回到原消息" else " · 原消息不在当前记录中")
+}
+
+@Composable
+private fun WorkspacePendingRows(chat: ChatState, box: WorkspaceTextOutbox) {
+    val colors = VadeDesign.colors
+    box.rows.forEachIndexed { index, row ->
+        // A snapshot or a late event can win the race with an in-flight RPC.
+        if (!chat.hasAcceptedText(row.id)) key(row.id) {
+            var confirm by remember { mutableStateOf(false) }
+            Column(Modifier.fillMaxWidth().background(colors.primary.copy(alpha = .07f), RoundedCornerShape(16.dp))
+                .padding(horizontal = 16.dp, vertical = 10.dp)) {
+                SelectionContainer { DsText(row.text) }
+                DsText("待发 ${index + 1} · ${row.status.label}", style = VadeDesign.typography.caption,
+                    color = colors.textSecondary)
+                if (row.status != TextStatus.Sending) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        if (box.canRetry(chat, row)) DsText("按原编号继续",
+                            Modifier.clickable(role = Role.Button) { box.retry(chat, row) }.padding(vertical = 10.dp),
+                            color = colors.primary, style = VadeDesign.typography.caption)
+                        DsText(if (confirm) "确认移除本机待发" else "移除待发",
+                            Modifier.clickable(role = Role.Button) {
+                                if (confirm) box.remove(row) else confirm = true
+                            }.padding(vertical = 10.dp),
+                            color = colors.textSecondary, style = VadeDesign.typography.caption)
+                        if (confirm) DsText("取消", Modifier.clickable(role = Role.Button) { confirm = false }
+                            .padding(vertical = 10.dp), style = VadeDesign.typography.caption)
+                    }
+                    if (confirm) DsText("此操作不会撤回 Core 已收到的消息。", color = colors.textSecondary,
+                        style = VadeDesign.typography.caption)
+                }
+            }
+        }
+    }
 }

@@ -36,6 +36,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -363,17 +364,28 @@ private const val BodyLineHeightSp: Float = 15f * 1.55f
 /** 底部渐隐遮罩的高度。 */
 private val CollapseFadeHeight = 56.dp
 
+/**
+ * FR-8.73: leave the animation branch when the preference changes, even mid-turn.
+ * Read the returned state only in graphicsLayer so frames don't recompose the row.
+ */
+@Composable
+internal fun rememberExpansionAngle(
+    expanded: Boolean,
+    durationMs: Int,
+    label: String,
+    reducedMotion: Boolean = rememberReducedMotion(),
+): State<Float> {
+    val target = if (expanded) 180f else 0f
+    return if (reducedMotion) rememberUpdatedState(target)
+    else animateFloatAsState(target, animationSpec = VadeMotion.tween(durationMs), label = label)
+}
+
 /** 「展开全文 / 收起」：文字 + 一枚 120ms 旋转的箭头，不做按钮底色（它不是主操作）。 */
 @Composable
 private fun CollapseToggle(expanded: Boolean, onClick: () -> Unit) {
     val colors = VadeDesign.colors
-    val reduced = rememberReducedMotion()
     val interaction = remember { MutableInteractionSource() }
-    val angle by animateFloatAsState(
-        targetValue = if (expanded) 180f else 0f,
-        animationSpec = VadeMotion.tween(durationMs = if (reduced) 0 else VadeMotion.FastMs),
-        label = "collapseChevron",
-    )
+    val angle by rememberExpansionAngle(expanded, VadeMotion.FastMs, "collapseChevron")
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(VadeDesign.radii.full))
@@ -745,14 +757,11 @@ private fun PhaseMessage(
 @Composable
 internal fun ToolCallRow(state: ChatState, call: ToolCall) {
     val colors = VadeDesign.colors
-    var opened by remember(call.id) { mutableStateOf(false) }
+    // D94: a new failure opens once. Further detail updates respect the reader's choice.
+    var opened by remember(call.id, call.isError) { mutableStateOf(call.isError) }
     val collapsible = toolCardCollapsible(call)
-    val expanded = !collapsible || call.isError || call.state == ToolRunState.Failed || opened
-    val chevron by animateFloatAsState(
-        targetValue = if (expanded) 180f else 0f,
-        animationSpec = tween(VadeMotion.StandardMs, easing = VadeMotion.Enter),
-        label = "toolChevron",
-    )
+    val expanded = !collapsible || opened
+    val chevron by rememberExpansionAngle(expanded, VadeMotion.StandardMs, "toolChevron")
     GlassSurface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(VadeDesign.radii.lg),
@@ -927,7 +936,10 @@ internal fun ApprovalCardRow(state: ChatState, call: ToolCall) {
         if (recorded != ApprovalOutcome.Pending) return@LaunchedEffect
         while (true) {
             now = state.nowMs()
-            if (now >= expiresAt) break
+            if (now >= expiresAt) {
+                state.forgetExpiredReview(call.id)
+                break
+            }
             delay(ApprovalTickMs)
         }
     }
@@ -999,7 +1011,9 @@ internal fun ApprovalCardRow(state: ChatState, call: ToolCall) {
                 } else {
                     Column(horizontalAlignment = Alignment.End) {
                         DsText(
-                            text = if (outcome == ApprovalOutcome.TimedOut) "已自动拒绝" else outcome.label,
+                            text = if (outcome != ApprovalOutcome.TimedOut) outcome.label
+                            else if (state.isRealSource && state.approvalDecidedLabel(call.id) == null)
+                                "已过期，等待服务端确认" else "已自动拒绝",
                             style = VadeDesign.typography.micro.copy(fontWeight = FontWeight.SemiBold),
                             color = animatedColor,
                         )
@@ -1041,18 +1055,38 @@ internal fun ApprovalCardRow(state: ChatState, call: ToolCall) {
                 }
             }
             if (outcome == ApprovalOutcome.Pending) {
+                val review = state.approvalReview(call.id)
+                val canDecide = state.canDecideApproval(call.id)
+                if (review != null) {
+                    DsText(
+                        text = "请求工具：" + review.tool + "\n风险：" + review.risk +
+                            "\n截止（UTC）：" + review.deadlineUtc + "\n完整参数：" + review.args,
+                        style = VadeDesign.typography.micro,
+                        color = colors.onSurface,
+                    )
+                }
+                if (!canDecide && state.isRealSource) {
+                    DsText(
+                        text = if (state.approvalInFlight(call.id)) "已提交，等待服务端确认"
+                        else "当前连接不能审批，请在已授权的设备上查看完整请求。",
+                        style = VadeDesign.typography.micro,
+                        color = colors.textSecondary,
+                    )
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     ChatIconAction(
                         vector = VadeIcons.Check,
                         contentDescription = "允许 ${call.name}",
-                        onClick = { state.approveCall(call.id) },
+                        onClick = { state.approveCall(call.id, review) },
+                        enabled = canDecide,
                         tint = colors.success,
                         iconSize = 18.dp,
                     )
                     ChatIconAction(
                         vector = VadeIcons.Close,
                         contentDescription = "拒绝 ${call.name}",
-                        onClick = { state.denyCall(call.id) },
+                        onClick = { state.denyCall(call.id, review) },
+                        enabled = canDecide,
                         tint = colors.danger,
                         iconSize = 18.dp,
                     )
@@ -1188,6 +1222,7 @@ internal fun EditMessageRow(state: ChatState) {
                 .onFocusChanged { inputFocused = it.isFocused }
                 .focusRequester(focusRequester),
         )
+        ComposerBudgetHint(state.editBudget)
         Row(verticalAlignment = Alignment.CenterVertically) {
             DsText(
                 text = "${commandKeyLabel()}/Ctrl+Enter 重发 · Esc 取消",

@@ -1,6 +1,17 @@
 package vade.android.integration
 
+import vade.noise.PairingDrafts
+
+import vade.noise.DeviceFactory
+import vade.noise.DeviceNotVerified
+import vade.noise.DeviceTarget
+import vade.noise.deviceAddressAllowed
+import vade.noise.deviceFp
+import vade.noise.nativeBackend
+import vade.noise.parsePublicKey
+import android.content.Context
 import android.net.Uri
+import vade.ui.data.RealSessionSource
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -72,6 +83,8 @@ class VadeConnection internal constructor(
         (PairingRuntime.state as? PairingRuntimeState.Unpaired)?.storedCredentialKept == true
     var notice: String? by mutableStateOf(null)
         private set
+    internal var restoredAtLaunch = false
+        private set
     var busy: Boolean by mutableStateOf(false)
         private set
     internal var adminState: AndroidAdminState by mutableStateOf(adminOwner.state.value)
@@ -84,9 +97,9 @@ class VadeConnection internal constructor(
     private val adminRoute = CurrentAdmin { admin }
     private var uploadRoute: AndroidUploader? by mutableStateOf(null)
     val uploader: AttachmentUploader? get() = uploadRoute
-    // Core's current whitelist resolves module#instance, never a UI device.
+    // Only a separately enrolled UI on this exact committed native attachment may approve.
     // A successful IK handshake / blob token is NOT evidence of approval authority.
-    val canApprove: Boolean get() = false
+    fun canApproveSession(sessionId: String): Boolean = client?.currentApprovalLease(sessionId) != null
     val devicePairingAvailable: Boolean get() = nativeBackend != null
     var devicePublicKey: String? by mutableStateOf(null)
         private set
@@ -160,8 +173,42 @@ class VadeConnection internal constructor(
     private fun transferRoute(): AndroidUploader = uploadRoute?.takeIf { connected }
         ?: throw UploadFailedException("请先连接 Core。")
     suspend fun requireAttachmentAccess() = transferRoute().requireAttachmentAccess()
-    suspend fun download(fileId: String, output: Uri) = transferRoute().download(fileId, output)
-    suspend fun thumbnail(fileId: String): ByteArray = transferRoute().thumbnail(fileId)
+    internal fun attachmentRoute(source: RealSessionSource): AttachmentRoute? {
+        if (sources?.session !== source || !connected) return null
+        val route = uploadRoute ?: return null
+        val openedClient = client ?: return null
+        val socketOwner = openedClient.catalogOwner.value ?: return null
+        val onSameSocket = openedClient.routeConnectionCheck() ?: return null
+        return AttachmentRoute(route, openedClient, socketOwner) {
+            connected && sources?.session === source && uploadRoute === route &&
+                client === openedClient && onSameSocket()
+        }.takeIf { it.isCurrent() }
+    }
+
+    /** Captured socket and uploader; the generation is a UI invalidation signal, not a grant. */
+    internal class AttachmentRoute(
+        private val route: AndroidUploader,
+        private val client: VadeClient,
+        private val owner: VadeClient.CatalogOwner,
+        private val current: () -> Boolean,
+    ) {
+        val socketGeneration get() = client.catalogOwner
+
+        fun isCurrent(observed: VadeClient.CatalogOwner? = socketGeneration.value): Boolean =
+            observed === owner && socketGeneration.value === owner && current()
+
+        suspend fun save(
+            context: Context, spec: BlobDownloadSpec, partIsCurrent: () -> Boolean,
+            choose: suspend (String) -> Uri?,
+        ): Boolean = route.save(context, spec, choose) {
+            withContext(Dispatchers.Main.immediate) { isCurrent() && partIsCurrent() }
+        }
+
+        suspend fun thumbnail(fileId: String, previewIsCurrent: () -> Boolean): ByteArray =
+            route.thumbnail(fileId) {
+                withContext(Dispatchers.Main.immediate) { isCurrent() && previewIsCurrent() }
+            }
+    }
 
     internal var workspace by mutableStateOf(vade.android.features.sessions.SessionWorkspace())
         private set
@@ -202,6 +249,7 @@ class VadeConnection internal constructor(
             // An exported Activity's Intent extras are not authorization to switch servers,
             // consume a code, or replace a stored pairing. Only restore the user's own store.
             restore(PairingRuntime.restoreStoredCredential(emptySource()) { verifiedRestore(it, debug) })
+            restoredAtLaunch = sources != null
         }
     }
 
@@ -344,6 +392,7 @@ class VadeConnection internal constructor(
     }
 
     private fun discardSources() {
+        restoredAtLaunch = false
         stateJob?.cancel()
         stateJob = null
         connectionState = RealSessionState.Disconnected

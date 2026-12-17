@@ -206,6 +206,8 @@ internal fun UploadProgressRow(
                 )
                 DsText(
                     text = when {
+                        staged.requiresSelection -> "需重新选择"
+                        staged.awaitingVision -> "等待选择 · 尚未上传"
                         failed -> "上传失败 · 可重试"
                         staged.isUploaded() -> staged.uploadedDetail
                         // 校验阶段还没开始传字节，进度永远是 0% —— 说「上传中 0%」是在骗人。
@@ -237,6 +239,7 @@ internal fun UploadProgressRow(
                     tint = colors.textSecondary,
                 )
         }
+        if (staged.requiresSelection) return@Column
         // 进度条：槽 + 填充。失败态填满并转为 danger，不假装「0%」。
         Box(
             Modifier

@@ -73,6 +73,18 @@ class DraftStoreTest : IsolatedPreferencesTest() {
         assertNotEquals(store.load("s-a"), store.load("s-b"))
     }
 
+    @Test
+    fun aSecondPaneCannotDropTheFirstPanesDebouncedEdit() {
+        val disk = InMemoryPreferenceStore()
+        val store = DraftStore(disk, debounceMs = 60_000)
+        store.save("a", "first")
+        store.save("b", "second")
+        store.flush()
+        store.forgetMemory()
+        assertEquals("first", DraftStore(disk).load("a"))
+        assertEquals("second", DraftStore(disk).load("b"))
+    }
+
     // --- ChatState wiring -----------------------------------------------------
 
     // ④ 页面重建（同一个 sessionId 上的第二个 ChatState）把草稿恢复回来 —— 注入的隔离 store

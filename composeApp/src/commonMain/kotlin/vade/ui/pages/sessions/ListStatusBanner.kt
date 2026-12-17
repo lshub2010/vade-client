@@ -36,9 +36,9 @@ import vade.ui.icon.VadeIcons
  * | [SessionsState.Failed] `kind = Read` | Ban | 读失败；`retryable` 决定有没有重试按钮 |
  * | [SessionsState.Failed] `kind = Unsupported` | Shield | core 没有这个方法，重试永远不会变好 |
  * | [SessionsState.Unpaired] `lostRealData = false` | User | 从未配对，列表为空是**因为没有源** |
- * | [SessionsState.Unpaired] `lostRealData = true` | Refresh | 凭据被拒，原来的列表看不到（不是被删了） |
+ * | [SessionsState.Unpaired] `lostRealData = true` | Refresh | 暂时无法读取；不推断磁盘或远端记录状态 |
  *
- * 最后两行是同一个状态的两个分支：`lostRealData` 为 `true` 时用 warning 色调 + 「不是会话被删了」，
+ * 最后两行是同一个状态的两个分支：`lostRealData` 为 `true` 时用 warning 色调，并说明无法读取不等于已删除，
  * 因为它比首次运行严重得多 —— 用户曾经有过真数据。
  */
 @Composable
@@ -116,11 +116,7 @@ private fun FailedRow(
         modifier = modifier,
         icon = if (unsupported) VadeIcons.Pending else VadeIcons.Failed,
         title = if (unsupported) UNSUPPORTED_TITLE else FAILED_TITLE,
-        body = if (unsupported) {
-            "$UNSUPPORTED_BODY（core 原话：${state.message}）"
-        } else {
-            "${if (state.retryable) FAILED_RETRY_BODY else FAILED_FATAL_BODY}（core 原话：${state.message}）"
-        },
+        body = state.recoveryHint(),
         tint = VadeDesign.colors.danger,
         background = VadeDesign.colors.danger.copy(alpha = if (VadeDesign.isDark) 0.16f else 0.08f),
         titleColor = VadeDesign.colors.danger,
@@ -213,6 +209,13 @@ private fun StatusRow(
     }
 }
 
+// Never present arbitrary transport text as a recovery instruction.
+internal fun SessionsState.Failed.recoveryHint(): String = when {
+    kind == FailureKind.Unsupported -> UNSUPPORTED_BODY
+    retryable -> FAILED_RETRY_BODY
+    else -> FAILED_FATAL_BODY
+}
+
 // --- 文案 ---------------------------------------------------------------------------
 // 每条都是独立常量：测试与画面共用一份，改一句话不会悄悄改到另一个分支。
 
@@ -220,26 +223,26 @@ internal const val FIXTURE_BANNER: String =
     "演示数据 · 不连接真实 Core"
 
 internal const val LOADING_TITLE: String = "正在读取会话列表"
-internal const val LOADING_BODY: String = "还没读到 —— 这不等于「没有会话」，读完才知道。"
+internal const val LOADING_BODY: String = "正在同步最近的对话。"
 
-internal const val EMPTY_TITLE: String = "没有会话"
-internal const val EMPTY_BODY: String = "core 确实返回了 0 条会话；这是空列表，不是读取失败。"
+internal const val EMPTY_TITLE: String = "暂无会话"
+internal const val EMPTY_BODY: String = "新建会话后，最近的对话会显示在这里。"
 
 internal const val FAILED_TITLE: String = "会话列表读取失败"
-internal const val FAILED_RETRY_BODY: String = "这次读取失败了，可以重试。"
-internal const val FAILED_FATAL_BODY: String = "这个错误重试不会变好，需要先修配置或权限。"
+internal const val FAILED_RETRY_BODY: String = "请检查连接后重试。"
+internal const val FAILED_FATAL_BODY: String = "请检查 Core 配置和访问权限，再重新连接。"
 
-internal const val UNSUPPORTED_TITLE: String = "这个 core 不支持会话列表"
+internal const val UNSUPPORTED_TITLE: String = "暂不支持会话列表"
 internal const val UNSUPPORTED_BODY: String =
-    "会话列表方法不存在（-32601 / unknown method）。重试永远不会变好，要升级 core 或换一个端口。"
+    "请核对 Core 的地址和版本。当前连接不支持读取会话列表。"
 
 internal const val UNPAIRED_FIRST_TITLE: String = "还没有配对"
 internal const val UNPAIRED_FIRST_BODY: String =
-    "这台设备还没有连上任何 core：列表是空的，因为现在没有数据源。"
+    "与 Core 配对后，就能查看会话或开始新对话。"
 
-internal const val UNPAIRED_LOST_TITLE: String = "凭据被拒绝，原来的列表不可见"
+internal const val UNPAIRED_LOST_TITLE: String = "需要重新配对"
 internal const val UNPAIRED_LOST_BODY: String =
-    "会话没有被删除：磁盘上还在，只是这条凭据被 core 拒了，所以读不到。重新配对就能看到。"
+    "暂时无法读取，这不代表会话已删除。请与原来的 Core 重新配对。"
 
 internal const val RETRY: String = "重试"
 internal const val PAIR: String = "去配对"

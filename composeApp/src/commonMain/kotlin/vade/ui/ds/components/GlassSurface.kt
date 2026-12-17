@@ -34,6 +34,9 @@ import com.kyant.backdrop.highlight.Highlight
 import com.kyant.shapes.RoundedRectangularShape
 import vade.ui.ds.platform.isBackdropSupported
 import vade.ui.ds.tokens.VadeDesign
+import vade.ui.ds.tokens.over
+import vade.ui.ds.theme.LocalAppearance
+import vade.ui.ds.theme.Skin
 
 /**
  * 当前页面提供的背景捕获源。为 `null` 时 [GlassSurface] 自动降级为纯色玻璃。
@@ -88,16 +91,25 @@ fun GlassSurface(
     borderColor: Color = VadeDesign.colors.divider.copy(alpha = VadeDesign.glass.borderAlpha),
     borderWidth: Dp = 1.dp,
     contentPadding: PaddingValues = PaddingValues(0.dp),
+    frosted: Boolean = (LocalAppearance.current?.skin ?: Skin.Glass) == Skin.Glass,
     content: @Composable BoxScope.() -> Unit,
 ) {
-    // Desktop/Web use only Gaussian blur. No lens, vibrancy or highlight shaders here,
-    // including after a theme change or when a sheet replaces its backdrop.
-    if (LocalWorkspaceMode.current != null) {
+    // A frosted dock is independent of the page skin. Keep the same Box and content slot
+    // through a skin switch so fields, focus, popups and chat collectors are not re-created.
+    val workspace = LocalWorkspaceMode.current != null
+    val solid = if (tint == Color.Unspecified) VadeDesign.colors.surface else tint.over(VadeDesign.colors.surface)
+    val material = if (!frosted) {
+        val outlined = LocalAppearance.current?.skin != Skin.Material
+        Modifier.clip(shape).background(solid)
+            .then(if (outlined) Modifier.border(borderWidth, borderColor, shape) else Modifier)
+    } else if (workspace) {
+        // Desktop/Web use only Gaussian blur. No lens, vibrancy or highlight shaders here,
+        // including after a theme change or when a sheet replaces its backdrop.
         val reduce = LocalReduceTransparency.current
         val supported = !reduce && backdrop != null && (backdropSupportOverride
             ?: runCatching { isRenderEffectSupported() }.getOrDefault(false))
         val color = if (tint == Color.Unspecified) VadeDesign.colors.surface else tint
-        val material = if (supported && backdrop != null) {
+        if (supported && backdrop != null) {
             Modifier.drawBackdrop(
                 backdrop = backdrop,
                 shape = { shape },
@@ -105,22 +117,25 @@ fun GlassSurface(
                 highlight = null,
                 shadow = null,
                 onDrawSurface = { drawRect(color) },
-            )
+            ).border(borderWidth, borderColor, shape)
         } else {
-            Modifier.clip(shape).background(color.copy(alpha = 1f))
+            Modifier.clip(shape).background(solid).border(borderWidth, borderColor, shape)
         }
-        Box(
-            modifier.then(material).border(borderWidth, borderColor, shape).padding(contentPadding),
-            content = content,
-        )
-        return
-    }
+    } else nativeGlass(shape, tint, blurRadius, lensHeight, lensAmount, backdrop, highlight, borderColor, borderWidth)
 
+    Box(modifier.then(material).padding(contentPadding), content = content)
+}
+
+@Composable
+private fun nativeGlass(
+    shape: Shape, tint: Color, blurRadius: Dp, lensHeight: Dp, lensAmount: Dp, backdrop: Backdrop?,
+    highlight: Highlight?, borderColor: Color, borderWidth: Dp,
+): Modifier {
     val glassEnabled = backdrop != null && isBackdropSupported()
     // lens() 只支持带 SDF 的形状；其它形状只画模糊，避免 draw 阶段抛异常。
     val lensSafe = shape is CornerBasedShape || shape is RoundedRectangularShape
 
-    val glass = if (glassEnabled && backdrop != null) {
+    return if (glassEnabled && backdrop != null) {
         Modifier.drawBackdrop(
             backdrop = backdrop,
             shape = { shape },
@@ -140,13 +155,6 @@ fun GlassSurface(
     } else {
         Modifier.fallbackGlass(shape, tint, borderColor, borderWidth)
     }
-
-    Box(
-        modifier = modifier
-            .then(glass)
-            .padding(contentPadding),
-        content = content,
-    )
 }
 
 /**

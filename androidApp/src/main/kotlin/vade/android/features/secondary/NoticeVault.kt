@@ -1,5 +1,9 @@
 package vade.android.features.secondary
 
+import vade.noise.DeviceFactory
+import vade.noise.DraftCipher
+import vade.noise.DraftProof
+import vade.noise.SealedRows
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
@@ -9,10 +13,6 @@ import javax.crypto.SecretKey
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import vade.android.integration.DeviceFactory
-import vade.android.integration.DraftCipher
-import vade.android.integration.DraftProof
-import vade.android.integration.SealedRows
 import vade.ui.data.PairingRuntime
 import vade.ui.data.PairingRuntimeState
 import vade.ui.protocol.KtorTransportFactory

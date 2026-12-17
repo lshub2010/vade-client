@@ -1,6 +1,7 @@
 package vade.android.shell
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Easing
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -30,7 +31,9 @@ internal data class PagePose(val offset: Dp, val opacity: Float) {
     }
 }
 
-internal data class PagePlan(val start: PagePose, val duration: Int, val changesTab: Boolean)
+internal data class PagePlan(
+    val start: PagePose, val duration: Int, val changesTab: Boolean, val curve: Easing,
+)
 
 /** Return null on first mount, same-location updates, shortcuts and nested redirects during a tab change. */
 internal fun pagePlan(
@@ -57,7 +60,7 @@ internal fun pagePlan(
     }
     val opacity = interrupted?.opacity ?: if (reduced) .82f else .48f
     val duration = if (back || reduced || interrupted != null) tokens.motion.fastMs else tokens.motion.standardMs
-    return PagePlan(PagePose(offset, opacity), duration, tabChange)
+    return PagePlan(PagePose(offset, opacity), duration, tabChange, tokens.motion.enter)
 }
 
 /** Android does not always change InputMode before delivering Ctrl+number or Escape. Observe,
@@ -86,7 +89,7 @@ internal class PageArrival(val address: PageAddress, private val plan: PagePlan?
     val changesTab get() = plan?.changesTab == true
 
     suspend fun run() {
-        if (plan != null) progress.animateTo(1f, VadeMotion.tween(durationMs = plan.duration))
+        if (plan != null) progress.animateTo(1f, VadeMotion.tween(durationMs = plan.duration, easing = plan.curve))
     }
 
     fun unfinished(): PagePose? = plan?.let {

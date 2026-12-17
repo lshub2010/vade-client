@@ -949,7 +949,7 @@ class AdminBindFormTest : IsolatedPreferencesTest() {
         assertTrue(success.session.setupRequired, "setup_required=true 要一路带进 BindSession")
         assertEquals(
             listOf(
-                "POST https://$uriHost/admin/bind/info",
+                "GET https://$uriHost/admin/bind/info",
                 "POST https://$uriHost/admin/bind",
             ),
             recorded,

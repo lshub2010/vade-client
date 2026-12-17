@@ -79,7 +79,8 @@ internal fun InputRequest(chat: ChatState, input: PendingInput, ready: Boolean, 
                         Modifier.selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = select)
                     }
                     Row(
-                        Modifier.fillMaxWidth().heightIn(min = t.metrics.touchTargetMin).then(control),
+                        Modifier.fillMaxWidth().heightIn(min = t.metrics.choiceMinHeight).then(control)
+                            .padding(vertical = t.spacing.space8),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(t.spacing.space12),
                     ) {
@@ -145,8 +146,14 @@ private fun ToolRow(chat: ChatState, call: ToolCall, collapse: Boolean, canAppro
     val approval = isApprovalCard(call, outcome)
     val collapsible = toolCardCollapsible(call) && !call.isHighRisk
     val pending = approval && outcome == ApprovalOutcome.Pending && seconds != 0
+    val review = if (pending && canApprove) chat.approvalReview(id) else null
+    LaunchedEffect(chat, id, seconds == 0) {
+        if (seconds == 0) chat.forgetExpiredReview(id)
+    }
     var expanded by remember(call.isError, pending, collapsible) { mutableStateOf(!collapse || call.isError || pending || !collapsible) }
     val status = when {
+        approval && (outcome == ApprovalOutcome.TimedOut || (outcome == ApprovalOutcome.Pending && seconds == 0)) ->
+            if (chat.isRealSource && chat.approvalDecidedLabel(id) == null) "已过期，等待服务端确认" else "已自动拒绝"
         approval -> outcome.label
         call.isError -> "失败"
         call.state == ToolRunState.Succeeded -> "完成"
@@ -169,7 +176,11 @@ private fun ToolRow(chat: ChatState, call: ToolCall, collapse: Boolean, canAppro
     if (expanded) {
         SelectionContainer {
             Column(Modifier.padding(bottom = t.spacing.space12), verticalArrangement = Arrangement.spacedBy(t.spacing.space8)) {
-                if (approval) Text("请求执行：${call.name}", style = t.typography.subtitle)
+                if (approval) Text("请求执行：" + (review?.tool ?: call.name), style = t.typography.subtitle)
+                if (review != null) {
+                    Text("风险：" + review.risk + " · 截止（UTC）：" + review.deadlineUtc, style = t.typography.caption)
+                    Text("完整参数：" + review.args, style = t.typography.body)
+                }
                 Text("风险：${call.risk}", color = if (call.isHighRisk) t.colors.danger else t.colors.textSecondary,
                     style = t.typography.caption)
                 toolMetaRows(call, chat.batchSize(call.batchId)).forEach { row ->
@@ -187,13 +198,15 @@ private fun ToolRow(chat: ChatState, call: ToolCall, collapse: Boolean, canAppro
                 progress = { (it / 60f).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
             Text("剩余 $it 秒", style = t.typography.caption)
         }
-        if (!canApprove || chat.approvalRequestId(id) == null) {
+        if (chat.approvalInFlight(id)) {
+            Text("已提交，等待服务端确认", style = t.typography.caption)
+        } else if (!canApprove || review == null || !chat.canDecideApproval(id)) {
             Text("此连接无法审批，请在有审批权限的设备上处理。", Modifier.padding(vertical = t.spacing.space12),
                 color = t.colors.textSecondary, style = t.typography.caption)
         } else {
             Row(Modifier.fillMaxWidth().padding(bottom = t.spacing.space12), horizontalArrangement = Arrangement.spacedBy(t.spacing.space8, Alignment.End)) {
-                ChatButton("拒绝") { chat.decideApproval(id, Decision.Deny) }
-                ChatButton("仅允许一次", enabled = expanded, primary = true) { chat.decideApproval(id, Decision.Approve) }
+                ChatButton("拒绝") { chat.decideApproval(id, Decision.Deny, review) }
+                ChatButton("仅允许一次", enabled = expanded, primary = true) { chat.decideApproval(id, Decision.Approve, review) }
             }
         }
     }

@@ -32,18 +32,30 @@
          other host must use TLS are documented in res/xml/network_security_config.xml. -->
     <application
         android:allowBackup="false"
+        android:icon="@mipmap/ic_vade_agent"
+        android:roundIcon="@mipmap/ic_vade_agent_round"
         android:label="Vade"
         android:networkSecurityConfig="@xml/network_security_config"
         android:supportsRtl="true"
         android:theme="@style/Theme.Vade">
         <activity
             android:name="vade.android.AndroidRewriteActivity"
+            android:launchMode="singleTop"
             android:windowSoftInputMode="adjustResize"
             android:exported="true"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode|density">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- Navigation only, not pair/bind/task/approval or arbitrary URLs. Runtime checks the raw URI. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="vade" android:host="session" android:pathPrefix="/" />
+                <data android:scheme="vade" android:host="module" android:pathPrefix="/" />
+                <data android:scheme="vade" android:host="settings" android:pathPrefix="/" />
             </intent-filter>
         </activity>
         <!-- g-shadow-android probe: no intent filter, explicit component only. exported=true

@@ -82,6 +82,14 @@ class UsageWiringTest {
     }
 
     @Test
+    fun belowTheThresholdFalseEnforcedDoesNotPromiseWarningOnlyPolicy() {
+        val budget = projectBudget(BudgetUsage("session", 10_000, 1_000, 0.1, "ok", false))!!
+        val caption = budgetCaption(budget)
+        assertTrue("当前不阻断" in caption)
+        assertFalse("仅警告" in caption)
+    }
+
+    @Test
     fun warnedBudgetKeepsTheRawStateAndPercent() {
         val rows = projectBudget(
             BudgetUsage(scope = "session", limit = 20_000, used = 17_000, ratio = 0.85, state = "warn", enforced = false),

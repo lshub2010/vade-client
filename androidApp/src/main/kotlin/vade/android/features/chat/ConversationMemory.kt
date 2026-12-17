@@ -15,6 +15,7 @@ internal class ConversationMemory {
     private val ids = ClientMsgIds()
 
     fun outbox(sessionId: String) = outboxes.getOrPut(sessionId) { TextOutbox({ "offline-" + ids.next() }) }
+    fun hasPending(id: String) = outboxes[id]?.entries?.isNotEmpty() == true
     fun marked(id: String) = unread[id] == true
     fun mark(id: String, value: Boolean) {
         if (value) unread[id] = true else unread.remove(id)

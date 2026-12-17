@@ -17,6 +17,7 @@ import top.yukonga.miuix.kmp.theme.lightColorScheme
 import vade.ui.ds.tokens.LocalVadeTokens
 import vade.ui.ds.tokens.VadeColors
 import vade.ui.ds.tokens.VadeTokens
+import vade.ui.ds.tokens.withSkin
 
 /**
  * Vade 设计系统的主题入口。
@@ -44,31 +45,38 @@ import vade.ui.ds.tokens.VadeTokens
  */
 @Composable
 fun VadeTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
+    darkTheme: Boolean = LocalAppearance.current?.dark(isSystemInDarkTheme()) ?: isSystemInDarkTheme(),
     dynamicColor: Boolean = false,
+    appearance: AppearanceState? = LocalAppearance.current,
     content: @Composable () -> Unit,
 ) {
     val workspace = LocalWorkspaceMode.current != null
-    val lightPalette = remember(workspace) {
-        if (!workspace) VadeColors.light() else VadeColors.light().copy(
+    val skin = appearance?.skin ?: Skin.Glass
+    val defaults = remember(skin, darkTheme) { VadeTokens.of(darkTheme).withSkin(skin) }
+    val lightPalette = remember(workspace, skin) {
+        val base = VadeColors.light()
+        val palette = if (!workspace) base else base.copy(
             background = Color(0xFFF6F7F9), surfaceElevated = Color(0xFFF0F2F6),
             primary = Color(0xFF1A51B9), onSurface = Color(0xFF171A21),
             onBackground = Color(0xFF171A21), textSecondary = Color(0xFF494E59),
             textDisabled = Color(0xFF646B77), divider = Color(0xFFE4E4E7),
         )
+        VadeTokens.light().copy(colors = palette).withSkin(skin).colors
     }
-    val darkPalette = remember(workspace) {
-        if (!workspace) VadeColors.dark() else VadeColors.dark().copy(
+    val darkPalette = remember(workspace, skin) {
+        val base = VadeColors.dark()
+        val palette = if (!workspace) base else base.copy(
             background = Color(0xFF0E1014), surface = Color(0xFF181B21),
             surfaceElevated = Color(0xFF20232A), primary = Color(0xFF8EB8FF),
             textSecondary = Color(0xFFB3B6C0), textDisabled = Color(0xFF9398A5),
             divider = Color(0x14FFFFFF),
         )
+        VadeTokens.dark().copy(colors = palette).withSkin(skin).colors
     }
     val base = if (darkTheme) darkPalette else lightPalette
 
     // 两条路径共用一套 MiuixTheme 调用：dynamicColor 只切换 colorSchemeMode。
-    val controller = remember(darkTheme, dynamicColor, workspace) {
+    val controller = remember(darkTheme, dynamicColor, workspace, skin) {
         ThemeController(
             colorSchemeMode = if (dynamicColor) ColorSchemeMode.MonetSystem else ColorSchemeMode.System,
             lightColors = lightPalette.toMiuixColors(dark = false),
@@ -108,8 +116,7 @@ fun VadeTheme(
         val miuixColors = MiuixTheme.colorScheme
         val derived = remember(miuixColors, base) { base.derivedFrom(miuixColors) }
         val effective = if (dynamicColor) derived else base
-        val defaults = remember { VadeTokens.light() }
-        val typography = remember(fontGeneration) {
+        val typography = remember(fontGeneration, defaults) {
             val styles = defaults.typography
             if (fontGeneration == 0) styles else styles.copy(
                 display = styles.display.copy(fontFamily = VadeFonts.sans),
@@ -120,7 +127,7 @@ fun VadeTheme(
                 micro = styles.micro.copy(fontFamily = VadeFonts.sans),
             )
         }
-        val tokens = remember(effective, darkTheme, typography, workspace) {
+        val tokens = remember(effective, darkTheme, typography, workspace, defaults) {
             VadeTokens(
                 colors = effective,
                 spacing = defaults.spacing,
@@ -132,7 +139,7 @@ fun VadeTheme(
                 isDark = darkTheme,
             )
         }
-        CompositionLocalProvider(LocalVadeTokens provides tokens) {
+        CompositionLocalProvider(LocalVadeTokens provides tokens, LocalAppearance provides appearance) {
             content()
         }
     }

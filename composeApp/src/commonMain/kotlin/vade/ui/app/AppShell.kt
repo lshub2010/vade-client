@@ -41,11 +41,25 @@ import androidx.compose.ui.unit.dp
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.LocalContentColor
 import vade.ui.ds.components.GlassBottomBar
+import vade.ui.ds.components.bottomRowHeight
+import vade.ui.ds.theme.LocalAppearance
+import vade.ui.ds.theme.NavigationStyle
+import vade.ui.ds.theme.Skin
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.platform.LocalDensity
 import vade.ui.ds.components.GlassSurface
 import vade.ui.ds.components.VadeTab
 import vade.ui.ds.motion.pressScale
 import vade.ui.ds.tokens.VadeDesign
 import vade.ui.icon.VadeIcon
+
+/** FR-8.20 / 76: the medium Miuix floating bar is not promoted to a rail. */
+fun ShellLayout.navigationFor(skin: Skin, style: NavigationStyle): ShellLayout =
+    if (tier == ShellTier.Medium && skin == Skin.Miuix && style == NavigationStyle.Floating)
+        copy(nav = NavMode.BottomBar, railWidth = 0.dp)
+    else this
 
 /** 大标题 + 副标题形态下顶栏自身的高度（内容留白的第一项；状态栏另加）。 */
 val TopBarBaseHeight: Dp = 94.dp
@@ -97,10 +111,16 @@ fun AppShell(
     rightPanelOpen: Boolean = false,
     rightPanel: (@Composable () -> Unit)? = null,
     navRailVisible: Boolean = true,
+    hideBottomBar: Boolean = false,
 ) {
     val colors = VadeDesign.colors
     val workspace = LocalWorkspaceMode.current != null
-    val chromeBackdrop = if (workspace && !LocalReduceTransparency.current) rememberLayerBackdrop() else null
+    val appearance = LocalAppearance.current
+    val style = appearance?.bar ?: NavigationStyle.FloatingBlur
+    val showBar = layout.showsBottomBar && !hideBottomBar
+    val gap = if (style == NavigationStyle.Fixed) 0.dp else BottomBarDock
+    val needsBlur = (appearance?.skin ?: Skin.Glass) == Skin.Glass || (showBar && style == NavigationStyle.FloatingBlur)
+    val chromeBackdrop = if (workspace && needsBlur && !LocalReduceTransparency.current) rememberLayerBackdrop() else null
     val panelWidth = if (layout.hasRightPanel && rightPanelOpen && rightPanel != null) {
         layout.panelWidth
     } else {
@@ -118,7 +138,7 @@ fun AppShell(
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val contentInsets = PaddingValues(
         top = statusTop + TopBarGap + (if (workspace) 72.dp else TopBarBaseHeight),
-        bottom = if (layout.showsBottomBar) BottomBarHeight + navBottom + BottomBarDock else 0.dp,
+        bottom = if (showBar) bottomRowHeight() + 12.dp + navBottom + gap else 0.dp,
     )
 
     Box(Modifier.fillMaxSize()) {
@@ -157,15 +177,15 @@ fun AppShell(
             CompositionLocalProvider(LocalVadeBackdrop provides (chromeBackdrop ?: LocalVadeBackdrop.current)) { topBar() }
         }
 
-        if (layout.showsBottomBar) {
+        if (showBar) {
             Box(
                 Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .padding(
-                        start = VadeDesign.spacing.space12,
-                        end = VadeDesign.spacing.space12,
-                        bottom = BottomBarDock,
+                        start = gap,
+                        end = gap,
+                        bottom = gap,
                     ),
             ) {
                 CompositionLocalProvider(LocalVadeBackdrop provides (chromeBackdrop ?: LocalVadeBackdrop.current)) {
@@ -187,16 +207,19 @@ fun AppShell(
  * 文字标签已经承担了可读名称，重复描述会让读屏读两遍。
  */
 @Composable
-private fun appBarTabs(): List<VadeTab> = VadeAppTabs.map { tab ->
+internal fun appBarTabs(): List<VadeTab> = VadeAppTabs.map { tab ->
+    val label = taskTabLabel(tab)
+    val compact = LocalDensity.current.fontScale > 1.15f
+    val notice = label.takeIf { compact && it != tab.title }
     VadeTab(
-        title = tab.title,
+        title = if (compact) tab.title else label,
         icon = {
-            VadeIcon(
-                vector = tab.icon,
-                contentDescription = null,
-                size = 20.dp,
-                tint = LocalContentColor.current,
-            )
+            Box {
+                VadeIcon(tab.icon, notice, size = 20.dp, tint = LocalContentColor.current)
+                if (notice != null) Box(
+                    Modifier.align(Alignment.TopEnd).size(7.dp).background(VadeDesign.colors.danger, CircleShape),
+                )
+            }
         },
     )
 }
@@ -219,12 +242,12 @@ private fun VadeNavRail(
 ) {
     val colors = VadeDesign.colors
     val workspace = LocalWorkspaceMode.current != null
+    val style = LocalAppearance.current?.bar ?: NavigationStyle.FloatingBlur
+    val gap = if (style == NavigationStyle.Fixed) 0.dp else 6.dp
     GlassSurface(
-        modifier = Modifier.width(width).fillMaxHeight(),
-        shape = RoundedCornerShape(
-            topEnd = VadeDesign.radii.xl,
-            bottomEnd = VadeDesign.radii.xl,
-        ),
+        modifier = Modifier.width(width).fillMaxHeight().padding(vertical = gap),
+        shape = if (style == NavigationStyle.Fixed) RectangleShape else RoundedCornerShape(VadeDesign.radii.lg),
+        frosted = style == NavigationStyle.FloatingBlur,
         contentPadding = PaddingValues(
             horizontal = VadeDesign.spacing.space8,
             vertical = VadeDesign.spacing.space16,
@@ -267,15 +290,23 @@ private fun VadeNavRail(
                             .padding(vertical = VadeDesign.spacing.space8),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        VadeIcon(
-                            vector = tab.icon,
-                            contentDescription = null,
-                            size = 22.dp,
-                            tint = if (selected) colors.primary else colors.textSecondary,
-                        )
+                        val label = taskTabLabel(tab)
+                        val compact = LocalDensity.current.fontScale > 1.15f
+                        val notice = label.takeIf { compact && it != tab.title }
+                        Box {
+                            VadeIcon(
+                                vector = tab.icon,
+                                contentDescription = notice,
+                                size = 22.dp,
+                                tint = if (selected) colors.primary else colors.textSecondary,
+                            )
+                            if (notice != null) Box(
+                                Modifier.align(Alignment.TopEnd).size(7.dp).background(colors.danger, CircleShape),
+                            )
+                        }
                         Spacer(Modifier.height(VadeDesign.spacing.space4))
                         Text(
-                            text = tab.title,
+                            text = if (compact) tab.title else label,
                             color = if (selected) colors.primary else colors.textSecondary,
                             style = VadeDesign.typography.micro,
                             maxLines = 1,

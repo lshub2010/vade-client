@@ -17,6 +17,9 @@ import vade.ui.admin.AdminEndpointPrefs
 import vade.ui.admin.AdminTokenStore
 import vade.ui.admin.HttpAdminApi
 import vade.ui.chat.AttachmentUploader
+import vade.ui.chat.DraftStore
+import vade.ui.app.WorkspaceNoiseFactory
+import vade.ui.data.PairingRuntime
 import vade.ui.data.AUTO_CONNECT_TIMEOUT_MS
 import vade.ui.data.AutoConnectingSessionSource
 import vade.ui.data.BlobByteSource
@@ -87,6 +90,15 @@ class RealSources internal constructor(
     private val blobBytes: BlobByteSource = NoPickerByteSource,
 ) {
 
+    // ChatState is short-lived; the authenticated factory outlives page/tab changes.
+    // A session ID alone is not a user identity. Never read or write the legacy
+    // unscoped preferences for real conversations (including Web localStorage).
+    private val sealedDrafts = (PairingRuntime.pairedFactory as? WorkspaceNoiseFactory)
+        ?.takeIf { it.verifiedNoise && session.usesFactory(it) }?.sealedDrafts()
+    internal val drafts = sealedDrafts?.store ?: DraftStore()
+    internal val needsDraftRead get() = sealedDrafts != null
+    internal suspend fun prepareDrafts(id: String) = sealedDrafts?.prepare(id) ?: true
+
     private val link = RealCoreLink(session)
 
     /** 会话列表 + 分组（读 + `SessionGroupActions` 写）。 */
@@ -141,6 +153,8 @@ class RealSources internal constructor(
      * 时被清掉的那条 `UiState.dispose()` 的职责）。
      */
     fun close() {
+        (sessions as? RealSessionsSource)?.retire()
+        sealedDrafts?.finish() ?: drafts.forgetMemory()
         scope.cancel()
         // 第 11 棒 · 上传通道的 HttpClient 归本类所有（只在真的用过上传时才建出来）。
         if (lazyChannel.isInitialized()) lazyChannel.value.close()

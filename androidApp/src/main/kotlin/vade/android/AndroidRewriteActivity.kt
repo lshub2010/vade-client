@@ -4,6 +4,10 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Bundle
 import android.content.Intent
+import vade.ui.pages.modules.CheckedNavigation
+import vade.ui.pages.modules.NavigationRequest
+import vade.ui.navigation.LocalRouteSafety
+import vade.ui.navigation.RouteSafety
 import vade.ui.pages.profile.NotificationKind
 import vade.android.features.secondary.SystemNotices
 import vade.android.features.secondary.noticeActionOf
@@ -13,6 +17,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import top.yukonga.miuix.kmp.basic.SnackbarHost
 import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import androidx.compose.foundation.layout.Box
@@ -22,51 +27,70 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import vade.android.design.glass.VadeLiquidTextButton
 import vade.android.design.theme.VadeTheme
+import vade.android.design.tokens.VadeDesign
 import vade.android.device.NativePairingPanel
 import vade.android.features.chat.AndroidChat
 import vade.android.features.secondary.SecondaryScreen
+import vade.android.features.secondary.SessionActivityPane
+import vade.android.features.secondary.activityPaneSession
 import vade.android.features.secondary.rememberSecondaryInbox
 import vade.android.features.sessions.AndroidSessionSearch
 import vade.android.features.sessions.AndroidSessions
 import vade.android.features.sessions.SessionStatePanel
 import vade.android.features.sessions.visibleSessionId
+import vade.android.integration.VadeConnection
 import vade.android.integration.rememberVadeConnection
 import vade.android.shell.LocalCloseSessionDrawer
 import vade.android.shell.VadeShell
-import vade.android.shell.VadeBarStyle
+import vade.ui.app.SkinPreferenceBackend
+import vade.ui.ds.theme.AppearanceState
 import vade.ui.data.AndroidSourceEnv
 import vade.ui.data.PairingStoreContext
 import vade.ui.data.RealSessionState
 import vade.ui.pages.sessions.SessionsState
 import vade.ui.platform.Preferences
 import vade.ui.platform.VadePreferenceContext
+import vade.ui.protocol.ApprovalNotice
 
 /** Launcher for the independent Android UI. The previous launcher remains intact as a fallback. */
 class AndroidRewriteActivity : ComponentActivity() {
     private var noticeAction by mutableStateOf<String?>(null)
+    private var request by mutableStateOf<NavigationRequest?>(null)
     override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        noticeActionOf(intent.action)?.let { noticeAction = it }
+        if (intent.action == Intent.ACTION_VIEW) {
+            super.onNewIntent(Intent(Intent.ACTION_VIEW))
+            request = intent.navigationRequest(cold = false)
+        } else {
+            super.onNewIntent(intent)
+            noticeActionOf(intent.action)?.let { request = null; noticeAction = it }
+        }
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         VadePreferenceContext.install(applicationContext)
         PairingStoreContext.install(applicationContext)
         noticeAction = noticeActionOf(intent?.action)
-        AndroidSourceEnv.intentExtras = if (noticeAction == null) intent?.extras else null
+        AndroidSourceEnv.intentExtras = null
+        intent?.takeIf { it.action == Intent.ACTION_VIEW }?.let { delivered ->
+            if (savedInstanceState == null) request = delivered.navigationRequest(cold = true)
+            setIntent(Intent(Intent.ACTION_MAIN))
+        }
         super.onCreate(savedInstanceState)
         systemBars(
             (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
         )
         setContent {
             val pending = noticeAction
-            VadeAndroidApp(onDarkChanged = ::systemBars, action = pending, consume = {
-                if (noticeAction != pending) false else {
-                    noticeAction = null
-                    if (intent?.action == pending) intent?.action = null
-                    true
-                }
-            })
+            VadeAndroidApp(onDarkChanged = ::systemBars, action = pending, request = request,
+                moduleSession = { request = NavigationRequest.session(it) },
+                moduleSettings = { request = NavigationRequest.settings(it) }, consume = {
+                    if (noticeAction != pending) false else {
+                        noticeAction = null
+                        if (intent?.action == pending) intent?.action = null
+                        true
+                    }
+                })
         }
     }
 
@@ -78,11 +102,13 @@ class AndroidRewriteActivity : ComponentActivity() {
 }
 
 @Composable
-private fun VadeAndroidApp(onDarkChanged: (Boolean) -> Unit, action: String?, consume: () -> Boolean) {
+private fun VadeAndroidApp(
+    onDarkChanged: (Boolean) -> Unit, action: String?, request: NavigationRequest?,
+    moduleSession: (String) -> Unit, moduleSettings: (String) -> Unit, consume: () -> Boolean,
+) {
     val connection = rememberVadeConnection()
-    var themeMode by rememberSaveable { mutableStateOf(Preferences.read("android.theme") ?: "system") }
-    var barStyle by rememberSaveable { mutableStateOf(Preferences.read("android.barStyle") ?: "floatingBlur") }
-    val dark = when (themeMode) { "dark" -> true; "light" -> false; else -> isSystemInDarkTheme() }
+    val appearance = remember { AppearanceState(SkinPreferenceBackend, mobile = true) }
+    val dark = appearance.dark(isSystemInDarkTheme())
     LaunchedEffect(dark) { onDarkChanged(dark) }
 
     var route by rememberSaveable { mutableIntStateOf(0) }
@@ -98,10 +124,15 @@ private fun VadeAndroidApp(onDarkChanged: (Boolean) -> Unit, action: String?, co
     var creating by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val notices = remember { SnackbarHostState() }
-    val inbox = rememberSecondaryInbox(connection.client)
+    val activeClient = connection.client
+    val inbox = rememberSecondaryInbox(activeClient)
+    val routeSafety = remember { RouteSafety() }
 
+    var sessionOwner by remember { mutableStateOf(workspace) }
     val currentId = visibleSessionId(selectedId, selectedEndpoint, connection.endpoint)
+        ?.takeIf { sessionOwner === workspace }
     val contextualId = visibleSessionId(recentSessionId, selectedEndpoint, connection.endpoint)
+        ?.takeIf { sessionOwner === workspace }
     // Follow server renames (including generated titles), not a stale label captured at tap time.
     val sessionRows = connection.sources?.sessions?.sessions?.collectAsState()?.value
     val liveTitle = (sessionRows as? SessionsState.Loaded)?.groups?.asSequence()
@@ -111,8 +142,9 @@ private fun VadeAndroidApp(onDarkChanged: (Boolean) -> Unit, action: String?, co
     LaunchedEffect(inbox, budgetNotice) {
         budgetNotice?.let { notices.showSnackbar(it.label) }
     }
-    LaunchedEffect(connection.endpoint) {
-        if (connection.endpoint != null && selectedEndpoint != connection.endpoint) {
+    LaunchedEffect(connection.endpoint, workspace) {
+        if (sessionOwner !== workspace || connection.endpoint != null && selectedEndpoint != connection.endpoint) {
+            sessionOwner = workspace
             selectedId = null
             recentSessionId = null
             selectedTitle = ""
@@ -121,6 +153,7 @@ private fun VadeAndroidApp(onDarkChanged: (Boolean) -> Unit, action: String?, co
     fun openSession(id: String, title: String = "会话") {
         workspace.returnToSearch = false
         workspace.match = null
+        sessionOwner = connection.workspace
         selectedEndpoint = connection.endpoint
         selectedId = id
         recentSessionId = id
@@ -158,6 +191,26 @@ private fun VadeAndroidApp(onDarkChanged: (Boolean) -> Unit, action: String?, co
         }
     }
 
+    var secondaryLink by remember(workspace) { mutableStateOf<CheckedNavigation?>(null) }
+    AndroidNavigation(request, connection,
+        origin = { listOf(route, currentId, secondaryLink) },
+        blocked = {
+            action != null || searching || openPairing || openReview || openAgents || creating ||
+                route == 3 || routeSafety.blocked ||
+                currentId?.let { connection.conversations.hasPending(it) } == true
+        },
+        reject = { label -> scope.launch { notices.showSnackbar(label) } },
+        open = { target ->
+            secondaryLink = null
+            if (target is CheckedNavigation.Session) {
+                openSession(target.row.id, target.row.title)
+            } else {
+                selectedId = null
+                secondaryLink = target
+                route = if (target is CheckedNavigation.Module) 2 else 3
+            }
+        },
+    )
     SystemNotices(connection, inbox, action, consume, unavailable = { label ->
         scope.launch { notices.showSnackbar(label) }
     }) { event ->
@@ -174,15 +227,14 @@ private fun VadeAndroidApp(onDarkChanged: (Boolean) -> Unit, action: String?, co
             event.session != null -> openSession(event.session)
         }
     }
-    VadeTheme(darkTheme = dark) {
+    CompositionLocalProvider(LocalRouteSafety provides routeSafety) {
+    VadeTheme(darkTheme = dark, appearance = appearance) {
         Box(Modifier.fillMaxSize()) {
-            val title = when (route) {
-                0 -> if (currentId != null) liveTitle else "会话"
-                1 -> "活动"
-                2 -> "能力"
-                else -> "我的"
-            }
             val showBadges = Preferences.read("android.UnreadBadges") != "off"
+            val paneSession = activityPaneSession(route, searching, currentId, activeClient != null)
+            val activityPane: (@Composable () -> Unit)? =
+                if (paneSession == null || activeClient == null) null
+                else ({ SessionActivityPane(activeClient, paneSession, inbox) })
             VadeShell(
                 selected = route,
                 onSelect = { destination ->
@@ -194,8 +246,7 @@ private fun VadeAndroidApp(onDarkChanged: (Boolean) -> Unit, action: String?, co
                     route = destination
                     if (destination == 1) inbox.readActivity()
                 },
-                title = title,
-                subtitle = if (route in 1..2 && contextualId != null) "最近会话：$liveTitle" else null,
+                title = liveTitle.takeIf { route == 0 && currentId != null },
                 onBack = if (route == 0 && currentId != null) ({
                     selectedId = null
                     searching = workspace.returnToSearch
@@ -207,6 +258,14 @@ private fun VadeAndroidApp(onDarkChanged: (Boolean) -> Unit, action: String?, co
                 activityCount = if (showBadges) inbox.activityCount else 0,
                 proposalCount = if (showBadges) inbox.proposalCount else 0,
                 approvalCount = inbox.approvalNoticeCount,
+                approvalBanner = {
+                    // A muted badge must not silence a live request in another session.
+                    if (connection.connected && !searching && inbox.approvals.isNotEmpty()) {
+                        ApprovalBanner(inbox.approvals, currentId.takeIf { route == 0 }, connection) {
+                            openSession(it)
+                        }
+                    }
+                },
                 onApprovals = {
                     route = 1
                     selectedId = null
@@ -225,6 +284,8 @@ private fun VadeAndroidApp(onDarkChanged: (Boolean) -> Unit, action: String?, co
                     is RealSessionState.Reconnecting -> "正在重连 · 第 ${state.attempt} 次"
                     RealSessionState.Disconnected -> if (connection.busy) "正在准备连接" else "未连接"
                 },
+                sidePane = activityPane,
+                sidePaneOwner = inbox,
                 listPane = {
                     val closeDrawer = LocalCloseSessionDrawer.current
                     AndroidSessions(
@@ -240,15 +301,15 @@ private fun VadeAndroidApp(onDarkChanged: (Boolean) -> Unit, action: String?, co
                 },
                 detailOpen = route == 0 && currentId != null,
                 detailKey = currentId,
-                barStyle = when (barStyle) {
-                    "fixed" -> VadeBarStyle.Fixed
-                    "floating" -> VadeBarStyle.Floating
-                    else -> VadeBarStyle.FloatingBlur
-                },
+                barStyle = appearance.bar,
             ) {
                 if (route == 0) {
                     if (currentId != null && connection.sources != null) {
                         AndroidChat(sessionId = currentId, connection = connection, modifier = Modifier.fillMaxSize(),
+                            sessionIsCurrent = {
+                                route == 0 && !searching && sessionOwner === connection.workspace &&
+                                    visibleSessionId(selectedId, selectedEndpoint, connection.endpoint) == currentId
+                            },
                             onOpenAgents = {
                                 recentSessionId = currentId
                                 selectedId = null
@@ -267,19 +328,16 @@ private fun VadeAndroidApp(onDarkChanged: (Boolean) -> Unit, action: String?, co
                     SecondaryScreen(
                         tab = route,
                         sessionId = contextualId,
+                        recentTitle = liveTitle.takeIf { route in 1..2 && contextualId != null },
                         connection = connection,
                         modifier = Modifier.fillMaxSize(),
                         onOpenSession = { openSession(it) },
-                        onTheme = { mode ->
-                            themeMode = mode
-                            Preferences.write("android.theme", mode)
-                        },
-                        onBarStyle = { mode ->
-                            barStyle = mode
-                            Preferences.write("android.barStyle", mode)
-                        },
                         openAgents = openAgents,
                         onAgentsConsumed = { openAgents = false },
+                        link = secondaryLink,
+                        onLinkConsumed = { secondaryLink = null },
+                        onModuleSession = moduleSession,
+                        onModuleSettings = moduleSettings,
                         openApprovals = openReview,
                         onApprovalsConsumed = { openReview = false },
                         openPairing = openPairing,
@@ -314,4 +372,40 @@ private fun VadeAndroidApp(onDarkChanged: (Boolean) -> Unit, action: String?, co
             )
         }
     }
+    }
 }
+
+/** Navigation only. Approve/deny and the parameters stay in the live transcript. */
+@Composable
+private fun ApprovalBanner(
+    reviews: List<ApprovalNotice>, activeSession: String?, connection: VadeConnection, openSession: (String) -> Unit,
+) {
+    var now by remember(reviews) { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(reviews) {
+        while (reviews.any { !it.expired(now) }) {
+            kotlinx.coroutines.delay(500)
+            now = System.currentTimeMillis()
+        }
+    }
+    val row = visibleApproval(reviews, activeSession, now) ?: return
+    val seconds = row.seconds(now)
+    val spacing = VadeDesign.spacing
+    VadeLiquidTextButton(
+        text = if (seconds > 0) "待审批 · ${seconds} 秒 · 查看会话" else "已过期 · 等待内核确认",
+        enabled = seconds > 0,
+        onClick = {
+            if (row.canOpen(connection.client?.approvalNotices?.value.orEmpty(), System.currentTimeMillis())) {
+                openSession(row.sessionId)
+            }
+        },
+        modifier = Modifier.padding(horizontal = spacing.space16, vertical = spacing.space4),
+    )
+}
+
+internal fun visibleApproval(reviews: List<ApprovalNotice>, activeSession: String?, now: Long): ApprovalNotice? {
+    val elsewhere = reviews.filterNot { it.sessionId == activeSession }
+    return elsewhere.firstOrNull { !it.expired(now) } ?: elsewhere.firstOrNull()
+}
+
+internal fun ApprovalNotice.canOpen(current: List<ApprovalNotice>, now: Long): Boolean =
+    current.any { it === this } && !expired(now)

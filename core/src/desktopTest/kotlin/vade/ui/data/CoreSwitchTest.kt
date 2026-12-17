@@ -153,6 +153,57 @@ class CoreSwitchTest {
     // -------------------------------------------------------- 顺序：先配新 core，成功后才吊销旧会话
 
     @Test
+    fun aSharedBrowserCookieMustBeDisconnectedBeforeAnotherCodeIsConsumed() = runBlocking {
+        val wire = Wire()
+        val host = "same.local"
+        val old = KtorTransportFactory(
+            VadeClientConfig(host = host, port = 8443, browserSession = BrowserPairing("first")),
+            HttpClient(MockEngine { request ->
+                wire.log += request.method.value
+                if (request.method == HttpMethod.Post) {
+                    respond("""{"device_id":"browser"}""", HttpStatusCode.OK)
+                } else {
+                    assertNull(request.headers[HttpHeaders.Cookie])
+                    respond("", HttpStatusCode.NoContent)
+                }
+            }),
+        )
+        assertNull(old.ensureSessionCookie()) // HttpOnly, no response body token
+        assertTrue(old.requiresDisconnectBeforePairing)
+        PairingRuntime.install(old, host, 8443)
+        wire.log.clear()
+        val same = RawSourceStrings("real", host, "8443")
+        val rejected = PairingRuntime.switchCore(same, "second") { error("new code must not be used") }
+        assertEquals(PairingFailureKind.NotAvailableHere, assertIs<PairingAttempt.Rejected>(rejected.attempt).kind)
+        assertSame(old, PairingRuntime.pairedFactory)
+        assertTrue(wire.log.isEmpty())
+
+        assertEquals(SessionRevocation.Revoked, PairingRuntime.unpair())
+        assertFalse(old.isUsable)
+        val fresh = RecordingFactory("new", wire)
+        assertIs<PairingAttempt.Connected>(PairingRuntime.switchCore(same, "second") { fresh }.attempt)
+        assertSame(fresh, PairingRuntime.pairedFactory)
+        assertEquals(listOf("DELETE", "new POST /ui/session"), wire.log)
+    }
+
+    @Test
+    fun aBodyTokenDoesNotByItselfMakeABrowserCookieIsolated() = runBlocking {
+        val old = object : VadeTransportFactory {
+            override val sessionCookie = "body-token"
+            override val requiresDisconnectBeforePairing = true
+            override suspend fun connect() = error("must keep current connection")
+            override suspend fun revokeSession() = error("must not delete newly paired cookie")
+        }
+        PairingRuntime.install(old, "same.local", 8443)
+        val result = PairingRuntime.switchCore(RawSourceStrings("real", "same.local", "8443"), "fresh") {
+            error("must not POST")
+        }
+        assertIs<PairingAttempt.Rejected>(result.attempt)
+        assertEquals(SessionRevocation.NotNeeded, result.revocation)
+        assertSame(old, PairingRuntime.pairedFactory)
+    }
+
+    @Test
     fun theNewCoreIsPairedBeforeTheOldSessionIsRevoked() = runBlocking {
         val wire = Wire()
         val old = oldCoreFactory(wire)

@@ -34,7 +34,11 @@ import vade.ui.protocol.VadeException
  * [VadeErrorMapping.categoryOf]. A wire result with `ok=false` is treated as a
  * protocol violation (errors travel as error frames, never as ok:false results).
  */
-class MetaActionsReal(private val client: VadeClient) : SessionMetaActions {
+class MetaActionsReal(
+    private val client: VadeClient,
+    private val owner: VadeClient.CatalogOwner? = null,
+    private val mayWrite: (() -> Boolean)? = null,
+) : SessionMetaActions {
 
     // --- session 类（会话侧的五个写方法） ---------------------------------------------
 
@@ -44,28 +48,26 @@ class MetaActionsReal(private val client: VadeClient) : SessionMetaActions {
         if (trimmed.isEmpty()) {
             throw invalidArgument("params.title is required and must be non-blank after trimming")
         }
-        if (trimmed.length > 200) {
-            throw invalidArgument("params.title must be <=200 chars after trimming, got ${trimmed.length}")
-        }
-        val result = client.sessionRename(SessionRenameParams(sessionId, title))
-        requireOk(result.ok, "session/rename")
+        val result = client.sessionRename(SessionRenameParams(sessionId, trimmed), owner, mayWrite)
+        requireOk(result.ok && result.session.sessionId == sessionId &&
+            (owner == null || result.session.title == trimmed), "session/rename")
     }
 
     override suspend fun setSessionPinned(sessionId: String, pinned: Boolean) {
         requireNonBlank(sessionId, "session_id")
-        val result = client.sessionPin(SessionPinParams(sessionId, pinned))
-        requireOk(result.ok, "session/pin")
+        val result = client.sessionPin(SessionPinParams(sessionId, pinned), owner, mayWrite)
+        requireOk(result.ok && (result.pinnedAt != null) == pinned, "session/pin")
     }
 
     override suspend fun setSessionArchived(sessionId: String, archived: Boolean) {
         requireNonBlank(sessionId, "session_id")
-        val result = client.sessionArchive(SessionArchiveParams(sessionId, archived))
-        requireOk(result.ok, "session/archive")
+        val result = client.sessionArchive(SessionArchiveParams(sessionId, archived), owner, mayWrite)
+        requireOk(result.ok && (result.archivedAt != null) == archived, "session/archive")
     }
 
     override suspend fun deleteSession(sessionId: String) {
         requireNonBlank(sessionId, "session_id")
-        val result = client.sessionDelete(SessionDeleteParams(sessionId))
+        val result = client.sessionDelete(SessionDeleteParams(sessionId), owner, mayWrite)
         requireOk(result.ok, "session/delete")
     }
 

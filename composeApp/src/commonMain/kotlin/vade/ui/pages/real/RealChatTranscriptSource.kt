@@ -40,13 +40,14 @@ import vade.ui.protocol.VadeEvent
  */
 internal class RealChatTranscriptSource(
     private val link: RealCoreLink,
+    private val textOutbox: Boolean = false,
 ) : ChatTranscriptSource {
 
     override suspend fun snapshot(sessionId: String): ChatHistory {
         // 先把连接等到可用：连不上时这里抛的是「真原因」（码错 / 过期 / 超时 + 原话），
         // ChatState 落 Failed + 重试；绝不回退 fixtures。
         link.client()
-        return link.real.chatSnapshot(sessionId)
+        return link.real.chatSnapshot(sessionId, textOutbox = textOutbox)
     }
 
     override suspend fun history(sessionId: String): List<ChatMessage> =

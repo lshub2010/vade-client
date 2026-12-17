@@ -223,23 +223,29 @@ class VadeClientBehaviorTest {
 
     @Test
     fun seqGapFiresOnGapCallbackAndStreamContinues() {
-        var observed: Pair<Long, Long>? = null
+        val observed = CompletableDeferred<Pair<Long, Long>>()
         val factory = FakeTransportFactory()
-        val client = testClient(factory) { cfg -> cfg.copy(onGap = { last, arrived -> observed = last to arrived }) }
+        val client = testClient(factory) { cfg ->
+            cfg.copy(onGap = { last, arrived -> observed.complete(last to arrived) })
+        }
         val transport = connectAndAwait(client, factory)
 
         runBlocking {
-            val got = CompletableDeferred<Unit>()
-            val job = collectEvents(client) { got.complete(Unit) }
-            transport.push(eventFrame("turn.delta", 1, """{"turn_id":"t1","text":"a"}"""))
-            // seq jumps to 4 (a coalesce hole would look exactly like this):
-            transport.push(eventFrame("turn.delta", 4, """{"turn_id":"t1","text":"d"}"""))
-            got.await()
-            waitUntil { observed != null }
-            assertEquals(1L to 4L, observed)
-            assertEquals(4, client.lastSeq)
-            job.cancel()
-            client.close()
+            val afterGap = CompletableDeferred<TurnDelta>()
+            val job = collectEvents(client) { if (it is TurnDelta && it.seq == 4L) afterGap.complete(it) }
+            try {
+                transport.push(eventFrame("turn.delta", 1, """{"turn_id":"t1","text":"a"}"""))
+                // onGap runs before the cursor advances. Only the second delivery proves progress.
+                transport.push(eventFrame("turn.delta", 4, """{"turn_id":"t1","text":"d"}"""))
+                withTimeout(5_000) {
+                    assertEquals(1L to 4L, observed.await())
+                    assertEquals("d", afterGap.await().payload.text)
+                    assertEquals(4, client.lastSeq)
+                }
+            } finally {
+                job.cancel()
+                client.close()
+            }
         }
     }
 

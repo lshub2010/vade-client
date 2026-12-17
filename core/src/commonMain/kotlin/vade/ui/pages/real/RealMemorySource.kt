@@ -5,6 +5,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import vade.ui.admin.AdminApi
 import vade.ui.admin.AdminResult
+import vade.ui.admin.MEMORY_PAGE_SIZE
+import vade.ui.admin.isValidMemoryPage
+import vade.ui.admin.validMemoryCursor
+import vade.ui.admin.validMemoryId
 import vade.ui.admin.MemoryQuery as AdminMemoryQuery
 import vade.ui.data.epochNowMs
 import vade.ui.pages.memory.MemoryItem
@@ -43,7 +47,7 @@ import vade.ui.admin.MemoryItem as AdminMemoryItem
  *
  * ## 筛选：交给服务端，不在客户端二次过滤
  *
- * 三个筛选（文字 / 层级 / 状态）在 wire 上都有对应参数（`q` / `layer` / `status`），所以
+ * 文字、命名空间、层级、状态、创建时间与游标在 wire 上都有对应参数，所以
  * 直接透传 —— 服务端是筛选的真相。客户端再过一遍 `filterMemories` 会把「服务端在别的字段
  * 上匹配到的行」误删（例如 `q` 命中正文而本地只比 text/namespace/tags 的写法并不等价）。
  *
@@ -51,8 +55,8 @@ import vade.ui.admin.MemoryItem as AdminMemoryItem
  *
  * `MemoryPage` 的三个写动作都包在 `submit { … }` 里，它 catch 了所有 Throwable 并把原因
  * 显示在页面上（`actionError`），然后 `source.refresh(query)` 重读。所以这里失败时抛
- * [VadeException]（`promote / restore`）或管理面原话（`archive`），成功时**先**就地改状态
- * （不等 refresh），页面随后的重读再用服务端真相覆盖。空 `reason` 直接拒绝：core 侧必填，
+ * [VadeException]。成功后移除旧的可操作快照，页面重读；绝不把原 ID 直接改成全局生效。
+ * 空 `reason` 直接拒绝：core 侧必填，
  * 假源也守同一条纪律。
  */
 class RealMemorySource constructor(
@@ -64,17 +68,32 @@ class RealMemorySource constructor(
 
     /** 真源：页面不画「假数据」提示。 */
     override val isFake: Boolean get() = false
+    override val writable: Boolean get() = admin?.writable == true && inspection != null
+    override val inspection get() = admin?.memoryInspection
+    private var generation = 0L
 
     override suspend fun refresh(query: MemoryQuery) {
-        if (_state.value !is MemoryState.Loaded) _state.value = MemoryState.Loading
+        val ticket = ++generation
+        _state.value = MemoryState.Loading
+        val problem = query.problem()
+        if (problem != null) {
+            _state.value = MemoryState.Failed(problem, retryable = false)
+            return
+        }
         val api = admin ?: run {
             _state.value = MemoryState.Unauthorized(detail = NO_ADMIN)
             return
         }
-        _state.value = when (val result = api.listMemory(query.toAdminQuery())) {
+        val result = api.listMemory(query.toAdminQuery())
+        if (generation != ticket) return
+        _state.value = when (result) {
             is AdminResult.Ok -> {
                 val now = epochNowMs()
-                MemoryState.Loaded(result.value.items.map { it.toUiItem(now) })
+                val page = result.value
+                val next = page.next_cursor
+                if (!page.isValidMemoryPage(listOfNotNull(query.cursor))) {
+                    MemoryState.Failed("管理面返回了重复条目或无效分页，请重新查询。", retryable = true)
+                } else MemoryState.Loaded(page.items.map { it.toUiItem(now) }, next, query)
             }
 
             is AdminResult.Unauthorized -> MemoryState.Unauthorized(detail = UNAUTHORIZED_DETAIL)
@@ -90,17 +109,18 @@ class RealMemorySource constructor(
             )
 
             is AdminResult.Failure -> MemoryState.Failed(
-                message = adminFailureMessage(result.code, result.message),
+                message = memoryProblem(result.code),
                 retryable = adminRetryable(result.code),
             )
         }
     }
 
-    /** `memory/admin/promote` —— 唯一能改「层级」的动作。成功后立即把那一行改成全局。 */
+    /** Promotion consumes a staging ID; the active ID can be new or a deduplicated existing row. */
     override suspend fun promote(id: String) {
         val api = admin ?: throw VadeException(VadeErrorCodes.UNAVAILABLE, NO_ADMIN)
+        val row = review(id) { it.canPromote }
         requireAck(api.promoteMemory(id), "promote")
-        updateRow(id) { it.copy(layer = MemoryLayer.Global) }
+        retire(row)
     }
 
     /**
@@ -111,22 +131,24 @@ class RealMemorySource constructor(
      */
     override suspend fun archive(id: String, reason: String) {
         val trimmed = reason.trim()
-        if (trimmed.isEmpty()) {
+        if (trimmed.isEmpty() || trimmed.length > 300) {
             throw VadeException(
                 VadeErrorCodes.INVALID_ARGUMENT,
-                "归档必须带一个非空理由（core 的 memory/admin/archive 要求 reason）",
+                "请提供不超过 300 字的归档理由。",
             )
         }
         val api = admin ?: throw VadeException(VadeErrorCodes.UNAVAILABLE, NO_ADMIN)
+        val row = review(id) { it.canArchive }
         requireAck(api.archiveMemory(id, trimmed), "archive")
-        updateRow(id) { it.copy(status = MemoryStatus.Archived) }
+        retire(row)
     }
 
-    /** `memory/admin/restore` —— 从归档恢复（core 侧置回 active）。 */
+    /** Restoration can be refused by policy or quota. Never assume an active status. */
     override suspend fun restore(id: String) {
         val api = admin ?: throw VadeException(VadeErrorCodes.UNAVAILABLE, NO_ADMIN)
+        val row = review(id) { it.canRestore }
         requireAck(api.restoreMemory(id), "restore")
-        updateRow(id) { it.copy(status = MemoryStatus.Active) }
+        retire(row)
     }
 
     /**
@@ -148,20 +170,59 @@ class RealMemorySource constructor(
             is AdminResult.NotImplemented -> throw VadeException(VadeErrorCodes.UNSUPPORTED, NOT_IMPLEMENTED_DETAIL)
             is AdminResult.Failure -> throw VadeException(
                 result.code ?: VadeErrorCodes.INTERNAL,
-                result.message,
+                memoryProblem(result.code),
             )
         }
     }
 
-    /** 写动作成功后的立即发布：只改命中的那一行，列表其它行原样。 */
-    private fun updateRow(id: String, transform: (MemoryItem) -> MemoryItem) {
-        val current = (_state.value as? MemoryState.Loaded) ?: return
-        val index = current.items.indexOfFirst { it.id == id }
-        if (index < 0) return
-        _state.value = MemoryState.Loaded(
-            current.items.toMutableList().also { it[index] = transform(it[index]) },
-        )
+    /** Only act on the exact row the operator just reviewed. Do not trust display fallbacks. */
+    private suspend fun review(id: String, allowed: (MemoryItem) -> Boolean): MemoryItem {
+        if (!writable) throw VadeException(VadeErrorCodes.READ_ONLY_SESSION, FORBIDDEN_DETAIL)
+        val page = _state.value as? MemoryState.Loaded
+        val row = page?.items?.singleOrNull { it.id == id }
+        if (row == null || !allowed(row) || !validMemoryId(id))
+            throw VadeException(VadeErrorCodes.INVALID_ARGUMENT, "记录已变化或不支持该操作，请刷新。")
+        val detail = inspection?.detail(id)
+        val current = (detail as? AdminResult.Ok)?.value?.item
+        if (_state.value !== page || !writable || current == null || current.text != row.text ||
+            current.namespace != row.namespace || current.layer != memoryLayerWire(row.layer) ||
+            current.status != memoryStatusWire(row.status) || current.created_at.toMemoryMillis() != row.createdAt ||
+            current.tags != row.tags)
+            throw VadeException(VadeErrorCodes.INVALID_ARGUMENT, "未能核对当前记录，请刷新列表后再操作。")
+        return row
     }
+
+    private fun retire(row: MemoryItem) {
+        val current = _state.value as? MemoryState.Loaded ?: return
+        if (current.items.none { it === row }) return
+        _state.value = current.copy(items = current.items.filterNot { it === row }, next = null)
+    }
+}
+
+internal fun MemoryQuery.problem(): String? = when {
+    text.trim().length > 200 -> "搜索词不能超过 200 字。"
+    namespace.isNotBlank() && !namespace.trim().matches(Regex("[a-z0-9][a-z0-9:_-]{0,63}")) ->
+        "命名空间应为 1 到 64 位小写字母、数字、冒号、横线或下划线，以字母或数字开头。"
+    (sinceSeconds ?: 0) < 0 || (untilSeconds ?: 0) < 0 ||
+        (sinceSeconds != null && untilSeconds != null && sinceSeconds > untilSeconds) -> "时间范围无效。"
+    cursor != null && !validMemoryCursor(cursor) -> "分页已失效，请重新查询。"
+    else -> null
+}
+
+private fun memoryProblem(code: String?): String = when (code) {
+    "MEMORY_FULL" -> "记忆容量已满，请先查看容量和整理不再需要的条目。"
+    "INVALID_ARGUMENT" -> "请检查筛选条件、记录状态和归档理由。"
+    "NOT_FOUND" -> "记忆已变化或不存在，请刷新列表。"
+    "UNSUPPORTED", "UNAVAILABLE" -> "记忆模块当前不可用。"
+    "PERMISSION_DENIED" -> "当前记录受权限或遗忘规则限制。"
+    else -> "管理面未确认结果。请刷新列表，不要重复提交。"
+}
+
+/** C-08 uses Unix seconds. Accommodate older millisecond samples without multiplying twice. */
+private fun Long.toMemoryMillis() = when {
+    this <= 0 -> 0L
+    this <= 9_999_999_999L -> this * 1000L
+    else -> this
 }
 
 /** 页面筛选 → 管理面查询参数（`null` = 不筛这一维，**不**写成空串）。 */
@@ -169,6 +230,8 @@ fun MemoryQuery.toAdminQuery(): AdminMemoryQuery = AdminMemoryQuery(
     layer = layer?.let(::memoryLayerWire),
     status = status?.let(::memoryStatusWire),
     q = text.trim().takeIf { it.isNotEmpty() },
+    namespace = namespace.trim().takeIf(String::isNotEmpty),
+    from = sinceSeconds, to = untilSeconds, cursor = cursor, limit = MEMORY_PAGE_SIZE,
 )
 
 /** 层级 → wire 值（`memory.py:38`）。 */
@@ -203,8 +266,9 @@ fun AdminMemoryItem.toUiItem(nowMs: Long): MemoryItem = MemoryItem(
     text = text,
     layer = if (layer.trim() == "global") MemoryLayer.Global else MemoryLayer.Session,
     status = memoryStatusOf(status),
-    createdAt = created_at,
-    createdAtLabel = memoryTimeLabel(createdAt = created_at, nowMs = nowMs),
+    createdAt = created_at.toMemoryMillis(),
+    createdAtLabel = memoryTimeLabel(createdAt = created_at.toMemoryMillis(), nowMs = nowMs),
+    recognized = layer in setOf("global", "session") && status in setOf("active", "staging", "archived", "superseded"),
     namespace = namespace,
     tags = tags,
 )

@@ -45,17 +45,22 @@ internal fun dataProtection(
 }
 
 /**
- * Both desktop and Web pair via /ui/session and reuse that Ktor factory. The restored
- * config can have no bootstrap code; this is NOT a device-key Noise handshake.
+ * Desktop additionally supports explicit pre-authorized IK. A restored browser
+ * config may have no bootstrap code; this is NOT evidence of a device-key handshake.
  * Do not inspect cookies, codes, or unrelated admin device registrations.
  */
 internal fun currentWorkspaceProtection(
     paired: PairingRuntimeState.Paired, config: VadeClientConfig, link: RealSessionState,
 ): WorkspaceProtection {
     if (link != RealSessionState.Connected || !paired.factory.isUsable) return WorkspaceProtection.Offline
-    if (paired.factory !is KtorTransportFactory || paired.host != config.host || paired.port != config.port ||
+    if (paired.host != config.host || paired.port != config.port ||
         paired.tls != config.tls || paired.trustMode != config.trustMode) return WorkspaceProtection.Unknown
-    return dataProtection("browser_session", EntryEndpoint(config.host, config.port, config.tls), !config.allowInsecureTls)
+    val target = EntryEndpoint(config.host, config.port, config.tls)
+    return when (val owner = paired.factory) {
+        is WorkspaceNoiseFactory -> dataProtection("device_key", target, !config.allowInsecureTls, owner.verifiedNoise)
+        is KtorTransportFactory -> dataProtection("browser_session", target, !config.allowInsecureTls)
+        else -> WorkspaceProtection.Unknown
+    }
 }
 
 /** The editable destination is a preview, never evidence about the current socket. */

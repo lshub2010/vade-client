@@ -1,10 +1,18 @@
 package vade.android.shell
 
+import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import vade.ui.app.shellLayoutFor
 
 class ShellPolicyTest {
+    @Test fun rightPaneIsAvailableOnlyFromTwelveHundredSafeDp() {
+        assertEquals(false, shellLayoutFor(1199.dp).hasRightPanel)
+        assertEquals(true, shellLayoutFor(1200.dp).hasRightPanel)
+        assertEquals(true, shellLayoutFor(1200.dp).twoPane)
+    }
+
     @Test fun compactKeepsChatAndRevealsListOnReselect() {
         assertEquals(ShellAction.OpenList, tabAction(0, 0, true, true, false, true))
     }

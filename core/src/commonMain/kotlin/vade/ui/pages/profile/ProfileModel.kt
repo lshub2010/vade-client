@@ -2,17 +2,7 @@ package vade.ui.pages.profile
 
 import androidx.compose.runtime.Immutable
 
-/**
- * 主题模式（新架构下的「皮肤」位）。
- *
- * 旧的 `destinations/ProfileScreen.kt` 有三件事：皮肤（material / miuix / glass）、
- * 主题（跟随系统 / 亮 / 暗）、底栏（停靠 / 悬浮 / 悬浮 + 模糊）。新架构只剩**一套**
- * 设计系统（`ui/ds`）：皮肤没有可选项了，底栏由壳按断点决定，所以这一页只保留
- * 真正还有意义的一维 —— 主题模式 —— 外加一个动态取色开关。
- *
- * 枚举放在 `pages/profile` 而不是 `vade.ui.skin`：新页面不允许 import 旧皮肤包，
- * 而 `VadeApp` 需要读它来把 [darkTheme] 传给 `VadeTheme`。两个包都能看见它。
- */
+/** 明暗模式与皮肤、底部导航独立；外观偏好只由客户端设计层持有。 */
 enum class VadeThemeMode {
 
     /** 跟随系统（默认）。 */

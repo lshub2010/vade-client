@@ -262,6 +262,33 @@ class ModelActionsRealTest {
     }
 
     @Test
+    fun resolvedIdsFromGlobalAndPriorityAreNotSessionOverrides() = runBlocking {
+        val (client, transport, adapter) = connected(FakeTransportFactory())
+        try {
+            val inherited = async(Dispatchers.Default) { adapter.refreshSessionOverride("s-1") }
+            transport.awaitNextFrame("session/model.get")
+            transport.push(responseFrame(idOf(transport.record[0]),
+                """{"model_id":"builtin/model","source":"global","resolved":true,"global_default":"provider/preferred"}"""))
+            inherited.await()
+            assertNull(adapter.sessionOverride("s-1"))
+            assertEquals("provider/preferred", adapter.defaultModelId)
+            val pin = async(Dispatchers.Default) { adapter.setSessionModelAwaiting("s-1", "builtin/model") }
+            transport.awaitNextFrame("explicit session choice")
+            transport.push(responseFrame(idOf(transport.record[1]),
+                """{"model_id":"builtin/model","source":"session","effective_at":"next_turn"}"""))
+            pin.await()
+            assertEquals("builtin/model", adapter.sessionOverride("s-1"))
+            val clear = async(Dispatchers.Default) { adapter.setSessionModelAwaiting("s-1", null) }
+            transport.awaitNextFrame("clear the explicit choice")
+            transport.push(responseFrame(idOf(transport.record[2]),
+                """{"model_id":"provider/highest","source":"priority","effective_at":"next_turn"}"""))
+            clear.await()
+            assertNull(adapter.sessionOverride("s-1"))
+            assertNull(adapter.lastWriteError.value)
+        } finally { client.close() }
+    }
+
+    @Test
     fun refreshSessionOverrideMapsModelGet() {
         val factory = FakeTransportFactory()
         runBlocking {

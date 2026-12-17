@@ -2,6 +2,10 @@ package vade.android.design.glass
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.border
+import androidx.compose.foundation.background
+import androidx.compose.ui.draw.clip
+import vade.ui.ds.theme.LocalAppearance
+import vade.ui.ds.theme.Skin
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.DpOffset
 import com.kyant.backdrop.shadow.InnerShadow
@@ -125,9 +129,16 @@ fun Modifier.vadeGlass(
     borderWidth: Dp = VadeDesign.metrics.strokeHairline,
     highlight: Boolean = true,
     tintAlpha: Float = VadeDesign.glass.tintAlpha,
+    navigationBlur: Boolean = false,
 ): Modifier {
     val glass = VadeDesign.glass
-    val tier = if (backdrop == null) VadeGlassTier.Flat else vadeGlassTier()
+    val skin = LocalAppearance.current?.skin ?: Skin.Glass
+    if (skin != Skin.Glass && !navigationBlur) {
+        val outline = skin == Skin.Miuix || borderWidth > VadeDesign.metrics.strokeHairline
+        return clip(shape).background(tintColor)
+            .then(if (outline) Modifier.border(borderWidth, borderColor, shape) else Modifier)
+    }
+    val tier = if (backdrop == null) VadeGlassTier.Flat else vadeGlassTier(LocalView.current.isHardwareAccelerated)
 
     if (tier == VadeGlassTier.Flat || backdrop == null) {
         return vadeGlassFallback(
@@ -135,9 +146,19 @@ fun Modifier.vadeGlass(
             tint = tintColor.copy(alpha = maxOf(glass.fallbackTintAlpha, tintAlpha)),
             borderColor = borderColor,
             borderWidth = borderWidth,
-            highlightColor = VadeDesign.colors.glassHighlight,
+            highlightColor = if (highlight) VadeDesign.colors.glassHighlight else Color.Transparent,
             highlightStop = glass.highlightStop,
         )
+    }
+
+    // S/S_V2 have RenderEffect, not AGSL. The same blur-only path serves non-glass
+    // skins opting into the frosted dock: no implicit lens/highlight or shader effects.
+    if (tier == VadeGlassTier.Blur || skin != Skin.Glass) {
+        return clip(shape).drawPlainBackdrop(
+            backdrop = backdrop, shape = { shape },
+            effects = { blur(glass.blurRadius.toPx()) },
+            onDrawSurface = { drawRect(tintColor.copy(alpha = tintAlpha)) },
+        ).border(borderWidth, borderColor, shape)
     }
 
     // lens() 只支持带 SDF 的形状；其它形状只画模糊，避免 draw 阶段抛异常。

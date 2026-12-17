@@ -1,5 +1,11 @@
 package vade.android.integration
 
+import vade.noise.PairingDrafts
+
+import vade.noise.DeviceFactory
+import vade.noise.DraftCipher
+import vade.noise.DraftProof
+import vade.noise.SealedRows
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties

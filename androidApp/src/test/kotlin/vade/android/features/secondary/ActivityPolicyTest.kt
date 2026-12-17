@@ -52,6 +52,33 @@ class ActivityPolicyTest {
         assertTrue(inbox().hiddenTasks.isEmpty())
     }
 
+    @Test fun sideActivityIsOnlyOfferedOnAnOpenConnectedSession() {
+        assertEquals("session", activityPaneSession(0, false, "session", true))
+        assertNull(activityPaneSession(0, true, "session", true))
+        assertNull(activityPaneSession(0, false, "session", false))
+        assertNull(activityPaneSession(0, false, null, true))
+        assertNull(activityPaneSession(0, false, " ", true))
+        for (route in 1..3) assertNull(activityPaneSession(route, false, "session", true))
+    }
+
+    @Test fun sideActivityOnlyProjectsUniqueLiveRowsForExactSessionUpToFifty() {
+        fun row(id: String, session: String?, state: String) = TaskView.fromJson(buildJsonObject {
+            put("task_id", id)
+            session?.let { put("session_id", it) }
+            put("state", state)
+        })
+        val live = (1..51).map { row("live-$it", "session", "running") }
+        val filtered = sessionActivityRows("session", listOf(
+            row("live-1", "other", "running"),
+            row("private", null, "waiting_approval"),
+            row("past", "session", "completed"),
+            row("", "session", "running"),
+            live.first(),
+        ) + live)
+        assertEquals(live.take(50).map { it.taskId }, filtered.map { it.taskId })
+        assertTrue(sessionActivityRows("other-2", live).isEmpty())
+    }
+
     @Test fun duplicateCompletionDoesNotResurrectReadNotifications() {
         val state = inbox()
         val terminal = TaskFinishedPayload.fromJson(buildJsonObject {

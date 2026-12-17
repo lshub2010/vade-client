@@ -249,7 +249,7 @@ class RealCoreE2ETest {
 
                 val events = collectUntilTerminal(received, submit.turnId, deadlineMs = CoreBootBudget.WAIT_TIMEOUT_MS)
                 println("E2E-EVENTS collected=${events.size}")
-                events.forEachIndexed { i, e -> println("E2E-EVENT idx=$i seq=${e.seq} type=${e::class.simpleName} $e") }
+                events.forEachIndexed { i, e -> println("E2E-EVENT idx=$i seq=${e.seq} type=${e::class.simpleName}") }
 
                 // ---- 断言事件顺序：turn.queued → turn.started → turn.delta(≥1) → turn.completed ----
                 val queued = events.filterIsInstance<TurnQueued>()
@@ -710,7 +710,7 @@ class RealCoreE2ETest {
             "E2E-CORE-READY spawnMs=${handle.spawnMillis} waitMs=${handle.waitedMillis} " +
                 "port=${handle.readyInfo.port} data_dir=${handle.dataDir.absolutePath}",
         )
-        println("E2E-CORE port=${handle.readyInfo.port} pair_code=${handle.readyInfo.pairCode} data_dir=${handle.dataDir.absolutePath}")
+        println("E2E-CORE port=${handle.readyInfo.port} pair_code=<redacted> data_dir=${handle.dataDir.absolutePath}")
         return handle
     }
 

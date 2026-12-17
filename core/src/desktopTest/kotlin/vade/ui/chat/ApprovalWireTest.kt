@@ -30,8 +30,8 @@ import kotlin.test.assertTrue
  *  - `turn.approval_required` 事件在**真源**时间线上建出审批卡，并把服务端的
  *    `request_id` / `expires_at` / `risk` 存进卡片投影（callId → requestId 单一真相）；
  *  - 点 ✓ → **恰好一次** `approval/decide`，params 逐字 `{request_id, decision:"approve", scope:"once"}`，
- *    且点下去**先**本地变 Allowed（乐观更新，不等往返）；失败回滚到 Pending + 可读提示；
- *  - `turn.approval_resolved` 到达以服务端为准（覆盖乐观值，记下 by/scope）；
+ *    收到 RPC ACK 仍为 Pending，失败无本地终态，只有 Core 事件能定案；
+ *  - `turn.approval_resolved` 到达以服务端为准（写入唯一终态，记下 by/scope）；
  *  - `expires_at` 已过而未决定 → 卡片是「已超时」，点按钮 no-op（timeout = deny，fail-closed）；
  *  - **夹具/假源路径逐字节不变**：没有 `request_id` 的卡片只做本地投影（显式选择，见
  *    `ChatState.decideApproval` KDoc），gateway 一次都不被碰 —— 出网 0 次由探针列表钉住。
@@ -44,11 +44,21 @@ class ApprovalWireTest {
 
     /**
      * 真通道替身（`synthetic` 走接口默认 false = 真源）。记录每次 `decideApproval`；
-     * [decideRelease] 非 null 时挂起等放行 —— 用来证明「乐观更新先于回包」。
+     * [decideRelease] 非 null 时挂起等放行 —— 用来证明「点击后等待权威事件」。
      */
     private class ApprovalProbe(
         private val channel: ChatTranscriptSource? = null,
-    ) : ChatTurnGateway {
+    ) : ChatTurnGateway, ReviewBoundApprovals {
+        var lease: Any? = Any()
+        override fun eventApprovalLease(event: TurnApprovalRequired): Any? = lease
+        override fun currentApprovalLease(sessionId: String): Any? = lease.takeIf { sessionId == "s-real" }
+        override suspend fun decideReviewedApproval(
+            sessionId: String, requestId: String, decision: ApprovalDecision, scope: ApprovalScope, lease: Any,
+        ) {
+            check(currentApprovalLease(sessionId) === lease)
+            decideApproval(requestId, decision, scope)
+        }
+
 
         data class DecideCall(
             val requestId: String,
@@ -298,14 +308,14 @@ class ApprovalWireTest {
         chat.applyLiveEvent(approvalRequired(seq = 1, requestId = "req-1", expiresAt = Long.MAX_VALUE))
         val card = approvalCard(chat)
 
-        assertTrue(chat.decideApproval(card.call.id, Decision.Approve), "点击成功（乐观）")
+        assertTrue(chat.decideApproval(card.call.id, Decision.Approve, chat.approvalReview(card.call.id)), "仅发出决定请求")
 
         assertEquals(1, probe.decides.size, "点批准 → 恰好一次 approval/decide")
         val call = probe.decides.single()
         assertEquals("req-1", call.requestId, "request_id 是服务端的，不是本地 callId")
         assertEquals(ApprovalDecision.APPROVE, call.decision, "decision=approve 逐字")
         assertEquals(ApprovalScope.ONCE, call.scope, "UI 先只发 scope=once（参数位已留）")
-        assertEquals(ApprovalOutcome.Allowed, chat.approvalOutcome(card.call.id))
+        assertEquals(ApprovalOutcome.Pending, chat.approvalOutcome(card.call.id))
         assertEquals(1, probe.totalCalls, "除 approval/decide 外零写调用")
     }
 
@@ -317,11 +327,11 @@ class ApprovalWireTest {
         chat.applyLiveEvent(approvalRequired(seq = 1, requestId = "req-2", expiresAt = Long.MAX_VALUE))
         val card = approvalCard(chat)
 
-        assertTrue(chat.decideApproval(card.call.id, Decision.Deny))
+        assertTrue(chat.decideApproval(card.call.id, Decision.Deny, chat.approvalReview(card.call.id)))
 
         val call = probe.decides.single()
         assertEquals(ApprovalDecision.DENY, call.decision, "decision=deny 逐字")
-        assertEquals(ApprovalOutcome.Denied, chat.approvalOutcome(card.call.id))
+        assertEquals(ApprovalOutcome.Pending, chat.approvalOutcome(card.call.id))
     }
 
     @Test
@@ -332,17 +342,17 @@ class ApprovalWireTest {
         chat.applyLiveEvent(approvalRequired(seq = 1, requestId = "req-1", expiresAt = Long.MAX_VALUE))
         val card = approvalCard(chat)
 
-        assertTrue(chat.decideApproval(card.call.id, Decision.Approve))
-        assertFalse(chat.decideApproval(card.call.id, Decision.Approve), "已决卡片再点 = no-op")
-        assertFalse(chat.decideApproval(card.call.id, Decision.Deny), "换一个决定也不行：帧已发出")
+        assertTrue(chat.decideApproval(card.call.id, Decision.Approve, chat.approvalReview(card.call.id)))
+        assertFalse(chat.decideApproval(card.call.id, Decision.Approve, chat.approvalReview(card.call.id)), "已决卡片再点 = no-op")
+        assertFalse(chat.decideApproval(card.call.id, Decision.Deny, chat.approvalReview(card.call.id)), "换一个决定也不行：帧已发出")
 
         assertEquals(1, probe.decides.size, "不许发第二次 approval/decide")
     }
 
-    // --- 乐观更新先于回包 -------------------------------------------------------------
+    // --- 点击后等待权威事件 -------------------------------------------------------------
 
     @Test
-    fun clickIsOptimisticBeforeTheWireReplyArrives() = runBlocking {
+    fun ackAndInFlightNeverResolveALiveApproval() = runBlocking {
         val probe = ApprovalProbe(FakeTranscript())
         probe.decideRelease = CompletableDeferred()
         val chat = realChat(probe)
@@ -350,13 +360,16 @@ class ApprovalWireTest {
         chat.applyLiveEvent(approvalRequired(seq = 1, requestId = "req-1", expiresAt = Long.MAX_VALUE))
         val card = approvalCard(chat)
 
-        assertTrue(chat.decideApproval(card.call.id, Decision.Approve))
+        assertTrue(chat.decideApproval(card.call.id, Decision.Approve, chat.approvalReview(card.call.id)))
 
         assertEquals(1, probe.decides.size, "帧已发出（Unconfined 同步到挂起点）")
-        assertEquals(ApprovalOutcome.Allowed, chat.approvalOutcome(card.call.id), "交互不等往返：乐观已 Allowed")
+        assertEquals(ApprovalOutcome.Pending, chat.approvalOutcome(card.call.id), "未收到终态时保持挂起")
 
+        assertTrue(chat.approvalInFlight(card.call.id))
+        assertFalse(chat.canDecideApproval(card.call.id))
         probe.decideRelease?.complete(Unit)
-        assertEquals(ApprovalOutcome.Allowed, chat.approvalOutcome(card.call.id), "成功回包不改变乐观值")
+        assertTrue(chat.approvalInFlight(card.call.id))
+        assertEquals(ApprovalOutcome.Pending, chat.approvalOutcome(card.call.id), "成功回包也不是最终决定")
     }
 
     // --- 失败回滚 + 四类可读提示 --------------------------------------------------------
@@ -370,7 +383,7 @@ class ApprovalWireTest {
         chat.applyLiveEvent(approvalRequired(seq = 1, requestId = "req-1", expiresAt = Long.MAX_VALUE))
         val card = approvalCard(chat)
 
-        assertTrue(chat.decideApproval(card.call.id, Decision.Approve))
+        assertTrue(chat.decideApproval(card.call.id, Decision.Approve, chat.approvalReview(card.call.id)))
 
         assertEquals(1, probe.decides.size, "出网发生了，失败的是回包")
         assertEquals(ApprovalOutcome.Pending, chat.approvalOutcome(card.call.id), "失败回滚到 Pending")
@@ -389,7 +402,7 @@ class ApprovalWireTest {
         chat.applyLiveEvent(approvalRequired(seq = 1, requestId = "req-1", expiresAt = Long.MAX_VALUE))
         val card = approvalCard(chat)
 
-        assertTrue(chat.decideApproval(card.call.id, Decision.Approve))
+        assertTrue(chat.decideApproval(card.call.id, Decision.Approve, chat.approvalReview(card.call.id)))
 
         assertEquals(ApprovalOutcome.Pending, chat.approvalOutcome(card.call.id))
         val notice = assertNotNull(chat.lastNotice)
@@ -405,7 +418,7 @@ class ApprovalWireTest {
         chat.applyLiveEvent(approvalRequired(seq = 1, requestId = "req-1", expiresAt = Long.MAX_VALUE))
         val card = approvalCard(chat)
 
-        assertTrue(chat.decideApproval(card.call.id, Decision.Approve))
+        assertTrue(chat.decideApproval(card.call.id, Decision.Approve, chat.approvalReview(card.call.id)))
 
         assertEquals(ApprovalOutcome.Pending, chat.approvalOutcome(card.call.id))
         val notice = assertNotNull(chat.lastNotice)
@@ -421,7 +434,7 @@ class ApprovalWireTest {
         chat.applyLiveEvent(approvalRequired(seq = 1, requestId = "req-1", expiresAt = Long.MAX_VALUE))
         val card = approvalCard(chat)
 
-        assertTrue(chat.decideApproval(card.call.id, Decision.Approve))
+        assertTrue(chat.decideApproval(card.call.id, Decision.Approve, chat.approvalReview(card.call.id)))
 
         assertEquals(ApprovalOutcome.Pending, chat.approvalOutcome(card.call.id), "断线回滚到 Pending")
         val notice = assertNotNull(chat.lastNotice)
@@ -429,28 +442,28 @@ class ApprovalWireTest {
 
         // 通道恢复后再点一次：可重试（回滚清掉了去重标记）
         probe.decideError = null
-        assertTrue(chat.decideApproval(card.call.id, Decision.Approve))
+        assertTrue(chat.decideApproval(card.call.id, Decision.Approve, chat.approvalReview(card.call.id)))
         assertEquals(2, probe.decides.size, "重试 = 第二次出网（1→2）")
-        assertEquals(ApprovalOutcome.Allowed, chat.approvalOutcome(card.call.id))
+        assertEquals(ApprovalOutcome.Pending, chat.approvalOutcome(card.call.id))
     }
 
     // --- 服务端为准：turn.approval_resolved ---------------------------------------------
 
     @Test
-    fun resolvedEventOverridesTheOptimisticOutcomeWithAttribution() = runBlocking {
+    fun resolvedEventProvidesTheOnlyOutcomeWithAttribution() = runBlocking {
         val probe = ApprovalProbe(FakeTranscript())
         val chat = realChat(probe)
         chat.loadHistory()
         chat.applyLiveEvent(approvalRequired(seq = 1, requestId = "req-1", expiresAt = Long.MAX_VALUE))
         val card = approvalCard(chat)
 
-        assertTrue(chat.decideApproval(card.call.id, Decision.Approve))
-        assertEquals(ApprovalOutcome.Allowed, chat.approvalOutcome(card.call.id))
+        assertTrue(chat.decideApproval(card.call.id, Decision.Approve, chat.approvalReview(card.call.id)))
+        assertEquals(ApprovalOutcome.Pending, chat.approvalOutcome(card.call.id))
 
-        // admin 在另一端拒绝了（first-wins 竞速失败）：服务端为准，覆盖乐观值
+        // admin 在另一端拒绝了（first-wins 竞速失败）：服务端为准，写入唯一终态
         chat.applyLiveEvent(approvalResolved(seq = 2, requestId = "req-1", decision = "deny", by = "admin", scope = "session"))
 
-        assertEquals(ApprovalOutcome.Denied, chat.approvalOutcome(card.call.id), "resolved 覆盖乐观值")
+        assertEquals(ApprovalOutcome.Denied, chat.approvalOutcome(card.call.id), "resolved 写入唯一终态")
         val label = assertNotNull(chat.approvalDecidedLabel(card.call.id))
         assertTrue(label.contains("admin"), "记下 by：$label")
         assertTrue(label.contains("拒绝"), "记下决定方向：$label")
@@ -497,7 +510,7 @@ class ApprovalWireTest {
 
         assertEquals(ApprovalOutcome.TimedOut, chat.approvalOutcome(card.call.id), "expires_at 已过而未决定 → 已超时")
         assertFalse(chat.hasPendingApproval, "超时卡片不再计入挂起审批")
-        assertFalse(chat.decideApproval(card.call.id, Decision.Approve), "超时后点击 no-op：不发帧")
+        assertFalse(chat.decideApproval(card.call.id, Decision.Approve, chat.approvalReview(card.call.id)), "超时后点击 no-op：不发帧")
         assertEquals(0, probe.decides.size, "超时卡片零出网（timeout = deny 由 core 执行）")
     }
 
@@ -548,7 +561,7 @@ class ApprovalWireTest {
         val card = chat.items.filterIsInstance<ChatItem.Tool>()
             .first { it.call.state == ToolRunState.PendingApproval }
 
-        assertTrue(chat.decideApproval(card.call.id, Decision.Approve), "夹具卡片照旧可点（行为逐字节不变）")
+        assertTrue(chat.decideApproval(card.call.id, Decision.Approve, chat.approvalReview(card.call.id)), "夹具卡片照旧可点（行为逐字节不变）")
         assertEquals(ApprovalOutcome.Allowed, chat.approvalOutcome(card.call.id))
         assertEquals(0, probe.totalCalls, "出网 0 次 —— 探针列表钉住，不是嘴说")
         assertNull(chat.approvalRequestId(card.call.id), "夹具卡片没有服务端 request_id（它本来就只是演示数据）")
@@ -561,7 +574,7 @@ class ApprovalWireTest {
         val card = chat.items.filterIsInstance<ChatItem.Tool>()
             .first { it.call.state == ToolRunState.PendingApproval }
 
-        assertTrue(chat.decideApproval(card.call.id, Decision.Deny))
+        assertTrue(chat.decideApproval(card.call.id, Decision.Deny, chat.approvalReview(card.call.id)))
         assertEquals(ApprovalOutcome.Denied, chat.approvalOutcome(card.call.id))
         assertFalse(chat.expireApproval(card.call.id), "已决卡片的超时投影也是 no-op")
         assertEquals(0, probe.totalCalls)
@@ -582,5 +595,175 @@ class ApprovalWireTest {
             !view.args.contains("/tmp/demo.txt"),
             "FULL args 不上屏（事件里带了 path=/tmp/demo.txt）",
         )
+    }
+
+    @Test
+    fun browserOrAbsentLeaseDoesNotRevealArgumentsOrDecide() = runBlocking {
+        val probe = ApprovalProbe(FakeTranscript()).apply { lease = null }
+        val chat = realChat(probe)
+        chat.loadHistory()
+        chat.applyLiveEvent(approvalRequired(1,"a",expiresAt = Long.MAX_VALUE))
+        val id = approvalCard(chat).call.id
+        assertNull(chat.approvalReview(id))
+        assertFalse(chat.canDecideApproval(id))
+        assertFalse(chat.decideApproval(id, Decision.Approve))
+        probe.lease = Any()
+        assertNull(chat.approvalReview(id))
+        assertEquals(0, probe.totalCalls)
+    }
+
+    @Test
+    fun currentReviewOnlyAndNoCrossLeaseClick() = runBlocking {
+        val probe = ApprovalProbe(FakeTranscript())
+        val chat = realChat(probe)
+        chat.loadHistory()
+        chat.applyLiveEvent(approvalRequired(1, "a", expiresAt = Long.MAX_VALUE))
+        val id = approvalCard(chat).call.id
+        val review = assertNotNull(chat.approvalReview(id))
+        assertEquals("write_file", review.tool)
+        assertTrue(review.args.toString().contains("demo.txt"))
+        assertFalse(chat.decideApproval(id, Decision.Approve))
+        probe.lease = Any()
+        assertNull(chat.approvalReview(id))
+        assertFalse(chat.decideApproval(id, Decision.Approve, review))
+        assertEquals(0, probe.totalCalls)
+    }
+
+    @Test
+    fun malformedDetailsNeverAcquireReviewAuthority() = runBlocking {
+        val probe = ApprovalProbe(FakeTranscript())
+        val chat = realChat(probe)
+        chat.loadHistory()
+        val event = approvalRequired(1, "a", expiresAt = Long.MAX_VALUE)
+        val p = event.payload
+        for ((index, value) in listOf(
+            p.copy(tool = ""), p.copy(args = kotlinx.serialization.json.JsonNull), p.copy(risk = ""),
+            p.copy(sessionId = "other"), p.copy(turnId = "page:id"), p.copy(sessionId = null),
+        ).withIndex()) {
+            val id = "request$index"
+            chat.applyLiveEvent(event.copy(seq = index + 1L, payload = value.copy(requestId = id)))
+            assertNull(chat.approvalReview("approval:$id"))
+            assertFalse(chat.canDecideApproval("approval:$id"))
+        }
+        assertEquals(0, probe.totalCalls)
+    }
+
+    @Test
+    fun systemTimeoutWaitsForResolutionAndDoesNotEndTheTurn() = runBlocking {
+        val probe = ApprovalProbe(FakeTranscript())
+        var now = 1_000L
+        val chat = ChatState("s-real", turns = probe, clock = { now }, wireDispatcher = Dispatchers.Unconfined)
+        chat.loadHistory()
+        chat.applyLiveEvent(approvalRequired(1, "a", expiresAt = 2_000))
+        val id = approvalCard(chat).call.id
+        assertTrue(chat.canDecideApproval(id))
+        now = 2_001L
+        assertNull(chat.approvalReview(id))
+        assertNull(chat.approvalDecidedLabel(id))
+        assertFalse(chat.canDecideApproval(id))
+        chat.applyLiveEvent(approvalResolved(2, "a", "deny", "system", "once"))
+        assertEquals(ApprovalOutcome.TimedOut, chat.approvalOutcome(id))
+        assertNotNull(chat.approvalDecidedLabel(id))
+        assertEquals(0, probe.totalCalls)
+    }
+
+    @Test
+    fun wrongTurnCannotCloseAnUnrelatedReview() = runBlocking {
+        val probe = ApprovalProbe(FakeTranscript())
+        val chat = realChat(probe)
+        chat.loadHistory()
+        chat.applyLiveEvent(approvalRequired(1, "a", expiresAt = Long.MAX_VALUE))
+        chat.applyLiveEvent(approvalResolved(2, "a", "deny", "admin", "once", turn = "other"))
+        val id = approvalCard(chat).call.id
+        assertTrue(chat.canDecideApproval(id))
+        assertEquals(ApprovalOutcome.Pending, chat.approvalOutcome(id))
+        chat.dispose()
+        assertNull(chat.approvalReview(id))
+    }
+
+    @Test
+    fun safeSnapshotAndRotatedLease() = runBlocking {
+        val snapshot = vade.ui.protocol.VadeSnapshot.fromJson(kotlinx.serialization.json.Json.parseToJsonElement(
+            """{"from_seq":15,"session":{"id":"s-real","state":"open"},"pending_approvals":[{"request_id":"a","session_id":"s-real","turn_id":"t-1","tool":"write_file","args":{"path":"sample"},"risk":"high","expires_at":8888888888888}]}"""
+        ) as kotlinx.serialization.json.JsonObject)
+        val lease = Any()
+        val data = ApprovalSnapshot("s-real", lease, snapshot, 1_000L)
+        val channel = object : ChatTranscriptSource {
+            override suspend fun history(sessionId: String): List<ChatMessage> = emptyList()
+            override fun events(): Flow<VadeEvent> = emptyFlow()
+            override suspend fun snapshot(sessionId: String) =
+                ChatHistory(messages = emptyList(), approvalSnapshot = data, cursor = 15)
+        }
+        val probe = ApprovalProbe(channel).apply { this.lease = lease }
+        val chat = realChat(probe)
+        assertTrue(chat.loadHistory())
+        val id = approvalCard(chat).call.id
+        val previous = assertNotNull(chat.approvalReview(id))
+        probe.lease = Any()
+        assertFalse(chat.decideApproval(id, Decision.Approve, previous))
+        val restored = realChat(probe)
+        assertTrue(restored.loadHistory())
+        assertFalse(restored.canDecideApproval(id))
+        assertEquals(0, probe.totalCalls)
+        chat.dispose()
+        restored.dispose()
+    }
+
+    @Test fun staleAfterEarlierTerminalEventShouldNotCreateAnAction() = runBlocking {
+        val probe = ApprovalProbe(FakeTranscript())
+        val chat = realChat(probe)
+        chat.loadHistory()
+        chat.applyLiveEvent(approvalResolved(1, "known", "deny", "device", "once"))
+        chat.applyLiveEvent(approvalRequired(2,"known",expiresAt = Long.MAX_VALUE))
+        assertFalse(chat.canDecideApproval("approval:known"), "late required revived the resolved card")
+    }
+    @Test fun noClockRollbackReactivationOnceExpired() = runBlocking {
+        val probe = ApprovalProbe(FakeTranscript())
+        var now = 1_000L
+        val chat = ChatState("s-real", turns = probe, clock = { now }, wireDispatcher = Dispatchers.Unconfined)
+        chat.loadHistory()
+        chat.applyLiveEvent(approvalRequired(1, "a", expiresAt = 2_000))
+        val id = approvalCard(chat).call.id
+        assertTrue(chat.canDecideApproval(id))
+        now = 2_001L
+        assertNull(chat.approvalReview(id))
+        now = 1_500L
+        assertFalse(chat.canDecideApproval(id), "clock rollback revived a review")
+    }
+    @Test fun retiredOwnerCannotReuseRenderedReview() = runBlocking {
+        val probe = ApprovalProbe(FakeTranscript())
+        val chat = realChat(probe)
+        chat.loadHistory()
+        chat.applyLiveEvent(approvalRequired(1,"abc", expiresAt=Long.MAX_VALUE))
+        val id = approvalCard(chat).call.id
+        val viewed = assertNotNull(chat.approvalReview(id))
+        probe.lease = Any()
+        assertFalse(chat.decideApproval(id,Decision.Approve,viewed))
+        assertEquals(0,probe.totalCalls)
+    }
+
+    @Test fun freshAuthoritativeRollbackResetsTheApprovalAndLiveWatermarks() = runBlocking {
+        val lease = Any()
+        val snapshot = vade.ui.protocol.VadeSnapshot.fromJson(kotlinx.serialization.json.Json.parseToJsonElement(
+            """{"from_seq":3,"session":{"id":"s-real","state":"open"},"pending_approvals":[]}"""
+        ) as kotlinx.serialization.json.JsonObject)
+        val channel = object : ChatTranscriptSource {
+            override suspend fun history(sessionId: String): List<ChatMessage> = emptyList()
+            override fun events(): Flow<VadeEvent> = emptyFlow()
+            override suspend fun snapshot(sessionId: String) = ChatHistory(
+                messages = emptyList(), cursor = 3,
+                approvalSnapshot = ApprovalSnapshot("s-real", lease, snapshot, 1000, resetCursor = true),
+            )
+        }
+        val probe = ApprovalProbe(channel)
+        val chat = realChat(probe)
+        chat.applyLiveEvent(approvalRequired(310, "old", expiresAt = 8888888888888L))
+        val previous = assertNotNull(chat.approvalReview("approval:old"))
+        probe.lease = lease
+        assertTrue(chat.loadHistory())
+        assertFalse(chat.decideApproval("approval:old", Decision.Approve, previous))
+        chat.applyLiveEvent(approvalRequired(4, "new", expiresAt = 8888888888888L))
+        assertTrue(chat.canDecideApproval("approval:new"))
+        chat.dispose()
     }
 }

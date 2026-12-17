@@ -30,7 +30,7 @@ android {
         applicationId = "io.github.lshub2010.vade"
         minSdk = 24
         targetSdk = 36
-        versionCode = 8
+        versionCode = 9
         versionName = vadeVersion
     }
 
@@ -64,23 +64,31 @@ dependencies {
 // A clean checkout without native artifacts can still build the browser variant.
 // Set -PrequireNoise=true on distributable builds to disallow that fallback.
 val noiseDir = file(".noise")
-val noiseEnabled = noiseDir.resolve("kotlin/uniffi/vade_protocol/vade_protocol.kt").isFile &&
-    listOf("arm64-v8a", "x86_64", "armeabi-v7a", "x86").all {
+val noiseAbis = setOf("arm64-v8a", "x86_64", "armeabi-v7a", "x86")
+val noiseEnabled = noiseDir.resolve("status").let { it.isFile && it.readText() == "ready" } &&
+    noiseDir.resolve("kotlin/uniffi/vade_protocol/vade_protocol.kt").isFile &&
+    noiseAbis.all {
         noiseDir.resolve("jniLibs/$it/libvade_protocol.so").isFile
     }
 check(noiseEnabled || !providers.gradleProperty("requireNoise").orNull.toBoolean()) {
     "Missing Android Noise artifacts. Run tools/build-android-noise.sh first."
 }
+val nativeClient = rootProject.file("native-client/src")
+android.sourceSets.getByName("main").kotlin.srcDir(nativeClient.resolve("jvmMain/kotlin"))
 android.sourceSets.getByName("main").kotlin.srcDir(
-    if (noiseEnabled) "src/withNoise/kotlin" else "src/withoutNoise/kotlin",
+    nativeClient.resolve(if (noiseEnabled) "withNoise/kotlin" else "withoutNoise/kotlin"),
 )
 if (noiseEnabled) {
+    // JNA's AAR also carries armeabi/mips/mips64. Every packaged ABI must have
+    // both JNA and our protocol library, rather than advertising partial support.
+    android.defaultConfig.ndk.abiFilters += noiseAbis
     android.sourceSets.getByName("main").jniLibs.srcDir(noiseDir.resolve("jniLibs"))
     android.sourceSets.getByName("main").kotlin.srcDir(noiseDir.resolve("kotlin"))
     android.sourceSets.getByName("test").kotlin.srcDir("src/testNoise/kotlin")
     dependencies {
         implementation("net.java.dev.jna:jna:5.18.1@aar")
         implementation("io.ktor:ktor-client-websockets:3.6.1")
+        testImplementation("io.ktor:ktor-client-okhttp:3.6.1")
         testRuntimeOnly("net.java.dev.jna:jna:5.18.1@jar")
     }
     tasks.withType<Test>().configureEach {

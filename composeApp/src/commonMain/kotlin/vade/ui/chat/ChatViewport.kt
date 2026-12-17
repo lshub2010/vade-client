@@ -109,7 +109,9 @@ internal fun rememberChatViewport(
     state: ChatState? = null,
 ): ChatViewport {
     val scroll = rememberSaveable(sessionId, saver = ScrollState.Saver) { ScrollState(0) }
-    return remember(sessionId, nearBottomPx, state) { ChatViewport(sessionId, nearBottomPx, scroll) }
+    val viewport = remember(sessionId, nearBottomPx, state) { ChatViewport(sessionId, nearBottomPx, scroll) }
+    if (state != null) ObserveRunReading(viewport, state)
+    return viewport
 }
 
 /**

@@ -13,6 +13,7 @@ import io.ktor.http.Headers
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.content.OutgoingContent
 import io.ktor.http.content.TextContent
 import kotlin.io.encoding.Base64
 import kotlin.test.Test
@@ -45,7 +46,7 @@ import vade.ui.testutil.IsolatedPreferencesTest
  *
  * ## 成功路径为什么要反向解包
  *
- * 只断言“发了两个 POST”证明不了信封是对的 —— 服务器（core）此刻不在测试里。所以
+ * 只断言“完成了两跳”证明不了信封是对的 —— 服务器（core）此刻不在测试里。所以
  * `/admin/bind` 的处理器扮演 core：用测试自己生成的 X25519 私钥 + `AdminBindCrypto.openEnvelope`
  * 把请求里的 `ct` 解开，再断言内层 JSON 的 `alg` / `device_pub` / `sig` / `ts` / `password`。
  * 这是 B7 信封契约与 B8 编排之间唯一真正的接缝，必须真的走一遍。
@@ -138,7 +139,8 @@ class AdminBindFlowTest : IsolatedPreferencesTest() {
         val engine = MockEngine { request ->
             onRequest(request)
             val (status, body) = when (request.url.encodedPath) {
-                "/admin/bind/info" -> resolvedInfo
+                "/admin/bind/info" -> if (request.method == HttpMethod.Get && request.body is OutgoingContent.NoContent)
+                    resolvedInfo else HttpStatusCode.MethodNotAllowed to "{}"
                 "/admin/bind" -> submit
                 else -> throw AssertionError("unexpected path: ${request.url.encodedPath}")
             }
@@ -151,7 +153,7 @@ class AdminBindFlowTest : IsolatedPreferencesTest() {
         return AdminBindFlow(http = HttpClient(engine), nowSeconds = { now })
     }
 
-    /** `POST /admin/bind/info` 的 200 响应（`app.py:1189-1195`）。 */
+    /** `GET /admin/bind/info` 的 200 响应（`app.py:1189-1195`）。 */
     private suspend fun infoJson(
         fp8Value: String = fp8,
         kexPub: ByteArray = serverKexPub,
@@ -260,11 +262,9 @@ class AdminBindFlowTest : IsolatedPreferencesTest() {
     }
 
     @Test
-    fun optionalParametersAreIgnoredButRequiredOnesAreRequired() {
-        // schema 里 `tls` 是可选参数；本棒不用它，但不能因此拒绝一条合法的 URI。
-        assertNotNull(
-            parseBindUri("vade://bind?h=$host&fp=$fp8&t=$ticket&v=1&tls=0123456789abcdef"),
-            "未知/可选参数应当被忽略",
+    fun optionalPinIsPreservedAndRequiredFieldsAreRequired() {
+        assertEquals("0123456789abcdef",
+            parseBindUri("vade://bind?h=$host&fp=$fp8&t=$ticket&v=1&tls=0123456789abcdef")?.tlsPin,
         )
 
         val required = listOf("h", "fp", "t", "v")
@@ -479,7 +479,24 @@ class AdminBindFlowTest : IsolatedPreferencesTest() {
     // ========================================================= ④ bind 成功路径
 
     @Test
-    fun bindPostsInfoThenBindAndEncryptsTheContractPayload() = runBlocking {
+    fun infoRedirectCannotForwardTheTicketOrFallbackToPost() = runBlocking {
+        val calls = mutableListOf<String>()
+        val engine = MockEngine { request ->
+            calls += "${request.method.value} ${request.url}"
+            respond("", HttpStatusCode.Found, Headers.build {
+                append(HttpHeaders.Location, "https://different.invalid/redirect")
+            })
+        }
+        val flow = AdminBindFlow(HttpClient(engine))
+        try {
+            assertIs<BindResult.Failure>(flow.bind(host = host, ticket = ticket, password = password,
+                deviceKeyPair = AdminBindCrypto.generateDeviceKeyPair(), expectedFp8 = fp8))
+            assertEquals(listOf("GET https://$host/admin/bind/info"), calls)
+        } finally { flow.close() }
+    }
+
+    @Test
+    fun bindGetsInfoThenPostsTheEncryptedContractPayload() = runBlocking {
         val requests = mutableListOf<HttpRequestData>()
         val keys = AdminBindCrypto.generateDeviceKeyPair()
         val flow = scriptedCore(onRequest = { requests += it })
@@ -505,25 +522,16 @@ class AdminBindFlowTest : IsolatedPreferencesTest() {
         assertEquals(listOf("/admin/bind/info", "/admin/bind"), requests.map { it.url.encodedPath })
         val infoRequest = requests[0]
         val submitRequest = requests[1]
-        assertEquals(HttpMethod.Post, infoRequest.method)
+        assertEquals(HttpMethod.Get, infoRequest.method)
         assertEquals(HttpMethod.Post, submitRequest.method)
         assertEquals("https://192.168.1.10:8444/admin/bind/info", infoRequest.url.toString())
         assertEquals("https://192.168.1.10:8444/admin/bind", submitRequest.url.toString())
 
-        // ---- info：ticket 在 header、body 是 {}、不带 Origin --------------------
-        assertEquals(ticket, infoRequest.headers["x-bind-ticket"], "info 的 ticket 必须走 header")
-        // 诊断：core 的 preauth_gate 读的是 HTTP header（app.py:1045），
-        // 而 Ktor 把 Content-Type 从 headers 挪到 body.contentType（探针实测：
-        // 即使显式 header(...) 也读不到）。所以这里同时看两处，并把现场打进消息。
-        val infoCt = contentTypeOf(infoRequest)
-        assertEquals(
-            "application/json",
-            infoCt,
-            "Content-Type 必须可读；现场：body.contentType=${infoRequest.body.contentType} " +
-                "headers=${infoRequest.headers.entries().map { it.key to it.value }} " +
-                "bodyClass=${infoRequest.body::class.simpleName}",
-        )
-        assertEquals("{}", requestBody(infoRequest))
+        // ---- info：ticket 仅在 header，GET 无 body 或 Content-Type ----------------
+        assertEquals(listOf(ticket), infoRequest.headers.getAll("X-Bind-Ticket"))
+        assertIs<OutgoingContent.NoContent>(infoRequest.body)
+        assertNull(contentTypeOf(infoRequest))
+        assertEquals("no-store", infoRequest.headers[HttpHeaders.CacheControl])
         assertNull(infoRequest.headers[HttpHeaders.Origin], "裸客户端不该伪造 Origin")
         assertNull(submitRequest.headers[HttpHeaders.Origin])
 

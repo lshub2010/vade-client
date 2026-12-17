@@ -121,6 +121,7 @@ fun GroupMenuHost(
     onDismiss: () -> Unit,
 ) {
     if (target == null) return
+    vade.ui.navigation.GuardInboundRoute { true }
 
     val scope = rememberCoroutineScope()
     val key = target.session?.id ?: target.group?.id

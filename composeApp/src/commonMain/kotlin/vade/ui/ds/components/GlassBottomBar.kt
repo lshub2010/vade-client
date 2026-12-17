@@ -3,7 +3,13 @@ package vade.ui.ds.components
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.platform.LocalDensity
+import vade.ui.ds.theme.LocalAppearance
+import vade.ui.ds.theme.NavigationStyle
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -34,7 +40,6 @@ import androidx.compose.ui.unit.dp
 import com.kyant.shapes.Capsule
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.LocalContentColor
-import vade.ui.ds.motion.VadeMotion
 import vade.ui.ds.motion.rememberReducedMotion
 import vade.ui.ds.tokens.VadeDesign
 import kotlin.math.roundToInt
@@ -51,6 +56,12 @@ data class VadeTab(
     val title: String,
     val icon: @Composable () -> Unit,
 )
+
+/** Shared with AppShell: reserve the real text height at large font scales. */
+@Composable
+internal fun bottomRowHeight() = with(LocalDensity.current) {
+    maxOf(56.dp, 32.dp + VadeDesign.typography.micro.lineHeight.toDp())
+}
 
 /**
  * 玻璃底栏：4 个 tab + 滑动选中指示器。
@@ -73,6 +84,7 @@ fun GlassBottomBar(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
     shape: Shape = Capsule(),
+    style: NavigationStyle = LocalAppearance.current?.bar ?: NavigationStyle.FloatingBlur,
 ) {
     val colors = VadeDesign.colors
     val reduced = rememberReducedMotion()
@@ -82,27 +94,29 @@ fun GlassBottomBar(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding(),
-        shape = shape,
+        shape = if (style == NavigationStyle.Fixed) RectangleShape else shape,
+        frosted = style == NavigationStyle.FloatingBlur,
+        tint = colors.surface.copy(alpha = if (style == NavigationStyle.FloatingBlur) .90f else 1f),
         contentPadding = PaddingValues(6.dp),
     ) {
         BoxWithConstraints(
             Modifier
                 .fillMaxWidth()
-                .height(56.dp),
+                .height(bottomRowHeight()),
         ) {
             if (tabs.isEmpty()) return@BoxWithConstraints
             val tabWidth = maxWidth / tabs.size
             val fraction by animateFloatAsState(
                 targetValue = safeIndex.toFloat(),
                 animationSpec = tween(
-                    durationMillis = if (reduced) 0 else VadeMotion.StandardMs,
-                    easing = VadeMotion.Move,
+                    durationMillis = if (reduced) 0 else VadeDesign.motion.standardMs,
+                    easing = VadeDesign.motion.move,
                 ),
                 label = "tabIndicator",
             )
 
             // 选中指示器：宽 = 一个 tab，水平偏移 = 当前 tab 起点。
-            Box(
+            if (selectedIndex in tabs.indices) Box(
                 Modifier
                     .width(tabWidth)
                     .fillMaxHeight()
@@ -112,14 +126,14 @@ fun GlassBottomBar(
                     .background(colors.primary.copy(alpha = 0.14f)),
             )
 
-            Row(Modifier.fillMaxSize()) {
+            Row(Modifier.fillMaxSize().selectableGroup()) {
                 tabs.forEachIndexed { index, tab ->
-                    val selected = index == safeIndex
+                    val selected = index == selectedIndex
                     Column(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
-                            .clickable(onClickLabel = tab.title) { onSelect(index) },
+                            .selectable(selected, role = Role.Tab) { onSelect(index) },
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
                     ) {

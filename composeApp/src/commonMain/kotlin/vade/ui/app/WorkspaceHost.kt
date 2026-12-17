@@ -17,6 +17,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import vade.ui.pages.profile.PreferenceBackend
+import androidx.compose.runtime.remember
+import vade.ui.ds.theme.AppearanceState
+import vade.ui.ds.theme.LocalAppearance
+import vade.ui.ds.theme.NavigationStyle
+import vade.ui.ds.theme.Skin
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -44,6 +49,7 @@ import vade.ui.icon.VadeIcons
 internal enum class WorkspaceMode { Desktop, Browser }
 
 internal val LocalRequestComposerFocus = staticCompositionLocalOf<((String) -> Boolean)?> { null }
+internal val LocalComposerImeGuard = staticCompositionLocalOf<(@Composable () -> Unit)?> { null }
 internal val LocalWorkspaceMode = staticCompositionLocalOf<WorkspaceMode?> { null }
 internal val LocalReduceTransparency = staticCompositionLocalOf { false }
 
@@ -58,13 +64,18 @@ internal fun WorkspaceHost(
     reduceTransparency: Boolean = false,
     picker: WorkspacePicker? = null,
     browserUploads: BlobHttpChannel? = null,
+    bell: WorkspaceBell? = null,
+    composerImeGuard: (@Composable () -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     CompositionLocalProvider(
+        LocalAppearance provides remember { AppearanceState(SkinPreferenceBackend) },
         LocalWorkspaceMode provides if (browser) WorkspaceMode.Browser else WorkspaceMode.Desktop,
         LocalReduceTransparency provides reduceTransparency,
         LocalWorkspacePicker provides picker,
         LocalBrowserUploads provides browserUploads,
+        LocalWorkspaceBell provides bell,
+        LocalComposerImeGuard provides composerImeGuard,
         content = content,
     )
 }
@@ -100,7 +111,7 @@ internal fun workspaceLayoutFor(
 ): ShellLayout {
     val base = shellLayoutFor(width)
     if (!base.showsRail) return base
-    val split = if (desktop) width >= 960.dp && height >= 640.dp else width >= 840.dp
+    val split = if (desktop) desktopDockSupportsColumns(width, height) else width >= 840.dp
     val panel = split && width >= 1200.dp
     return base.copy(
         listWidth = if (split) 300.dp else 0.dp,
@@ -111,22 +122,24 @@ internal fun workspaceLayoutFor(
 }
 
 @Composable
-internal fun WorkspacePanelControls(prefs: WorkspacePanelPrefs) {
+internal fun WorkspacePanelControls(prefs: WorkspacePanelPrefs, exposeWidth: Boolean = true) {
     val colors = VadeDesign.colors
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text("面板宽度", color = colors.textSecondary, style = VadeDesign.typography.caption)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            PanelWidth.entries.forEach { choice ->
-                val active = choice == prefs.width
-                Box(
-                    Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(12.dp))
-                        .background(if (active) colors.primary.copy(alpha = .16f) else colors.background)
-                        .semantics { selected = active }
-                        .clickable(role = Role.RadioButton) { prefs.resize(choice) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(choice.label, color = if (active) colors.primary else colors.onSurface,
-                        style = VadeDesign.typography.caption)
+        if (exposeWidth) {
+            Text("面板宽度", color = colors.textSecondary, style = VadeDesign.typography.caption)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                PanelWidth.entries.forEach { choice ->
+                    val active = choice == prefs.width
+                    Box(
+                        Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(12.dp))
+                            .background(if (active) colors.primary.copy(alpha = .16f) else colors.background)
+                            .semantics { selected = active }
+                            .clickable(role = Role.RadioButton) { prefs.resize(choice) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(choice.label, color = if (active) colors.primary else colors.onSurface,
+                            style = VadeDesign.typography.caption)
+                    }
                 }
             }
         }
@@ -144,7 +157,9 @@ internal fun WorkspacePanelControls(prefs: WorkspacePanelPrefs) {
 @Composable
 internal fun WorkspaceBackdrop() {
     val colors = VadeDesign.colors
-    val flat = LocalReduceTransparency.current
+    val appearance = LocalAppearance.current
+    val flat = LocalReduceTransparency.current || (appearance != null &&
+        appearance.skin != Skin.Glass && appearance.bar != NavigationStyle.FloatingBlur)
     Canvas(Modifier.fillMaxSize().background(colors.background)) {
         if (flat) return@Canvas
         val radius = size.minDimension * .9f
@@ -186,7 +201,7 @@ internal fun WorkspaceTopBar(
     val colors = VadeDesign.colors
     GlassSurface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(VadeDesign.radii.lg),
         contentPadding = PaddingValues(horizontal = 10.dp),
     ) {
         Row(

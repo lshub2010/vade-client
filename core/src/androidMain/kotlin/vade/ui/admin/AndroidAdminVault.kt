@@ -96,7 +96,7 @@ internal object AndroidAdminVault {
     } else info.isInsideSecureHardware
 }
 
-internal class AndroidRefreshJournal(private val path: File) : SealedJournal {
+internal class AndroidRefreshJournal(private val path: File, private val maxBytes: Int = 4096) : SealedJournal {
     private val record = AtomicFile(path)
 
     override fun read(): ByteArray? {
@@ -105,7 +105,7 @@ internal class AndroidRefreshJournal(private val path: File) : SealedJournal {
             return null
         }
         return input.use {
-            val bytes = ByteArray(4097)
+            val bytes = ByteArray(maxBytes + 1)
             var count = 0
             while (count < bytes.size) {
                 val n = it.read(bytes, count, bytes.size - count)
@@ -113,13 +113,13 @@ internal class AndroidRefreshJournal(private val path: File) : SealedJournal {
                 check(n > 0)
                 count += n
             }
-            check(count in 30..4096)
+            check(count in 30..maxBytes)
             bytes.copyOf(count)
         }
     }
 
     override fun replace(sealed: ByteArray) {
-        check(sealed.size in 30..4096)
+        check(sealed.size in 30..maxBytes)
         val output = record.startWrite()
         try {
             output.write(sealed)
