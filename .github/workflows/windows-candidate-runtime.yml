@@ -1,0 +1,323 @@
+name: Windows candidate runtime (verification only)
+on:
+  push:
+    branches: [validation/v080-windows-runtime-be68619]
+    paths: [.github/workflows/windows-candidate-runtime.yml]
+permissions:
+  actions: read
+jobs:
+  offline-smoke:
+    # Standalone validation only. This never builds, tags, uploads or publishes.
+    if: >-
+      ${{ github.event_name == 'push' && github.repository == 'lshub2010/vade-client' &&
+      github.ref == 'refs/heads/validation/v080-windows-runtime-be68619' &&
+      github.workflow_ref == 'lshub2010/vade-client/.github/workflows/windows-candidate-runtime.yml@refs/heads/validation/v080-windows-runtime-be68619' &&
+      github.event.created == true && github.event.forced == false && github.event.deleted == false &&
+      github.event.before == '0000000000000000000000000000000000000000' &&
+      github.sha == github.event.after && github.run_attempt == 1 }}
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Fetch exact reviewed client artifact
+        env:
+          ARTIFACT_READ_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $Path = Join-Path $env:RUNNER_TEMP 'vade-exact-candidate.zip'
+          Invoke-WebRequest -Uri 'https://api.github.com/repos/lshub2010/vade-client/actions/artifacts/17226483057/zip' -Headers @{ Authorization = "Bearer $env:ARTIFACT_READ_TOKEN"; Accept = 'application/vnd.github+json' } -MaximumRedirection 3 -OutFile $Path
+      - name: Verify installer registration, exact shortcut, desktop launch, and uninstall
+        run: |
+          # Windows release candidate validation; execute only on a new disposable cloud runner.
+          $ErrorActionPreference = 'Stop'
+          Set-StrictMode -Version Latest
+          $client = 'be68619e75b9d0d72a4e9bde398fbbbebde6edf3'
+          $core = '1051a907bafe926eb377a0fcfbaf763f13d1e32e'
+          $run = '50295282340'
+          $artifact = '17226483057'
+          $product = '{B13C9557-4A53-388D-B215-130FEF678F56}'
+          $package = '{EB2F884A-91E3-4FCF-BBF9-BDAF52F2245D}'
+          $prefix = 'vade-ui-0.8.0-beta'
+          $receipt = [ordered]@{
+              schema = 2; client = $client; core = $core; run_id = $run; artifact_id = $artifact
+              artifact_bytes = 'NOT_RUN'; installer_registration = 'NOT_RUN'; installed_shortcut = 'NOT_RUN'
+              portable_self_check = 'NOT_RUN'; installed_self_check = 'NOT_RUN'; uninstall = 'NOT_RUN'; profile_isolation = 'NOT_RUN'
+              portable_visible_window = 'NOT_RUN'; msi_shortcut_visible_window = 'NOT_RUN'
+              genuine_input_desktop = 'NOT_RUN'; install_gate = 'NOT_RUN'; gui_gate = 'NOT_RUN'
+              full_client_acceptance = 'NOT_COVERED'
+          }
+          try {
+          $zip = Join-Path $env:RUNNER_TEMP 'vade-exact-candidate.zip'
+          $work = Join-Path $env:RUNNER_TEMP ('vade-smoke-' + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $work | Out-Null
+
+          function Check-Hash([string]$file, [string]$wanted) {
+              if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ine $wanted) { throw 'Wrong candidate bytes' }
+          }
+
+          $receipt.artifact_bytes = 'FAIL'
+          Check-Hash $zip '1adb066ffb0a8930bea86c936831e714b9319a2893c1333047e70688733ea5fd'
+          $manifest = "$prefix-manifest.json"
+          $msiName = "$prefix-windows-x64.msi"
+          $portableName = "$prefix-windows-x64.zip"
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $archive = [IO.Compression.ZipFile]::OpenRead($zip)
+          try {
+              $expected = @($manifest, $msiName, $portableName, "$prefix-android.apk", "$prefix-web.zip")
+              if ($archive.Entries.Count -ne 5 -or @($archive.Entries.FullName | Sort-Object -CaseSensitive -Unique).Count -ne 5 -or
+                  @($archive.Entries.FullName | Where-Object { $_ -cnotin $expected }).Count -ne 0) { throw 'Wrong aggregate ZIP member set' }
+              foreach ($name in @($manifest, $msiName, $portableName)) {
+                  $entry = $archive.GetEntry($name)
+                  if ($null -eq $entry) { throw 'Missing candidate file' }
+                  [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Join-Path $work $name), $false)
+              }
+          } finally { $archive.Dispose() }
+          $mf = Join-Path $work $manifest
+          Check-Hash $mf 'fb0e3156d7727bc81aa725dcf395f2e5d045adf3bc5893d3d0c2b9faff1480db'
+          $doc = Get-Content -LiteralPath $mf -Raw | ConvertFrom-Json -AsHashtable
+          if ($doc.client -cne $client -or $doc.core -cne $core -or $doc.run_id -cne $run -or $doc.tag -cne 'v0.8.0-beta') { throw 'Wrong candidate provenance' }
+          $msi = Join-Path $work $msiName
+          $portable = Join-Path $work $portableName
+          $msiSha = '92307f04f0202dfd85610c4176a9f726572efa5b02c4dcedd735c2feb14d98a3'
+          $portableSha = '6030522f1bd1e11ffc1a4871ecf6a1075bf190c399ddaf8b356288e6c445ede2'
+          if ($doc.files[$msiName] -cne $msiSha -or $doc.files[$portableName] -cne $portableSha) { throw 'Wrong embedded manifest asset' }
+          Check-Hash $msi $msiSha
+          Check-Hash $portable $portableSha
+          $receipt.artifact_bytes = 'PASS'
+          $portableDir = Join-Path $work 'portable'
+          Expand-Archive -LiteralPath $portable -DestinationPath $portableDir
+          $portableExe = Join-Path $portableDir 'vade-ui.exe'
+          $installedExe = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'vade-ui\vade-ui.exe'
+          $key = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$product"
+          $fallback = Join-Path $env:USERPROFILE '.config\vade'
+          $commonPrograms = [Environment]::GetFolderPath('CommonPrograms')
+          if ([string]::IsNullOrWhiteSpace($commonPrograms) -or -not (Test-Path -LiteralPath $commonPrograms -PathType Container)) { throw 'Windows CommonPrograms missing' }
+          $link = Join-Path $commonPrograms 'Vade\vade-ui.lnk'
+          $linkDir = Split-Path $link -Parent
+          if (-not [Environment]::Is64BitProcess -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64' -or (Test-Path $key) -or
+              (Test-Path $installedExe) -or (Test-Path $fallback) -or (Get-Process 'vade-ui' -ErrorAction SilentlyContinue)) {
+              throw 'Runner is not a clean Windows x64 test machine'
+          }
+          # Resolve OS process telemetry from the stock PowerShell installation before clearing PSModulePath.
+          Import-Module (Join-Path $PSHOME 'Modules\CimCmdlets\CimCmdlets.psd1') -ErrorAction Stop
+          # No Actions token, proxy, app credentials, Java override or preselected host is
+          # propagated to any child. Restore nothing: this whole runner is disposable.
+          $osNames = @('ALLUSERSPROFILE','APPDATA','CommonProgramFiles','CommonProgramFiles(x86)',
+              'CommonProgramW6432','ComSpec','HOMEDRIVE','HOMEPATH','LOCALAPPDATA','NUMBER_OF_PROCESSORS',
+              'OS','PATHEXT','PROCESSOR_ARCHITECTURE','PROCESSOR_IDENTIFIER','PROCESSOR_LEVEL',
+              'PROCESSOR_REVISION','ProgramData','ProgramFiles','ProgramFiles(x86)','ProgramW6432',
+              'PUBLIC','SystemDrive','SystemRoot','TEMP','TMP','USERDOMAIN','USERNAME','USERPROFILE',
+              'windir')
+          foreach ($name in @([Environment]::GetEnvironmentVariables('Process').Keys)) {
+              if ($name -notin $osNames) { [Environment]::SetEnvironmentVariable($name, $null, 'Process') }
+          }
+          $env:PATH = "$env:WINDIR\System32;$env:WINDIR"
+          $env:TEMP = Join-Path $work 'temp'
+          $env:TMP = $env:TEMP
+          New-Item -ItemType Directory -Path $env:TEMP | Out-Null
+
+          function Installer([string]$mode, [string]$target) {
+              $p = Start-Process -FilePath "$env:WINDIR\System32\msiexec.exe" -ArgumentList @($mode, ('"{0}"' -f $target), '/qn', '/norestart') -PassThru
+              if (-not $p.WaitForExit(180000)) { throw 'MSI operation timed out; discard runner' }
+              if ($p.ExitCode -ne 0) { throw "MSI $mode failed with exit $($p.ExitCode) including pending reboot" }
+          }
+
+          function Use-Profile([string]$label) {
+              $env:VADE_HOME = Join-Path $work ($label + '-profile')
+              New-Item -ItemType Directory -Path $env:VADE_HOME | Out-Null
+              if (@(Get-ChildItem -LiteralPath $env:VADE_HOME -Force).Count -ne 0) { throw 'Disposable profile not empty' }
+          }
+
+          function Check-Launcher([string]$exe, [string]$label) {
+              Use-Profile $label
+              if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw "$label executable missing" }
+              $p = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe -Parent) -ArgumentList '--verify-install' -PassThru
+              if (-not $p.WaitForExit(60000)) { $p.Kill($true); throw "$label packaged-provider self-check timed out" }
+              if ($p.ExitCode -ne 0) { throw "$label packaged-provider self-check failed" }
+              Write-Host "$label offline packaged-provider self-check PASS"
+          }
+
+          Add-Type @'
+          using System;
+          using System.Runtime.InteropServices;
+          using System.Text;
+          public static class VadeSmoke {
+              [DllImport("msi.dll", CharSet=CharSet.Unicode)] public static extern uint MsiGetProductInfo(string product, string name, StringBuilder text, ref uint size);
+              [DllImport("kernel32.dll")] public static extern uint WTSGetActiveConsoleSessionId();
+              [DllImport("user32.dll")] public static extern IntPtr OpenInputDesktop(uint f, bool inherit, uint access);
+              [DllImport("user32.dll")] public static extern bool CloseDesktop(IntPtr h);
+              [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern bool GetUserObjectInformation(IntPtr h, int what, StringBuilder s, uint bytes, out uint needed);
+              [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr h);
+              [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr h, out uint owner);
+              [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr h, StringBuilder name, int n);
+              [StructLayout(LayoutKind.Sequential)] private struct Rect { public int L, T, R, B; }
+              [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr h, out Rect r);
+              [DllImport("shell32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)] private static extern IntPtr CommandLineToArgvW(string value, out int count);
+              [DllImport("kernel32.dll")] private static extern IntPtr LocalFree(IntPtr memory);
+              public static bool IsNormalVadeWindow(IntPtr h, uint expectedPid) {
+                  uint owner;
+                  if (h == IntPtr.Zero || GetWindowThreadProcessId(h, out owner) == 0 || owner != expectedPid || !IsWindowVisible(h)) return false;
+                  var name = new StringBuilder(256);
+                  Rect r;
+                  return GetClassName(h, name, name.Capacity) > 0 && name.ToString().StartsWith("SunAwt", StringComparison.Ordinal)
+                      && GetWindowRect(h, out r) && (r.R-r.L)>=300 && (r.B-r.T)>=240;
+              }
+              public static bool HasNoArguments(string command, string expectedPath) {
+                  if (String.IsNullOrWhiteSpace(command)) return false;
+                  int count;
+                  IntPtr values = CommandLineToArgvW(command, out count);
+                  if (values == IntPtr.Zero) return false;
+                  try {
+                      return count == 1 && String.Equals(Marshal.PtrToStringUni(Marshal.ReadIntPtr(values)), expectedPath, StringComparison.OrdinalIgnoreCase);
+                  } finally { LocalFree(values); }
+              }
+              public static string PackageCode(string product) {
+                  var buffer = new StringBuilder(64);
+                  uint size = (uint)buffer.Capacity;
+                  if (MsiGetProductInfo(product, "PackageCode", buffer, ref size) != 0) return "";
+                  return buffer.ToString();
+              }
+              public static bool HasInputDesktop(uint session) {
+                  if (!Environment.UserInteractive || session == 0 || session != WTSGetActiveConsoleSessionId()) return false;
+                  IntPtr desktop = OpenInputDesktop(0, false, 1);
+                  if (desktop == IntPtr.Zero) return false;
+                  try {
+                      var name = new StringBuilder(256);
+                      uint needed;
+                      return GetUserObjectInformation(desktop, 2, name, 512, out needed) && name.ToString() == "Default";
+                  } finally { CloseDesktop(desktop); }
+              }
+          }
+          '@
+
+          $sid = (Get-Process -Id $PID).SessionId
+          function Check-Window([string]$entryPoint, [string]$exe, [string]$label) {
+              Use-Profile ($label + '-window')
+              if (Get-Process 'vade-ui' -ErrorAction SilentlyContinue) {
+                  throw "$($label): process already present before this lane"
+              }
+              $p = $null
+              $owned = $false
+              try {
+                  # The shortcut must itself return the actual target's PID. Never scan
+                  # for any other matching process or switch to the target exe if it fails.
+                  $p = Start-Process -FilePath $entryPoint -WorkingDirectory (Split-Path $exe -Parent) -PassThru
+                  if ($null -eq $p -or $p.Id -le 0 -or $p.HasExited) { throw "$($label): launch returned no usable application PID" }
+                  $launchedId = [uint32]$p.Id
+                  if ($p.SessionId -ne $sid -or $p.Path -ine $exe) { throw "$($label): returned PID is not the exact application in this session" }
+                  $owned = $true
+                  $until = (Get-Date).AddSeconds(45)
+                  $visible = $false
+                  do {
+                      Start-Sleep -Milliseconds 250
+                      $p.Refresh()
+                      if ($p.HasExited) { throw "$($label): launched application ended before a visible window" }
+                      $visible = ($p.MainWindowHandle -ne 0 -and $p.MainWindowTitle -like 'Vade *' -and
+                          [VadeSmoke]::IsNormalVadeWindow($p.MainWindowHandle, $launchedId))
+                  } until ($visible -or (Get-Date) -gt $until)
+                  if (-not $visible) { throw "$($label): normal visible product window missing on launched PID" }
+                  # Query only this captured PID. Never print the command line.
+                  $processCommand = Get-CimInstance -ClassName Win32_Process -Filter ("ProcessId = {0}" -f $launchedId)
+                  if ($null -eq $processCommand -or $p.HasExited -or $processCommand.ExecutablePath -ine $exe -or
+                      $processCommand.SessionId -ne $sid -or -not [VadeSmoke]::HasNoArguments($processCommand.CommandLine, $exe)) {
+                      throw "$($label): launched PID image, session or normal no-flags arguments not proved"
+                  }
+                  if (-not [VadeSmoke]::HasInputDesktop([uint32]$sid)) { throw 'Lost genuine input desktop during launch' }
+                  if (-not $p.CloseMainWindow() -or -not $p.WaitForExit(30000) -or $p.ExitCode -ne 0) { throw "$($label): graceful window close failed" }
+                  Write-Host "$($label): visible first-run window and graceful OS close PASS"
+              } finally {
+                  if ($owned -and -not $p.HasExited) {
+                      # Kill only the confirmed direct child process, not any broker or process tree.
+                      $p.Kill()
+                      $p.WaitForExit(10000) | Out-Null
+                  }
+              }
+          }
+
+          function Assert-CommonShortcut {
+              if (-not (Test-Path -LiteralPath $link -PathType Leaf)) { throw 'Exact MSI-owned CommonPrograms Vade Start menu link absent' }
+              foreach ($path in @($commonPrograms, $linkDir, $link)) {
+                  if ((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Shortcut or parent is redirected' }
+              }
+              # Get existing path only. Do not call Save() or fabricate a shortcut.
+              $wsh = New-Object -ComObject WScript.Shell
+              $s = $wsh.CreateShortcut($link)
+              if ($s.TargetPath -ine $installedExe -or $s.Arguments -cne '') { throw 'Start menu link does not target installed launcher with empty args' }
+          }
+
+          if ((Test-Path -LiteralPath $link) -or (Test-Path -LiteralPath $linkDir)) { throw 'Expected MSI-owned location not clean before test' }
+          $attemptedInstall = $false
+          try {
+              $receipt.portable_self_check = 'FAIL'
+              Check-Launcher $portableExe 'portable'
+              $receipt.portable_self_check = 'PASS'
+              $attemptedInstall = $true
+              $receipt.installer_registration = 'FAIL'
+              Installer '/i' $msi
+              $registered = Get-ItemProperty -LiteralPath $key
+              if ($registered.DisplayVersion -cne '0.8.0' -or $registered.DisplayName -cne 'vade-ui' -or
+                  $registered.Publisher -cne 'Vade' -or [VadeSmoke]::PackageCode($product) -ine $package) { throw 'Wrong registered product identity' }
+              $receipt.installer_registration = 'PASS'
+              $receipt.installed_self_check = 'FAIL'
+              Check-Launcher $installedExe 'installed-msi'
+              $receipt.installed_self_check = 'PASS'
+              $receipt.installed_shortcut = 'FAIL'
+              Assert-CommonShortcut
+              $receipt.installed_shortcut = 'PASS'
+              if ([VadeSmoke]::HasInputDesktop([uint32]$sid)) {
+                  $receipt.genuine_input_desktop = 'PRESENT'
+                  $receipt.gui_gate = 'FAIL'
+                  $receipt.portable_visible_window = 'FAIL'
+                  Check-Window $portableExe $portableExe 'portable'
+                  $receipt.portable_visible_window = 'PASS'
+                  $receipt.msi_shortcut_visible_window = 'FAIL'
+                  Check-Window $link $installedExe 'installed-start-menu'
+                  $receipt.msi_shortcut_visible_window = 'PASS'
+                  $receipt.gui_gate = 'PASS'
+              } else {
+                  $receipt.genuine_input_desktop = 'ABSENT'
+                  Write-Host 'NOT RUN: no genuine unlocked Windows console desktop'
+              }
+          } finally {
+              try {
+                  if ($attemptedInstall) {
+                      if (Test-Path $key) {
+                          $receipt.uninstall = 'FAIL'
+                          Installer '/x' $product
+                      } elseif ($receipt.installer_registration -ceq 'PASS') {
+                          $receipt.uninstall = 'FAIL'
+                          throw 'Verified product disappeared before explicit MSI uninstall'
+                      }
+                      if ((Test-Path $key) -or (Test-Path $installedExe) -or (Test-Path -LiteralPath $link)) {
+                          $receipt.uninstall = 'FAIL'
+                          throw 'MSI uninstall cleanup failed'
+                      }
+                      if ($receipt.uninstall -ceq 'FAIL') { $receipt.uninstall = 'PASS' }
+                  }
+              } finally {
+                  # Verify isolation even when no native window was attempted or cleanup failed.
+                  if (Test-Path -LiteralPath $fallback) {
+                      $receipt.profile_isolation = 'FAIL'
+                      if ($receipt.gui_gate -ceq 'PASS') { $receipt.gui_gate = 'FAIL' }
+                      throw 'Product wrote outside the disposable profile'
+                  }
+                  $receipt.profile_isolation = 'PASS'
+              }
+          }
+          } finally {
+              if ($receipt.artifact_bytes -ceq 'PASS' -and $receipt.installer_registration -ceq 'PASS' -and
+                  $receipt.portable_self_check -ceq 'PASS' -and $receipt.installed_self_check -ceq 'PASS' -and
+                  $receipt.installed_shortcut -ceq 'PASS' -and $receipt.uninstall -ceq 'PASS' -and $receipt.profile_isolation -ceq 'PASS') {
+                  $receipt.install_gate = 'PASS'
+              } elseif ('FAIL' -cin @($receipt.artifact_bytes, $receipt.installer_registration, $receipt.portable_self_check,
+                  $receipt.installed_self_check, $receipt.installed_shortcut, $receipt.uninstall, $receipt.profile_isolation)) {
+                  $receipt.install_gate = 'FAIL'
+              }
+              Write-Host ('VADE_WINDOWS_SMOKE=' + (ConvertTo-Json -InputObject $receipt -Compress))
+          }
+          if ($receipt.install_gate -cne 'PASS' -or $receipt.gui_gate -cne 'PASS') {
+              throw 'Installer or GUI smoke gate not passed: see the separate receipt fields'
+          }
