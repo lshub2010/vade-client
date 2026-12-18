@@ -1593,14 +1593,17 @@ class ChatState(
             // File disposition changes only the outgoing message part. The uploader still receives
             // the original identity, MIME and dimensions so all image safety checks remain in force.
             val blobId = uploader.upload(request, uploadId) { progress ->
-                if (uploadId !in cancelledUploads && !disposed) updateUploadProgress(uploadId, progress)
+                if (uploadId !in cancelledUploads && !disposed && uploadRequests[uploadId] === request) {
+                    updateUploadProgress(uploadId, progress)
+                }
             }
-            if (uploadId in cancelledUploads || disposed) return // late completion is dropped
+            // A late or superseded job must not attach the old digest to any chip.
+            if (uploadId in cancelledUploads || disposed || uploadRequests[uploadId] !== request) return
             completeUpload(uploadId, blobId, request)
         } catch (error: CancellationException) {
             throw error // structured cancellation propagates; the chip is already gone
         } catch (error: Exception) {
-            if (uploadId in cancelledUploads || disposed) return
+            if (uploadId in cancelledUploads || disposed || uploadRequests[uploadId] !== request) return
             failUpload(uploadId, error.message?.takeIf { it.isNotBlank() } ?: "上传失败")
         }
     }
@@ -1650,7 +1653,12 @@ class ChatState(
         val index = staged.indexOfFirst { it.uploadId == uploadId }
         if (index < 0) return
         val current = staged[index]
+        if (current.pending !== request || current.attachment.state != AttachmentState.Uploading) return
         val part = if (!current.asFile && request.width != null && request.height != null) {
+            val digest = request.imageSha256?.takeIf(validUploadedImageDigest::matches)
+            if (digest == null && isRealSource) {
+                throw UploadFailedException("图片摘要未校验，请重新选择图片。")
+            }
             ContentPart.Image(
                 fileId = blobId,
                 name = request.name,
@@ -1658,6 +1666,7 @@ class ChatState(
                 width = request.width ?: 0,
                 height = request.height ?: 0,
                 mime = request.mime,
+                sha256 = digest.orEmpty(), // only in-memory demo parts may omit a real upload digest
             )
         } else {
             ContentPart.File(blobId, request.name, request.sizeBytes, request.mime)

@@ -11,6 +11,7 @@ import kotlinx.serialization.json.put
 import vade.ui.chat.AttachmentUploader
 import vade.ui.chat.PendingAttachment
 import vade.ui.chat.UploadFailedException
+import vade.ui.chat.checkPickedImageDigest
 import vade.ui.protocol.VadeErrorCodes
 import vade.ui.protocol.VadeException
 import vade.ui.protocol.VadeJson
@@ -127,6 +128,7 @@ class BlobUploaderReal(
             )
         }
         val sha256 = Sha256.hex(Sha256.digest(bytes))
+        request.checkPickedImageDigest(sha256)
         val size = request.sizeBytes
 
         var serverUploadId: String? = null

@@ -14,6 +14,7 @@ import kotlinx.coroutines.withContext
 import vade.ui.chat.PendingAttachment
 import vade.ui.chat.UploadFailedException
 import vade.ui.data.BlobByteSource
+import vade.ui.data.Sha256
 
 /** Retain only picker grants in this composition. Equal display names and sizes are not
  * authority to read a different document, even if the user switched conversations. */
@@ -81,7 +82,13 @@ class AndroidAttachmentBytes internal constructor(internal val resolver: Content
                 }
             }
         } else null
-        val request = PendingAttachment(name, mime, size, bounds?.outWidth, bounds?.outHeight)
+        val imageHash = if (bounds != null) {
+            // Image/camera choices are retained as normalized bytes, never as
+            // an original URI. The transport verifies this digest before upload.
+            val normalized = pick.compressed ?: throw UploadFailedException("图片未压缩，请重新选择。")
+            Sha256.hex(Sha256.digest(normalized))
+        } else null
+        val request = PendingAttachment(name, mime, size, bounds?.outWidth, bounds?.outHeight, imageHash)
         synchronized(picks) {
             if (generation != owner) throw UploadFailedException("连接已变更，请重新选择。")
             if (picks.size >= 64 || picks.values.sumOf { it.compressed?.size ?: 0 } + (pick.compressed?.size ?: 0) > 4 * IMAGE_LIMIT) {

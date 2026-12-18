@@ -133,6 +133,59 @@ class AttachmentUploadFlowTest {
         assertEquals(chat.staged[0].uploadedDetail, chip.attachment.detail)
     }
 
+
+    @Test
+    fun realImageDigestFollowsOnlyTheStillCurrentCompletedUpload(): Unit = runBlocking {
+        val oldGate = CompletableDeferred<Unit>()
+        val oldStarted = CompletableDeferred<Unit>()
+        val first = image.copy(imageSha256 = "a".repeat(64))
+        val latest = image.copy(imageSha256 = "b".repeat(64))
+        val turns = object : ChatTurnGateway by InMemoryTurnGateway() {
+            override val synthetic = false
+        }
+        val uploader = AttachmentUploader { selected, id, progress ->
+            if (selected === first) { oldStarted.complete(Unit); oldGate.await() }
+            progress(1f)
+            "blb_test_$id"
+        }
+        val chat = ChatState("real-upload", turns = turns, uploader = uploader)
+        try {
+            val old = assertNotNull(chat.stageUpload(first))
+            val job = launch { chat.runUpload(old) }
+            oldStarted.await()
+            assertTrue(chat.cancelUpload(old))
+            val live = assertNotNull(chat.stageUpload(latest))
+            chat.runUpload(live)
+            oldGate.complete(Unit)
+            job.join()
+            val chip = chat.staged.single()
+            assertEquals(live, chip.uploadId)
+            assertEquals("blb_test_$live", chip.attachment.fileId)
+            assertEquals(latest.imageSha256, (chip.part as ContentPart.Image).sha256)
+        } finally {
+            oldGate.complete(Unit)
+            chat.dispose()
+        }
+    }
+
+    @Test
+    fun unprovenRealImageNeverBecomesSendable(): Unit = runBlocking {
+        val turns = object : ChatTurnGateway by InMemoryTurnGateway() {
+            override val synthetic = false
+        }
+        for (invalid in listOf(null, "A".repeat(64), "1")) {
+            val chat = ChatState("real-upload", turns = turns, uploader = StepUploader(steps = 1))
+            try {
+                val id = assertNotNull(chat.stageUpload(image.copy(imageSha256 = invalid)))
+                chat.runUpload(id)
+                assertEquals(AttachmentState.Failed, chat.staged.single().attachment.state)
+                assertFalse(chat.canSend)
+            } finally {
+                chat.dispose()
+            }
+        }
+    }
+
     // ⑧ — the SAME chip retries in place; no second chip ever appears
     @Test
     fun failedUploadRetriesWithoutDuplicatingTheChip(): Unit = runBlocking {

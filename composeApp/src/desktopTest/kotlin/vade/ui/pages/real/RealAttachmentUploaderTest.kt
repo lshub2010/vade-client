@@ -55,6 +55,16 @@ private fun MockRequestHandleScope.json(status: Int, body: String): HttpResponse
     )
 
 class RealAttachmentUploaderTest {
+
+    @Test
+    fun changedNormalizedImageCannotOpenANativeUpload(): Unit = runBlocking {
+        val core = FakeCore(size = 2, partSize = 1024)
+        val expected = Sha256.hex(Sha256.digest(byteArrayOf(9, 1)))
+        val pick = PendingAttachment("image.png", "image/png", 2, 1, 1, expected)
+        assertFailsWith<UploadFailedException> { uploader(core, byteArrayOf(9, 2)).upload(pick, "current") {} }
+        assertTrue(core.calls.isEmpty())
+    }
+
     // ------------------------------------------------------------------ fake core
 
     /** 一次出网的完整指纹（断言 method/path/query/凭据/内容类型/字节都要看得见）。 */

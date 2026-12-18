@@ -149,13 +149,16 @@ internal class SelectedBytes : BlobByteSource {
 
     fun stage(owner: ChatState, picked: PickedAttachment): String? {
         if (owner.isDisposed) return null
-        val request = picked.asPending()
-        if (entries.sumOf { it.bytes.size.toLong() } + request.sizeBytes > MAX_FILE_BYTES) {
+        val candidate = picked.asPending()
+        if (entries.sumOf { it.bytes.size.toLong() } + candidate.sizeBytes > MAX_FILE_BYTES) {
             throw UploadFailedException("正在上传的文件合计超过 100 MiB。请先等待现有上传完成。")
         }
         prune(owner)
         val digest = Sha256.hex(Sha256.digest(picked.bytes))
         if (digests[owner]?.containsValue(digest) == true) return null
+        // Hash the already-normalized picker bytes; client upload independently
+        // checks these same bytes before a request. Never reopen the original.
+        val request = if (candidate.width != null) candidate.copy(imageSha256 = digest) else candidate
         val id = owner.stageUpload(request) ?: return null
         digests.getOrPut(owner) { mutableMapOf() }[id] = digest
         if (picked.width != null) images(owner).stage(id, picked.bytes)

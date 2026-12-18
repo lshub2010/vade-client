@@ -15,6 +15,8 @@ data class PendingAttachment(
     val sizeBytes: Long,
     val width: Int? = null,
     val height: Int? = null,
+    /** SHA-256 of this pick's normalized image bytes, never its source/original. */
+    val imageSha256: String? = null,
 ) {
     /** File identity for de-dup: the same pick staged twice adds nothing (不重复加 chip). */
     val identity: String get() = "$name\n$sizeBytes"
@@ -22,6 +24,16 @@ data class PendingAttachment(
 
 /** The only failure shape `ChatState.runUpload` turns into a retryable chip. */
 class UploadFailedException(message: String) : Exception(message)
+
+internal val validUploadedImageDigest = Regex("[0-9a-f]{64}")
+
+/** The transport hashes its actual upload buffer before opening any server upload. */
+internal fun PendingAttachment.checkPickedImageDigest(actual: String) {
+    val expected = imageSha256 ?: return
+    if (!validUploadedImageDigest.matches(expected) || expected != actual) {
+        throw UploadFailedException("图片内容校验不一致，请重新选择。")
+    }
+}
 
 /**
  * 附件上传的**可注入窄接口** — THE seam the real blob channel implements

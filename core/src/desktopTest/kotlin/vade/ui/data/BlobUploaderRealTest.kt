@@ -135,6 +135,17 @@ class BlobUploaderRealTest {
         height: Int? = null,
     ): PendingAttachment = PendingAttachment(name = name, mime = mime, sizeBytes = size, width = width, height = height)
 
+
+    @Test
+    fun changedNormalizedImageCannotOpenAnUpload(): Unit = runBlocking {
+        val channel = RecordingChannel()
+        val expected = Sha256.hex(Sha256.digest(byteArrayOf(9, 1)))
+        val request = PendingAttachment("image.png", "image/png", 2, 1, 1, expected)
+        val uploader = BlobUploaderReal(channel, BlobByteSource { byteArrayOf(9, 2) })
+        assertFailsWith<UploadFailedException> { uploader.upload(request, "current") {} }
+        assertTrue(channel.calls.isEmpty())
+    }
+
     // ---------------------------------------------------------------- sha256
 
     @Test

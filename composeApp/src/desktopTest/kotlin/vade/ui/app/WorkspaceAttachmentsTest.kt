@@ -67,6 +67,32 @@ class WorkspaceAttachmentsTest {
         }
     }
 
+
+    @Test fun normalizedDesktopChoiceCarriesTheDigestOfTheSameRetainedBytes() = runBlocking {
+        val file = Files.createTempFile("vade-original", ".png")
+        val chat = ChatState("verified-normalized-picker")
+        val selectedBytes = SelectedBytes()
+        try {
+            val original = BufferedImage(12, 8, BufferedImage.TYPE_INT_RGB)
+            original.setRGB(1, 2, 0x001C7E30)
+            ImageIO.write(original, "png", file.toFile())
+            val picked = readSelectedFile(file)
+            val id = assertNotNull(selectedBytes.stage(chat, picked))
+            val pending = assertNotNull(chat.staged.single { it.uploadId == id }.pending)
+            val bytes = selectedBytes.bytes(pending)
+            assertContentEquals(picked.bytes, bytes)
+            val digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+                .joinToString("") { "%02x".format(it) }
+            assertEquals(digest, pending.imageSha256)
+            assertFailsWith<UploadFailedException> { selectedBytes.bytes(pending.copy()) }
+            Unit
+        } finally {
+            selectedBytes.release(chat)
+            chat.dispose()
+            Files.deleteIfExists(file)
+        }
+    }
+
     @Test fun retryKeepsBytesUntilSuccessThenReleasesThem() = runBlocking {
         val bytes = SelectedBytes()
         var attempts = 0
