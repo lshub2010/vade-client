@@ -1,0 +1,171 @@
+name: WSL2 read-only inventory ONLY (non-release)
+on:
+  push:
+    branches: [validation/v080-wsl2-inventory-be68619]
+    paths: [.github/workflows/windows-wsl2-inventory.yml]
+permissions: {}
+jobs:
+  capability:
+    if: >-
+      ${{
+      github.event_name == 'push'
+      && github.repository == 'lshub2010/vade-client'
+      && github.ref == 'refs/heads/validation/v080-wsl2-inventory-be68619'
+      && github.run_attempt == 1
+      && github.workflow_ref == 'lshub2010/vade-client/.github/workflows/windows-wsl2-inventory.yml@refs/heads/validation/v080-wsl2-inventory-be68619'
+      && github.workflow_sha == github.sha
+      && github.event.repository.full_name == 'lshub2010/vade-client'
+      && github.event.ref == 'refs/heads/validation/v080-wsl2-inventory-be68619'
+      && toJSON(github.event.created) == 'true'
+      && toJSON(github.event.forced) == 'false'
+      && toJSON(github.event.deleted) == 'false'
+      && github.event.before == '0000000000000000000000000000000000000000'
+      && github.event.after == github.sha
+      && github.sha != '0000000000000000000000000000000000000000'
+      }}
+    runs-on: windows-2025
+    timeout-minutes: 3
+    steps:
+      - name: Read WSL and emulator inventory without any launch or download
+        shell: pwsh
+        run: |
+          $source = @'
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import subprocess as sp
+          import sys
+          import tempfile
+
+          REPO = "lshub2010/vade-client"
+          REF = "refs/heads/validation/v080-wsl2-inventory-be68619"
+          WORKFLOW_REF = "lshub2010/vade-client/.github/workflows/windows-wsl2-inventory.yml@refs/heads/validation/v080-wsl2-inventory-be68619"
+
+          def authorized_push(ev, event):
+              sha = ev.get("GITHUB_SHA", "")
+              repository = event.get("repository")
+              return (
+                  ev.get("GITHUB_ACTIONS") == "true"
+                  and ev.get("GITHUB_REPOSITORY") == REPO
+                  and ev.get("GITHUB_REF") == REF
+                  and ev.get("GITHUB_EVENT_NAME") == "push"
+                  and ev.get("GITHUB_RUN_ATTEMPT") == "1"
+                  and ev.get("GITHUB_WORKFLOW_REF") == WORKFLOW_REF
+                  and re.fullmatch(r"[0-9a-f]{40}", sha) is not None
+                  and sha != "0" * 40
+                  and ev.get("GITHUB_WORKFLOW_SHA") == sha
+                  and isinstance(repository, dict)
+                  and repository.get("full_name") == REPO
+                  and event.get("ref") == REF
+                  and event.get("created") is True
+                  and event.get("forced") is False
+                  and event.get("deleted") is False
+                  and event.get("before") == "0" * 40
+                  and event.get("after") == sha
+              )
+
+
+          def decode(data):
+              encoding = ("utf-16" if data.startswith((b"\xff\xfe", b"\xfe\xff"))
+                          else "utf-16-le" if b"\0" in data else "utf-8")
+              return data.decode(encoding, "replace").strip()
+
+
+          def classify(label, rc, text):
+              if label == "wsl_list" and "no installed distributions" in text.lower():
+                  return "NO_DISTROS"
+              if rc != 0:
+                  return "NONZERO_EXIT"
+              if label == "wsl_version":
+                  return "VERSION_REPORTED" if re.search(r"\b\d+\.\d+\.\d+", text) else "UNRECOGNIZED"
+              if label == "wsl_status":
+                  return "STATUS_REPORTED" if text else "UNRECOGNIZED"
+              if label == "wsl_list":
+                  if not text:
+                      return "UNRECOGNIZED"
+                  return "WSL2_LISTED_NOT_BOOTED" if re.search(r"(?m)^\s*[^\r\n]+\s+2\s*$", text) else "NO_WSL2_ROW"
+              if label == "system_volume":
+                  return "NTFS" if text == "NTFS" else "NOT_NTFS_OR_UNKNOWN"
+              if label == "vm_platform":
+                  states = {"Enabled": "ENABLED", "Disabled": "DISABLED",
+                            "EnablePending": "ENABLE_PENDING", "DisablePending": "DISABLE_PENDING",
+                            "DisabledWithPayloadRemoved": "DISABLED_PAYLOAD_REMOVED"}
+                  return states.get(text, "UNRECOGNIZED")
+              if label == "qemu_path":
+                  return {"PATH_ENTRY_ONLY": "PATH_ENTRY_ONLY", "NOT_ON_PATH": "NOT_ON_PATH"}.get(text, "UNRECOGNIZED")
+              raise ValueError("unexpected literal check name")
+
+
+          CHECKS = ("wsl_version", "wsl_status", "wsl_list", "system_volume", "vm_platform", "qemu_path")
+          RESULT = dict.fromkeys(CHECKS, "NOT_RUN")
+          RESULT.update(wsl2_boot="NOT_RUN", tls_loopback="NOT_RUN", packaged_core="NOT_RUN",
+                        windows_pairing_rollback_ime="NOT_RUN")
+
+
+          def main():
+              ev = os.environ
+              if not (sys.platform == "win32" and ev.get("RUNNER_ENVIRONMENT") == "github-hosted"
+                      and ev.get("RUNNER_OS") == "Windows" and ev.get("RUNNER_ARCH") == "X64"
+                      and sys.getwindowsversion().build == 26100 and sys.getwindowsversion().product_type == 3):
+                  return 1
+              with Path(ev["GITHUB_EVENT_PATH"]).open("rb") as body:
+                  payload = body.read(25*1024*1024+1)
+              if len(payload) > 25*1024*1024:
+                  return 1
+              event = json.loads(payload)
+              if not isinstance(event, dict) or not authorized_push(ev, event):
+                  return 1
+              clean = {k: ev[k] for k in ("SystemRoot", "SystemDrive", "COMSPEC", "LocalAppData",
+                                          "USERPROFILE", "TEMP", "TMP", "PATH", "ProgramFiles",
+                                          "ProgramData") if k in ev}
+              win = Path(clean["SystemRoot"])/"System32"
+              wsl = str(win/"wsl.exe")
+              shell = [str(win/"WindowsPowerShell"/"v1.0"/"powershell.exe"),
+                       "-NoProfile", "-NonInteractive", "-Command"]
+
+              def inspect(label, args):
+                  # Unpublished temporary file avoids the Windows stdout pipe timeout
+                  # waiting on inherited pipe handles. subprocess only stops its own child.
+                  try:
+                      with tempfile.TemporaryFile() as output:
+                          result = sp.run(args, env=clean, stdin=sp.DEVNULL, stdout=output,
+                                          stderr=sp.STDOUT, timeout=12)
+                          output.seek(0)
+                          data = output.read(65537)
+                          RESULT[label] = "OUTPUT_LIMIT" if len(data) > 65536 else classify(
+                              label, result.returncode, decode(data))
+                  except sp.TimeoutExpired:
+                      RESULT[label] = "TIMEOUT"
+                  except FileNotFoundError:
+                      RESULT[label] = "COMMAND_NOT_FOUND"
+                  except OSError:
+                      RESULT[label] = "PROCESS_OR_IO_ERROR"
+                  print(label+"="+RESULT[label], flush=True)
+
+              inspect("wsl_version", [wsl, "--version"])
+              inspect("wsl_status", [wsl, "--status"])
+              inspect("wsl_list", [wsl, "--list", "--verbose"])
+              inspect("system_volume", [*shell, "$ErrorActionPreference='Stop';"
+                                        "(Get-Volume -DriveLetter C).FileSystemType"])
+              inspect("vm_platform", [*shell, "$ErrorActionPreference='Stop';"
+                                      "(Get-WindowsOptionalFeature -Online -FeatureName VirtualMachinePlatform).State"])
+              # Lookup only; never load, launch, install, or trust whatever PATH returned.
+              inspect("qemu_path", [*shell,
+                      "$p=Get-Command -Name qemu-system-x86_64.exe -CommandType Application -ErrorAction SilentlyContinue;"
+                      "if ($p) {'PATH_ENTRY_ONLY'} else {'NOT_ON_PATH'}"])
+              return int(any(RESULT[k] in {"TIMEOUT","COMMAND_NOT_FOUND","NONZERO_EXIT","UNRECOGNIZED",
+                                          "OUTPUT_LIMIT","PROCESS_OR_IO_ERROR"} for k in CHECKS))
+
+
+          if __name__=="__main__":
+              try:
+                  code = main()
+              except (ValueError, KeyError, OSError, UnicodeError):
+                  code = 1
+              finally:
+                  print(json.dumps(RESULT,sort_keys=True))
+              sys.exit(code)
+          '@
+          $source | python -I -B -
+          exit $LASTEXITCODE
