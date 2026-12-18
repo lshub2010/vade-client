@@ -177,10 +177,13 @@ internal fun UserMessageRow(
         if (attachments.isNotEmpty()) {
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 attachments.forEach { part ->
-                    when (part) {
-                        is ContentPart.Image -> ImageAttachmentCard(part, onOpenImage)
-                        is ContentPart.File -> FileAttachmentCard(part)
-                        is ContentPart.Text -> Unit
+                    Column(Modifier.width(196.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        when (part) {
+                            is ContentPart.Image -> ImageAttachmentCard(part, onOpenImage)
+                            is ContentPart.File -> FileAttachmentCard(part)
+                            is ContentPart.Text -> Unit
+                        }
+                        StoredImageDownloadButton(state, message.id, part)
                     }
                 }
             }

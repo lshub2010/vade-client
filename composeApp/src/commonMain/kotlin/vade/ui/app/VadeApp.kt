@@ -486,7 +486,14 @@ fun VadeApp(
                         }
                     }
                 }
+                val imageDownloader = LocalWorkspaceImageDownloader.current
+                val imageSource = remember(imageDownloader, realSources, connected) {
+                    if (imageDownloader != null && realSources != null && connected)
+                        WorkspaceImageSource(imageDownloader, realSources.session)
+                    else null
+                }
                 CompositionLocalProvider(
+                    LocalWorkspaceImageSource provides imageSource,
                     LocalSessionControls provides controls,
                     LocalWorkspaceNotices provides notices,
                     LocalRouteSafety provides routeSafety,

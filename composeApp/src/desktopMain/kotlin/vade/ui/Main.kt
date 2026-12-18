@@ -107,6 +107,7 @@ fun main(args: Array<String>) {
                     browser = false,
                     reduceTransparency = args.has("--reduce-transparency"),
                     picker = remember(window) { DesktopWorkspacePicker(window) },
+                    imageDownloader = remember(window) { DesktopStoredImages(window) },
                     bell = remember(window) { DesktopWorkspaceBell(window) },
                 ) {
                     ConnectionGate(

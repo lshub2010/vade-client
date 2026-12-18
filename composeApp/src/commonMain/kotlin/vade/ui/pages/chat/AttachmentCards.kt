@@ -107,7 +107,7 @@ internal fun ImageAttachmentCard(
 /**
  * 行形态 8 · 附件（文件）：图标 + 文件名 + 大小（+ MIME）。
  *
- * 文件**不可预览**（没有下载/打开通道），所以整张卡不是点击热区 —— 不做假动作。
+ * 文件不内嵌预览、不自动打开。历史消息行可另渲染已存图片的同设备下载按钮（包括降级为文件的图片）。
  */
 @Composable
 internal fun FileAttachmentCard(
