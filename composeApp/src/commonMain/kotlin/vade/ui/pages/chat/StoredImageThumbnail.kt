@@ -10,6 +10,7 @@ import androidx.compose.ui.graphics.decodeToImageBitmap
 import kotlinx.coroutines.CancellationException
 import vade.ui.app.LocalWorkspaceImageSource
 import vade.ui.app.WorkspaceImageDownloadRoute
+import vade.ui.app.WorkspaceStoredImage
 import vade.ui.app.canonicalServerThumbnailDimensions
 import vade.ui.app.storedImage
 import vade.ui.chat.ChatMessage
@@ -29,31 +30,42 @@ internal fun containsExactSentImage(rows: List<ChatMessage>, messageId: String, 
         it.id == messageId && it.role == ChatRole.User && !it.incompleteProjection && part in it.parts
     }
 
+private data class PostedThumbOrigin(val chat: ChatState, val messageId: String, val part: ContentPart.Image)
+
 /** Render fallback only for a server-backed history row and still-current paired data source. */
 @Composable
 internal fun storedImageThumbnail(state: ChatState, messageId: String, part: ContentPart.Image): ServerThumbnail? {
-    val source = LocalWorkspaceImageSource.current ?: return null
     val image = part.storedImage() ?: return null
     if (!state.isRealSource || !persistedId.matches(messageId)) return null
+    return rememberServerThumbnail(image, part.width, part.height, PostedThumbOrigin(state, messageId, part)) {
+        !state.isDisposed && containsExactSentImage(state.messages, messageId, part)
+    }
+}
+
+@Composable
+internal fun rememberServerThumbnail(
+    image: WorkspaceStoredImage, sourceWidth: Int, sourceHeight: Int, origin: Any,
+    displayed: () -> Boolean,
+): ServerThumbnail? {
+    val source = LocalWorkspaceImageSource.current ?: return null
     val phase by source.session.connectionState.collectAsState()
     val client = remember(source, phase) { source.session.client } ?: return null
     val socket by client.catalogOwner.collectAsState()
-    val route = remember(source, client, socket, state, messageId, part) {
+    val route = remember(source, client, socket, origin, image) {
         source.platform.bind(source.session)
     } ?: return null
-    fun displayed() = !state.isDisposed && containsExactSentImage(state.messages, messageId, part)
-    val result by produceState<BoundThumbnail?>(null, route, state, messageId, part) {
+    val result by produceState<BoundThumbnail?>(null, route, origin, image) {
         value = null
         if (!displayed() || !route.isCurrent()) return@produceState
         fun unavailable() {
             if (displayed() && route.isCurrent()) value = BoundThumbnail(route, ServerThumbnail.Unavailable)
         }
         try {
-            val bytes = route.thumbnail(image, ::displayed) ?: run { unavailable(); return@produceState }
+            val bytes = route.thumbnail(image, displayed) ?: run { unavailable(); return@produceState }
             try {
                 if (displayed() && route.isCurrent()) {
                     val expected = canonicalServerThumbnailDimensions(bytes)
-                    if (expected == null || expected.first > part.width || expected.second > part.height) {
+                    if (expected == null || expected.first > sourceWidth || expected.second > sourceHeight) {
                         unavailable()
                         return@produceState
                     }

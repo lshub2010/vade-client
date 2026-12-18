@@ -234,6 +234,7 @@ fun ChatComposer(
                             if (workspace && state.staged.size > 1) AttachmentHandle(state, id)
                             UploadProgressRow(
                                 staged = staged,
+                                serverThumbnail = freshUploadThumbnail(state, staged),
                                 modifier = Modifier.width(230.dp),
                                 onCancel = {
                                     staged.uploadId?.let { state.cancelUpload(it) }

@@ -47,5 +47,12 @@ posts refer to the same deduplicated blob. If that post or the trusted session
 disappears, another row cannot act as its substitute. If the server thumbnail
 fails, a still-loaded normalized local preview is expressly marked as local;
 without such a preview the card and overlay show the attachment type icon.
-The server-artifact path described here starts after submission. Reopened
-unsent drafts do not fetch bytes or inherit an old preview grant.
+The history preview starts after submission. Separately, the composer
+shows a 56dp local preview/placeholder immediately, then swaps in a verified
+server thumbnail for a fresh, successfully uploaded image from this process.
+Only the exact live pick, upload receipt and current owner can request it.
+A real server refusal (including 404 or the no-codec 415) shows a type icon,
+without changing the genuine uploaded status. Removing, submitting, switching
+connection, or reopening an unsent draft retires this preview route. Restored
+needs-reselection chips do not fetch bytes, regain consent, or upload
+themselves.

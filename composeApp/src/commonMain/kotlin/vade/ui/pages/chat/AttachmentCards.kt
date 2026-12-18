@@ -171,6 +171,7 @@ internal fun UploadProgressRow(
     onRetry: (() -> Unit)?,
     onOpen: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
+    serverThumbnail: ServerThumbnail? = null,
 ) {
     val colors = VadeDesign.colors
     val failed = staged.isUploadFailed()
@@ -190,11 +191,15 @@ internal fun UploadProgressRow(
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            val thumbnail = if (staged.attachment.mime.startsWith("image/"))
-                previewImage(staged.attachment.fileId) else null
-            if (thumbnail != null) {
-                Image(thumbnail, null, Modifier.size(56.dp).clip(RoundedCornerShape(8.dp)),
-                    contentScale = ContentScale.Crop)
+            val isImage = staged.attachment.mime.startsWith("image/")
+            if (isImage) {
+                val local = if (serverThumbnail == null) previewImage(staged.attachment.fileId) else null
+                val thumb = (serverThumbnail as? ServerThumbnail.Ready)?.bitmap ?: local
+                Box(Modifier.size(56.dp).clip(RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) {
+                    if (thumb != null) Image(thumb, staged.attachment.fileName, Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop)
+                    else VadeIcon(VadeIcons.PageFile, "图片文件", size = 24.dp, tint = colors.textSecondary)
+                }
             } else VadeIcon(
                 vector = VadeIcons.PageFile,
                 contentDescription = null,
@@ -215,6 +220,7 @@ internal fun UploadProgressRow(
                         staged.requiresSelection -> "需重新选择"
                         staged.awaitingVision -> "等待选择 · 尚未上传"
                         failed -> "上传失败 · 可重试"
+                        staged.isUploaded() && serverThumbnail is ServerThumbnail.Unavailable -> "已上传 · 服务器缩略图不可用"
                         staged.isUploaded() -> staged.uploadedDetail
                         // 校验阶段还没开始传字节，进度永远是 0% —— 说「上传中 0%」是在骗人。
                         staged.isValidating() -> "正在校验…"
