@@ -1,7 +1,9 @@
 package vade.ui.pages.chat
 
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -32,6 +34,16 @@ class FreshUploadThumbnailTest {
         assertNull(freshUploadReceipt(chip.copy(attachment = chip.attachment.copy(state = AttachmentState.Uploading))))
         assertNull(freshUploadReceipt(chip.copy(attachment = chip.attachment.copy(state = AttachmentState.Failed))))
         assertNull(freshUploadReceipt(chip.copy(attachment = chip.attachment.copy(fileId = "blb_" + "2".repeat(26)))))
+    }
+
+    @Test
+    fun priorRenderedBitmapCannotBeReusedWithDifferentPickerObject() {
+        val original = assertNotNull(freshUploadReceipt(chip))
+        val samePickedObject = assertNotNull(freshUploadReceipt(chip.copy()))
+        val differentPickedObjectWithIdenticalData = assertNotNull(freshUploadReceipt(chip.copy(pending = selected.copy())))
+        assertEquals(original, samePickedObject)
+        assertEquals(original.hashCode(), samePickedObject.hashCode())
+        assertNotEquals(original, differentPickedObjectWithIdenticalData)
     }
 
     @Test

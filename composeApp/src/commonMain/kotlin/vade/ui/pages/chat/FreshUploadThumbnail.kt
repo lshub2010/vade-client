@@ -24,6 +24,13 @@ internal class FreshUploadReceipt internal constructor(
                 it.attachment.state == AttachmentState.Uploaded && it.part == part &&
                 it.attachment.fileId == image.fileId && it.attachment.mime == image.mime
         } == true
+
+    // A Compose render/effect key; matching data must not stand in for the same picker selection.
+    override fun equals(other: Any?): Boolean =
+        other is FreshUploadReceipt && selected === other.selected && uploadedId == other.uploadedId &&
+            part == other.part && image == other.image && width == other.width && height == other.height
+
+    override fun hashCode(): Int = 31 * uploadedId.hashCode() + part.hashCode()
 }
 
 internal fun freshUploadReceipt(chip: StagedAttachment): FreshUploadReceipt? {
@@ -40,7 +47,7 @@ internal fun freshUploadReceipt(chip: StagedAttachment): FreshUploadReceipt? {
     return FreshUploadReceipt(uploadId, chip.part, image, width, height, selected)
 }
 
-private data class UploadThumbOrigin(val chat: ChatState, val uploadedId: String, val part: ContentPart)
+private data class UploadThumbOrigin(val chat: ChatState, val receipt: FreshUploadReceipt)
 
 @Composable
 internal fun freshUploadThumbnail(state: ChatState, chip: StagedAttachment): ServerThumbnail? {
@@ -48,7 +55,7 @@ internal fun freshUploadThumbnail(state: ChatState, chip: StagedAttachment): Ser
     val receipt = freshUploadReceipt(chip) ?: return null
     // Cancel immediately when the user removes/replaces the chip or submits the draft.
     return rememberServerThumbnail(receipt.image, receipt.width, receipt.height,
-        UploadThumbOrigin(state, receipt.uploadedId, receipt.part)) {
+        UploadThumbOrigin(state, receipt)) {
         !state.isDisposed && receipt.stillPresent(state.staged)
     }
 }

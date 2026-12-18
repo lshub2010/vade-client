@@ -23,7 +23,11 @@ internal sealed interface ServerThumbnail {
     data class Ready(val bitmap: ImageBitmap) : ServerThumbnail
     data object Unavailable : ServerThumbnail
 }
-private data class BoundThumbnail(val owner: WorkspaceImageDownloadRoute, val thumbnail: ServerThumbnail)
+private data class BoundThumbnail(
+    val owner: WorkspaceImageDownloadRoute,
+    val origin: Any,
+    val thumbnail: ServerThumbnail,
+)
 
 internal fun containsExactSentImage(rows: List<ChatMessage>, messageId: String, part: ContentPart.Image): Boolean =
     persistedId.matches(messageId) && rows.any {
@@ -58,7 +62,7 @@ internal fun rememberServerThumbnail(
         value = null
         if (!displayed() || !route.isCurrent()) return@produceState
         fun unavailable() {
-            if (displayed() && route.isCurrent()) value = BoundThumbnail(route, ServerThumbnail.Unavailable)
+            if (displayed() && route.isCurrent()) value = BoundThumbnail(route, origin, ServerThumbnail.Unavailable)
         }
         try {
             val bytes = route.thumbnail(image, displayed) ?: run { unavailable(); return@produceState }
@@ -72,7 +76,7 @@ internal fun rememberServerThumbnail(
                     val decoded = bytes.decodeToImageBitmap()
                     if (decoded.width == expected.first && decoded.height == expected.second) {
                         if (displayed() && route.isCurrent()) value =
-                            BoundThumbnail(route, ServerThumbnail.Ready(decoded))
+                            BoundThumbnail(route, origin, ServerThumbnail.Ready(decoded))
                     } else unavailable()
                 }
             } finally {
@@ -85,5 +89,7 @@ internal fun rememberServerThumbnail(
             unavailable()
         }
     }
-    return result?.takeIf { it.owner === route && displayed() && route.isCurrent() }?.thumbnail
+    return result?.takeIf {
+        it.owner === route && it.origin == origin && displayed() && route.isCurrent()
+    }?.thumbnail
 }
