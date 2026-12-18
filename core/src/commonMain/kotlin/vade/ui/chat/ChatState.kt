@@ -1733,7 +1733,7 @@ class ChatState(
                 role = ChatRole.User,
                 parts = parts,
                 state = if (busy) MessageState.Queued else MessageState.Completed,
-                badges = if (ready.any { it.part is ContentPart.Image }) listOf(COMPRESSED_NOTE) else emptyList(),
+                badges = submittedImageBadges(ready),
                 quote = ref,
                 clientMsgId = clientMsgId,
             ),
@@ -3127,3 +3127,16 @@ data class StagedAttachment(
     val asFile: Boolean = false,
     val visionRejected: Boolean = false,
 )
+
+
+/** Only a fresh, known user disposition may label an image as not read by the model.
+ * The frozen FilePart wire metadata does not encode this distinction for older history. */
+internal fun submittedImageBadges(ready: List<StagedAttachment>): List<String> {
+    val downgraded = ready.any {
+        it.asFile && it.part is ContentPart.File && it.pending?.width != null && it.pending.height != null
+    }
+    return buildList {
+        if (ready.any { it.part is ContentPart.Image } || downgraded) add(COMPRESSED_NOTE)
+        if (downgraded) add("模型未读取")
+    }
+}

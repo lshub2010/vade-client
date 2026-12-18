@@ -4,6 +4,8 @@ import java.nio.file.Files
 import kotlinx.coroutines.runBlocking
 import kotlin.test.*
 import vade.ui.app.StoredImageSaveResult
+import vade.ui.app.canonicalServerThumbnailDimensions
+import vade.ui.app.serverThumbnailLength
 import vade.ui.app.expectedStoredImageDigest
 import vade.ui.app.storedImage
 import vade.ui.app.storedImageName
@@ -56,7 +58,7 @@ class DesktopStoredImagesTest {
     @Test
     fun exactBytesSaveWithoutClobberingAndStaleSaveDoesNotPublish() = runBlocking {
         val image = assertNotNull(file.storedImage())
-        val folder = Files.createTempDirectory("vade-owner-image")
+        val folder = Files.createTempDirectory("vade-owner-image").toRealPath()
         try {
             val existing = folder.resolve("existing.png")
             Files.writeString(existing, "keep")
@@ -79,4 +81,51 @@ class DesktopStoredImagesTest {
             Files.delete(folder)
         }
     }
+
+    @Test
+    fun thumbnailHeadersAndCanonicalWebpRejectBadVariantsAndOversizedDimensions() {
+        val image = assertNotNull(file.storedImage())
+        val webp = java.util.Base64.getDecoder().decode(
+            "UklGRjgAAABXRUJQVlA4ICwAAACQAQCdASoBAAEAAUAmJaACdLoAA5gA/uSI/62vbeG8f/3Bx/2Dj/sHH7pgAA==")
+        assertEquals(1 to 1, canonicalServerThumbnailDimensions(webp))
+        assertEquals(webp.size, serverThumbnailLength(image.copy(sha256 = digest), webp.size.toString(),
+            "image/webp", "\"sha256:$digest-thumb\""))
+        assertNull(serverThumbnailLength(image, webp.size.toString(), "image/png", "\"sha256:$digest-thumb\""))
+        assertNull(serverThumbnailLength(image, webp.size.toString(), "image/webp", "\"sha256:$digest\""))
+        assertNull(serverThumbnailLength(image.copy(sha256 = "0".repeat(64)), webp.size.toString(),
+            "image/webp", "\"sha256:$digest-thumb\""))
+        assertNull(serverThumbnailLength(image, "5242881", "image/webp", "\"sha256:$digest-thumb\""))
+        assertNull(canonicalServerThumbnailDimensions(webp.copyOf().also { it[27] = 8 }))
+        assertNull(canonicalServerThumbnailDimensions(webp.copyOf(webp.size - 1)))
+        assertNull(canonicalServerThumbnailDimensions(webp + byteArrayOf(0)))
+    }
+
+    @Test
+    fun finalOwnerGuardRefusesCommitAndSymlinkedDestinationIsNeverFollowed() = runBlocking {
+        val folder = Files.createTempDirectory("vade-owner-image").toRealPath()
+        val real = Files.createDirectory(folder.resolve("real"))
+        try {
+            val image = assertNotNull(file.storedImage())
+            val path = real.resolve("should-not-exist.png")
+            assertFailsWith<UploadFailedException> {
+                writeDesktopStoredImage(path, image, png, finalCommit = {
+                    throw UploadFailedException("lost access in final UI event")
+                }, guard = {})
+            }
+            assertFalse(Files.exists(path))
+            Files.list(real).use { assertEquals(0L, it.count()) }
+            val alias = folder.resolve("alias")
+            // Normal unprivileged Windows may not permit creating a symlink.
+            // The final callback and independently verified real save run either way.
+            if (runCatching { Files.createSymbolicLink(alias, real) }.isSuccess) {
+                assertEquals(StoredImageSaveResult.Failed, writeDesktopStoredImage(alias.resolve("wrong.png"), image, png) {})
+                assertFalse(Files.exists(real.resolve("wrong.png")))
+                Files.delete(alias)
+            }
+        } finally {
+            Files.delete(real)
+            Files.delete(folder)
+        }
+    }
+
 }

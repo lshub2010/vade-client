@@ -18,3 +18,26 @@ Neither a preview in memory nor a staged/unsent upload is downloadable.
 This change does not enable browser download, cross-device sharing, fetching
 arbitrary file types from Desktop, or retention of original images. Android's
 existing authenticated system-document save is a separate implementation.
+
+Desktop also requests the server's WebP thumbnail for displayed, sent
+image parts. The request uses the same verified device and HTTPS connection;
+it never runs for a staged file or uses the original selection as that
+thumbnail. A verified server thumbnail replaces the normalized local preview.
+If Core denies the request or has no thumbnail codec, an existing legitimate
+local normalized preview remains usable; otherwise the image card shows a
+type icon. Core's source hash in the thumbnail ETag is not a claim about the
+compressed derivative's digest. The rendered dimensions must match the bounded
+static WebP header. Downloading still requires a separate explicit action and
+returns only the full **stored compressed copy**, not the preview.
+
+The 「模型未读取」 badge is known for the current send only when the user
+actually chose the file fallback for a selected image. The existing FilePart
+history does not encode that decision. An ordinary image file is not relabeled
+from its MIME type after restart; its owner can still retrieve the stored copy.
+
+The native save checks that the selected parent has no symbolic links, then
+rechecks its identity immediately before the no-replacement link. The final UI
+ownership check and link run in the same event callback. This is not a
+filesystem-directory-handle guarantee against simultaneous external path
+replacement or a guarantee that a remote socket cannot change immediately
+after its final check.

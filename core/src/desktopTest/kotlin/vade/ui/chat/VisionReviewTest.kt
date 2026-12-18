@@ -97,6 +97,20 @@ class VisionReviewTest {
         assertNotNull(chat.submit())
         assertEquals(listOf(ContentPart.Text("keep this"), ContentPart.File(
             "blb_" + "a".repeat(25) + "1", image.name, image.sizeBytes, image.mime)), sent.single())
+        val user = chat.messages.single { it.role == ChatRole.User }
+        assertEquals(listOf(COMPRESSED_NOTE, "模型未读取"), user.badges)
+    }
+
+    @Test
+    fun discardingThePickDoesNotSendOrCreateAnUnreadBadge() = withSession {
+        val id = assertNotNull(chat.stageUpload(image))
+        check(id)
+        assertNotNull(chat.visionReview)
+        chat.removeStaged(chat.staged.single().attachment.fileId)
+        assertTrue(transfers.isEmpty())
+        assertTrue(sent.isEmpty())
+        assertNull(chat.submit())
+        assertFalse(chat.messages.any { "模型未读取" in it.badges })
     }
 
     @Test

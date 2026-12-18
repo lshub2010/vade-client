@@ -64,7 +64,7 @@ internal fun ImageAttachmentCard(
 ) {
     val colors = VadeDesign.colors
     val interaction = remember { MutableInteractionSource() }
-    val bitmap = previewImage(image.fileId) ?: serverThumbnail
+    val bitmap = serverThumbnail ?: previewImage(image.fileId)
     val demo = LocalWorkspaceImages.current == null
     val ratio = if (image.width > 0 && image.height > 0) {
         image.width.toFloat() / image.height.toFloat()
@@ -337,7 +337,7 @@ internal fun ChatImagePreview(
                 }
             }
             Spacer(Modifier.height(VadeDesign.spacing.space12))
-            val bitmap = previewImage(image.fileId) ?: serverThumbnail
+            val bitmap = serverThumbnail ?: previewImage(image.fileId)
             val preview = Modifier.fillMaxWidth().heightIn(max = 560.dp).aspectRatio(ratio)
                 .clip(RoundedCornerShape(VadeDesign.radii.lg))
             when {
