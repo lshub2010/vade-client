@@ -26,6 +26,16 @@ on missing providers and does not need a screen, saved account or network.
 It cannot replace opening a window, signing in, creating a test identity and
 unlocking it after a restart.
 
+- **Windows screen readers**: both Windows packages include the Java Access
+  Bridge runtime; Vade does not enable it or change Windows settings. Validate
+  both shipped packages with an already approved Bridge-capable screen reader
+  on a disposable interactive Windows account. Use the matching full JDK's
+  documented per-user opt-in only in that test account. With the real app
+  open, navigate using the keyboard and confirm names, roles, focus changes
+  and announcements in the screen reader, then restore the test setting.
+  The module/DLL check, an accessibility tree alone, or `--verify-install`
+  cannot prove those announcements. See [Compose desktop accessibility](https://kotlinlang.org/docs/multiplatform/compose-desktop-accessibility.html).
+
 - **Windows animation effects** (FR-8.73): on a disposable Windows installation,
   record the exact MSI digest, Windows and bundled Java versions. Start from
   the installed shortcut without flags, once with Accessibility → Visual

@@ -1,5 +1,9 @@
 package vade.ui
 
+import java.lang.module.ModuleFinder
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.Path
 import java.security.KeyPairGenerator
 import java.security.Signature
 import javax.crypto.Cipher
@@ -14,6 +18,19 @@ import vade.noise.parsePublicKey
  * configuration. No secret material, location or library loader details go to stdout.
  */
 internal fun verifyDesktopInstallation() {
+    // Check the installed JVM image without loading or enabling assistive technology.
+    if (System.getProperty("os.name").startsWith("Windows")) {
+        check(ModuleFinder.ofSystem().find("jdk.accessibility").isPresent) {
+            "This Windows package lacks the Java accessibility module."
+        }
+        val runtimeBin = Path.of(System.getProperty("java.home"), "bin")
+        for (name in listOf("javaaccessbridge.dll", "windowsaccessbridge-64.dll")) {
+            val bridge = runtimeBin.resolve(name)
+            check(Files.isRegularFile(bridge, LinkOption.NOFOLLOW_LINKS) && Files.size(bridge) > 0) {
+                "This Windows package lacks a Java Access Bridge library."
+            }
+        }
+    }
     val protocol = checkNotNull(nativeBackend) { "This package lacks native device support." }
     val seed = protocol.generateSeed()
     try {
