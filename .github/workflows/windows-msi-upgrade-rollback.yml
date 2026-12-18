@@ -1,0 +1,202 @@
+name: Windows MSI upgrade and rollback (package only)
+on:
+  push:
+    branches: [validation/v080-windows-msi-rollback-be68619]
+    paths: [.github/workflows/windows-msi-upgrade-rollback.yml]
+permissions:
+  actions: read
+jobs:
+  package-only:
+    if: >-
+      ${{ github.event_name == 'push' && github.repository == 'lshub2010/vade-client' &&
+      github.ref == 'refs/heads/validation/v080-windows-msi-rollback-be68619' &&
+      github.workflow_ref == 'lshub2010/vade-client/.github/workflows/windows-msi-upgrade-rollback.yml@refs/heads/validation/v080-windows-msi-rollback-be68619' &&
+      github.workflow_sha == github.sha && github.event.created == true && github.event.forced == false &&
+      github.event.deleted == false && github.event.before == '0000000000000000000000000000000000000000' &&
+      github.sha == github.event.after && github.run_attempt == 1 }}
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Read exact corrected client artifact
+        env:
+          ARTIFACT_READ_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $ProgressPreference='SilentlyContinue'
+          Invoke-WebRequest -Uri 'https://api.github.com/repos/lshub2010/vade-client/actions/artifacts/17226483057/zip' -Headers @{Authorization = "Bearer $env:ARTIFACT_READ_TOKEN"; Accept='application/vnd.github+json'} -MaximumRedirection 3 -OutFile (Join-Path $env:RUNNER_TEMP 'new-vade-exact.zip')
+      - name: Fetch public historical MSI without credentials
+        run: |
+          $ErrorActionPreference='Stop'
+          $dest=Join-Path $env:RUNNER_TEMP 'historical-vade-exact.msi'
+          & "$env:WINDIR\System32\curl.exe" --fail --silent --show-error --location --max-redirs 3 --proto '=https' --proto-redir '=https' --max-filesize 125829120 --max-time 120 --output $dest 'https://github.com/lshub2010/vade-client/releases/download/v0.2.0-beta.1/vade-ui-0.2.0-beta.1-windows-x64.msi'
+          if($LASTEXITCODE -ne 0){throw 'official historical MSI download failed'}
+      - name: Actual upgrade and explicit old MSI restore with synthetic profile
+        run: |
+          $ErrorActionPreference='Stop'
+          Set-StrictMode -Version Latest
+          $receipt=[ordered]@{schema=1;client='be68619e75b9d0d72a4e9bde398fbbbebde6edf3';artifact_id='17226483057';candidate_run='50295282340';old_release='v0.2.0-beta.1';asset_verification='NOT_RUN';old_install='NOT_RUN';in_place_upgrade='NOT_RUN';synthetic_profile_preserved='NOT_RUN';old_package_reinstalled='NOT_RUN';prior_profile_restored='NOT_RUN';cleanup='NOT_RUN';package_gate='FAIL';windows_gui='NOT_COVERED';core_and_full_rollback='NOT_COVERED'}
+          $phase='clean runner'
+          $oldCode='{0B529CC1-0014-3450-BB5B-6965D0584276}'
+          $oldPackage='{8D07D2FE-2690-4D03-9D0B-DB600D581A28}'
+          $newCode='{B13C9557-4A53-388D-B215-130FEF678F56}'
+          $newPackage='{EB2F884A-91E3-4FCF-BBF9-BDAF52F2245D}'
+          $installRoot=Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'vade-ui'
+          $program=Join-Path $installRoot 'vade-ui.exe'
+          $menu=Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'Vade\vade-ui.lnk'
+          $work=Join-Path $env:RUNNER_TEMP ('VadeUpgrade-'+[guid]::NewGuid().ToString('N'))
+          $oldMsi=Join-Path $env:RUNNER_TEMP 'historical-vade-exact.msi'
+          $outer=Join-Path $env:RUNNER_TEMP 'new-vade-exact.zip'
+          $newMsi=Join-Path $work 'candidate.msi'
+          $guard=[ordered]@{attempted=$false;timeout=$false}
+          function Assert-Hash([string]$file,[string]$digest){
+            if((Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash -ine $digest){throw 'incorrect candidate bytes'}
+          }
+          function Invoke-Msi([string]$operation,[string]$target){
+            $p=Start-Process -FilePath "$env:WINDIR\System32\msiexec.exe" -ArgumentList @($operation,('"{0}"' -f $target),'/qn','/norestart') -PassThru
+            if(-not $p.WaitForExit(180000)){$guard.timeout=$true;throw 'MSI elapsed timeout; discard runner'}
+            if($p.ExitCode -ne 0){throw 'MSI did not exit 0 without reboot'}
+          }
+          Add-Type @'
+          using System;
+          using System.Runtime.InteropServices;
+          using System.Text;
+          public static class VadeMsiRollback {
+           [DllImport("msi.dll", ExactSpelling=true, CharSet=CharSet.Unicode)]
+           public static extern int MsiQueryProductStateW(string product);
+           [DllImport("msi.dll", ExactSpelling=true, CharSet=CharSet.Unicode)]
+           private static extern uint MsiGetProductInfoW(string product,string property,StringBuilder value,ref uint size);
+           public static string Property(string product,string property) {
+            var b = new StringBuilder(128);
+            uint n = (uint)b.Capacity;
+            return MsiGetProductInfoW(product,property,b,ref n)==0 ? b.ToString() : "";
+           }
+          }
+          '@
+          function Installed([string]$code,[string]$package,[string]$version){
+            [VadeMsiRollback]::MsiQueryProductStateW($code) -eq 5 -and
+            [VadeMsiRollback]::Property($code,'PackageCode') -ieq $package -and
+            [VadeMsiRollback]::Property($code,'VersionString') -ceq $version -and
+            [VadeMsiRollback]::Property($code,'InstalledProductName') -ceq 'vade-ui' -and
+            (Test-Path -LiteralPath $program -PathType Leaf)
+          }
+          function Absent([string]$code){ [VadeMsiRollback]::MsiQueryProductStateW($code) -eq -1 }
+          function Payload-Sha(){
+            $nodes=@(Get-ChildItem -LiteralPath $installRoot -Recurse -Force)
+            if($nodes.Count -lt 1 -or $nodes.Count -gt 4096){throw 'unexpected installed inventory'}
+            $rows=foreach($f in $nodes){
+              if($f.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'reparse point in installed inventory'}
+              $relative=$f.FullName.Substring($installRoot.Length+1)
+              if($f.PSIsContainer){$relative + "|dir"}
+              else{$relative + "|file|" + [string]$f.Length + "|" + (Get-FileHash -Algorithm SHA256 -LiteralPath $f.FullName).Hash}
+            }
+            $lf=[string][char]10
+            $b=[Text.Encoding]::UTF8.GetBytes((($rows | Sort-Object -CaseSensitive) -join $lf) + $lf)
+            [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($b))
+          }
+          function Profile-Snapshot(){
+            if(@(Get-ChildItem -LiteralPath $profile -Force).Count -ne 1){throw 'non-synthetic extra profile state found'}
+            if(((Get-Item -LiteralPath $profile).Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+               ((Get-Item -LiteralPath $state).Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'profile or state redirected'}
+            @((Get-FileHash -Algorithm SHA256 -LiteralPath $state).Hash,(Get-Acl -LiteralPath $profile).Sddl,(Get-Acl -LiteralPath $state).Sddl) -join '|'
+          }
+          try{
+            if(-not [Environment]::Is64BitProcess -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64' -or
+               $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+               (Test-Path -LiteralPath $installRoot) -or (Test-Path -LiteralPath $menu) -or
+               -not (Absent $oldCode) -or -not (Absent $newCode) -or (Get-Process 'vade-ui' -ErrorAction SilentlyContinue)){throw 'Windows runner or target not clean'}
+            $phase='exact acquisition'
+            $receipt.asset_verification='FAIL'
+            New-Item -ItemType Directory -Path $work | Out-Null
+            Assert-Hash $oldMsi 'da59d05bb2a605812014a8e983913180dbac0db847ef532b66a6a93229e9818d'
+            Assert-Hash $outer '1adb066ffb0a8930bea86c936831e714b9319a2893c1333047e70688733ea5fd'
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            $z=[IO.Compression.ZipFile]::OpenRead($outer)
+            $mf=Join-Path $work 'manifest.json'
+            try {
+              $m=$z.GetEntry('vade-ui-0.8.0-beta-manifest.json')
+              $w=$z.GetEntry('vade-ui-0.8.0-beta-windows-x64.msi')
+              if($null -eq $m -or $null -eq $w -or $z.Entries.Count -ne 5){throw 'incorrect aggregate'}
+              [IO.Compression.ZipFileExtensions]::ExtractToFile($m,$mf,$false)
+              [IO.Compression.ZipFileExtensions]::ExtractToFile($w,$newMsi,$false)
+            } finally {$z.Dispose()}
+            Assert-Hash $mf 'fb0e3156d7727bc81aa725dcf395f2e5d045adf3bc5893d3d0c2b9faff1480db'
+            $doc=Get-Content -LiteralPath $mf -Raw | ConvertFrom-Json -AsHashtable
+            $want='92307f04f0202dfd85610c4176a9f726572efa5b02c4dcedd735c2feb14d98a3'
+            if($doc.client -cne $receipt.client -or $doc.core -cne '1051a907bafe926eb377a0fcfbaf763f13d1e32e' -or
+               $doc.run_id -cne $receipt.candidate_run -or $doc.tag -cne 'v0.8.0-beta' -or
+               $doc.files['vade-ui-0.8.0-beta-windows-x64.msi'] -cne $want){throw 'incorrect embedded manifest'}
+            Assert-Hash $newMsi $want
+            if((Get-AuthenticodeSignature -LiteralPath $oldMsi).Status -ne 'NotSigned' -or
+               (Get-AuthenticodeSignature -LiteralPath $newMsi).Status -ne 'NotSigned'){throw 'installer signature status differs from reviewed unsigned inputs'}
+            $receipt.asset_verification='PASS'
+            $profile=Join-Path $work 'synthetic-profile'
+            New-Item -ItemType Directory -Path $profile | Out-Null
+            $env:VADE_HOME=$profile
+            'VADE_SOURCE','VADE_HOST','VADE_PORT','VADE_PAIR_CODE','JAVA_TOOL_OPTIONS','JDK_JAVA_OPTIONS','_JAVA_OPTIONS' |
+              ForEach-Object {[Environment]::SetEnvironmentVariable($_,$null,'Process')}
+            $state=Join-Path $profile 'synthetic-state.txt'
+            $backup=Join-Path $work 'pre-upgrade-synthetic-backup.txt'
+            [IO.File]::WriteAllText($state,"synthetic prior state only")
+            $baselineBeforeInstall=Profile-Snapshot
+            $phase='historical baseline'
+            $receipt.old_install='FAIL'
+            $guard.attempted=$true
+            Invoke-Msi '/i' $oldMsi
+            if(-not (Installed $oldCode $oldPackage '0.2.0') -or -not (Absent $newCode)){throw 'old package did not register'}
+            $baseline=Payload-Sha
+            $initialSnapshot=Profile-Snapshot
+            if($initialSnapshot -cne $baselineBeforeInstall){throw 'historical MSI modified synthetic external profile during install'}
+            Copy-Item -LiteralPath $state -Destination $backup
+            $receipt.old_install='PASS'
+            $phase='in-place upgrade'
+            $receipt.in_place_upgrade='FAIL'
+            Invoke-Msi '/i' $newMsi
+            if(-not (Absent $oldCode) -or -not (Installed $newCode $newPackage '0.8.0')){throw 'old product still present or new package not registered'}
+            if(-not (Test-Path -LiteralPath $menu -PathType Leaf)){throw 'expected new MSI shortcut missing'}
+            $receipt.in_place_upgrade='PASS'
+            $phase='profile preservation'
+            $receipt.synthetic_profile_preserved='FAIL'
+            if((Profile-Snapshot) -cne $initialSnapshot){throw 'synthetic pre-upgrade bytes or ACL changed'}
+            $receipt.synthetic_profile_preserved='PASS'
+            [IO.File]::WriteAllText($state,"synthetic changed state intentionally not compatible with previous build")
+            if((Profile-Snapshot) -ceq $initialSnapshot){throw 'synthetic rollback challenge not changed'}
+            $phase='rollback package'
+            $receipt.old_package_reinstalled='FAIL'
+            Invoke-Msi '/x' $newCode
+            if(-not (Absent $newCode) -or -not (Absent $oldCode) -or (Test-Path -LiteralPath $program) -or
+               (Test-Path -LiteralPath $menu)){throw 'new product uninstall incomplete'}
+            Invoke-Msi '/i' $oldMsi
+            if(-not (Installed $oldCode $oldPackage '0.2.0') -or -not (Absent $newCode) -or (Payload-Sha) -cne $baseline){throw 'exact historical payload not restored'}
+            $receipt.old_package_reinstalled='PASS'
+            $phase='explicit pre-upgrade profile restore'
+            $receipt.prior_profile_restored='FAIL'
+            Assert-Hash $backup ($initialSnapshot.Split('|')[0])
+            Copy-Item -LiteralPath $backup -Destination $state -Force
+            if((Profile-Snapshot) -cne $initialSnapshot){throw 'historical synthetic profile bytes or ACL not restored'}
+            $receipt.prior_profile_restored='PASS'
+          } catch {
+            Write-Host ("MSI verification closed at phase: " + $phase)
+          } finally {
+            if($guard.timeout){$receipt.cleanup='DISCARD_RUNNER'}
+            elseif($guard.attempted){
+              $receipt.cleanup='FAIL'
+              try{
+                $approvedPackages=@{}; $approvedPackages.Add($newCode,$newPackage); $approvedPackages.Add($oldCode,$oldPackage)
+                foreach($approvedProduct in @($newCode,$oldCode)){
+                  if(-not (Absent $approvedProduct)){
+                    if([VadeMsiRollback]::Property($approvedProduct,'PackageCode') -ine $approvedPackages[$approvedProduct]){throw 'unexpected cleanup product; discard runner'}
+                    Invoke-Msi '/x' $approvedProduct
+                  }
+                }
+                if((Absent $oldCode) -and (Absent $newCode) -and -not (Test-Path -LiteralPath $program) -and
+                   -not (Test-Path -LiteralPath $menu) -and -not (Get-Process 'vade-ui' -ErrorAction SilentlyContinue)){$receipt.cleanup='PASS'}
+              } catch {Write-Host 'MSI verification cleanup did not complete; discard runner'}
+            }
+            $required=@('asset_verification','old_install','in_place_upgrade','synthetic_profile_preserved','old_package_reinstalled','prior_profile_restored','cleanup')
+            if(@($required | Where-Object {$receipt[$_] -cne 'PASS'}).Count -eq 0){$receipt.package_gate='PASS'}
+            Write-Host ('VADE_MSI_UPGRADE_ROLLBACK=' + (ConvertTo-Json -InputObject $receipt -Compress))
+          }
+          if($receipt.package_gate -cne 'PASS'){throw 'MSI upgrade/rollback package-only gates did not all pass'}
