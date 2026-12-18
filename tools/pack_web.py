@@ -11,8 +11,7 @@ from check_web_metadata import ASSETS, strict_members
 from client_release import WEB_DECODED_LIMIT, WEB_MEMBER_LIMIT, WEB_ZIP_LIMIT, check_web_members
 
 
-# Gradle's resource aggregation creates these seven empty namespaces. They
-# contain no Web assets. Any new namespace or populated one requires review.
+# Previously reviewed Gradle layout (no payload bytes in these namespaces).
 EMPTY_NAMESPACES = frozenset({
     "vade_ui.composeapp.generated.resources",
     "vade_ui.core.generated.resources",
@@ -22,6 +21,19 @@ EMPTY_NAMESPACES = frozenset({
     "top.yukonga.miuix.kmp.miuix_squircle.generated.resources",
     "top.yukonga.miuix.kmp.miuix_ui.generated.resources",
 })
+
+# Full cold-build layout. These eight dependency resource ZIPs each contain
+# just composeResources/ and one empty namespace, with no regular files.
+COLD_EMPTY_NAMESPACES = EMPTY_NAMESPACES | {
+    "com.composables.icons_tabler_cmp.generated.resources",
+    "com.composables.icons_tabler_filled_cmp.generated.resources",
+    "com.composables.icons_tabler_outline_cmp.generated.resources",
+    "glass.backdrop.generated.resources",
+    "haze_root.haze.generated.resources",
+    "haze_root.haze_blur.generated.resources",
+    "haze_root.haze_utils.generated.resources",
+    "shapes.shapes.generated.resources",
+}
 
 
 def check_path(path, kind):
@@ -35,15 +47,15 @@ def check_path(path, kind):
 
 def check_empty_namespaces(directory):
     check_path(directory, stat.S_ISDIR)
-    remaining = set(EMPTY_NAMESPACES)
+    seen = set()
     for child in directory.iterdir():
-        if child.name not in remaining:
+        if child.name not in COLD_EMPTY_NAMESPACES or child.name in seen:
             raise ValueError("unexpected Compose resource namespace")
         check_path(child, stat.S_ISDIR)
         if next(child.iterdir(), None) is not None:
             raise ValueError("unexpected Compose resource content")
-        remaining.remove(child.name)
-    if remaining:
+        seen.add(child.name)
+    if seen not in (EMPTY_NAMESPACES, COLD_EMPTY_NAMESPACES):
         raise ValueError("incomplete Compose resource layout")
 
 

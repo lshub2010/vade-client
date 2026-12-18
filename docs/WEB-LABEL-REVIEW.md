@@ -64,13 +64,21 @@ python tools/pack_web.py composeApp/build/dist/wasmJs/productionExecutable "$NEW
 Use a trusted, clean build directory and a fresh file outside it. The packer
 rejects unexpected files (including hidden files) rather than deleting or
 omitting them. If Gradle emits `composeResources/`, it must contain exactly
-the seven empty namespace directories listed in `pack_web.py`. They contribute
-no ZIP entries. No other resource directory, link or content is accepted.
+one of two exact directory sets listed in `pack_web.py`: the previously
+reviewed seven namespaces, or those seven plus all eight empty namespaces
+from Tabler 2.2.1 (base/filled/outline), Backdrop 2.0.2, Shapes 1.2.1 and
+Haze 2.1.0 (base/blur/utils). Each of the eight Wasm dependency resource ZIPs
+contains only a parent directory and its empty child. These directories
+contribute no ZIP entries. Reject partial mixtures, extra directories, links
+and any content, including hidden files.
 The packer checks structure, exact payload round-trip, maps and required
 notices. The fixed headers do not make the compiler output reproducible or
 remove absolute paths from the JS/Wasm payload. Review that exact ZIP as above;
-never repackage or rewrite it during promotion. Windows path labels still need
-independent verification. Run the packer tests with
+never repackage or rewrite it during promotion. The hosted candidate builds the
+Web ZIP at the canonical Linux stage; Windows checks its same-attempt producer
+digest and exact archive layout before copying the same bytes into the
+four-artifact set. That handoff does not approve Kotlin labels or runtime.
+Any independently produced Windows Web ZIP still needs its own label review. Run the packer tests with
 `python -m unittest discover -s tools/tests -p test_pack_web.py`.
 
 The strict reader verifies the simple classic ZIP layout before decoding any

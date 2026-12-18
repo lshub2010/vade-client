@@ -1,4 +1,5 @@
 """Offline packaging tests, with real static resources and synthetic linker output."""
+from itertools import combinations
 from pathlib import Path
 import os
 import shutil
@@ -86,6 +87,41 @@ class PackWebTests(unittest.TestCase):
         other = self.base / "verified.zip"
         pack_web.pack(self.site, other)
         self.assertEqual(other.read_bytes(), self.out.read_bytes())
+
+    def test_cold_dependency_directories_are_exact_and_never_archived(self):
+        # Names independently taken from the eight published kotlin_resources ZIPs.
+        names = [n + ".generated.resources" for n in (
+            "com.composables.icons_tabler_cmp", "com.composables.icons_tabler_filled_cmp",
+            "com.composables.icons_tabler_outline_cmp", "glass.backdrop",
+            "haze_root.haze", "haze_root.haze_blur", "haze_root.haze_utils", "shapes.shapes")]
+        root = self.compose_resources()
+        legacy = self.base / "legacy.zip"
+        pack_web.pack(self.site, legacy)
+        # No proper nonempty subset of those new names is an approved layout.
+        for size in range(1, len(names)):
+            for subset in combinations(names, size):
+                with self.subTest(subset=subset):
+                    for name in subset:
+                        (root / name).mkdir()
+                    with self.assertRaises(ValueError):
+                        pack_web.check_empty_namespaces(root)
+                    for name in subset:
+                        (root / name).rmdir()
+        for name in names:
+            (root / name).mkdir()
+        self.assertEqual(self.cli().returncode, 0)
+        self.assertEqual(self.out.read_bytes(), legacy.read_bytes())
+        self.out.unlink()
+        for name in names:
+            extra = root / name / ".hidden"
+            extra.write_bytes(b"not an empty namespace")
+            with self.assertRaises(ValueError):
+                pack_web.pack(self.site, self.out)
+            extra.unlink()
+        (root / "vade_ui.core.generated.resources").rmdir()
+        with self.assertRaises(ValueError):
+            pack_web.pack(self.site, self.out)
+        self.assertFalse(self.out.exists())
 
     def test_block_changed_namespaces_and_all_contents(self):
         root = self.compose_resources()
