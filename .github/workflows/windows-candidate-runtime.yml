@@ -1,7 +1,7 @@
 name: Windows candidate runtime (verification only)
 on:
   push:
-    branches: [validation/v080-windows-runtime-be68619-gui-lineage]
+    branches: [validation/v080-windows-runtime-be68619-gui-title]
     paths: [.github/workflows/windows-candidate-runtime.yml]
 permissions:
   actions: read
@@ -10,8 +10,8 @@ jobs:
     # Standalone validation only. This never builds, tags, uploads or publishes.
     if: >-
       ${{ github.event_name == 'push' && github.repository == 'lshub2010/vade-client' &&
-      github.ref == 'refs/heads/validation/v080-windows-runtime-be68619-gui-lineage' &&
-      github.workflow_ref == 'lshub2010/vade-client/.github/workflows/windows-candidate-runtime.yml@refs/heads/validation/v080-windows-runtime-be68619-gui-lineage' &&
+      github.ref == 'refs/heads/validation/v080-windows-runtime-be68619-gui-title' &&
+      github.workflow_ref == 'lshub2010/vade-client/.github/workflows/windows-candidate-runtime.yml@refs/heads/validation/v080-windows-runtime-be68619-gui-title' &&
       github.event.created == true && github.event.forced == false && github.event.deleted == false &&
       github.event.before == '0000000000000000000000000000000000000000' &&
       github.sha == github.event.after && github.run_attempt == 1 }}
@@ -168,7 +168,7 @@ jobs:
               var kind = new StringBuilder(256);
               if (GetClassName(h, kind, kind.Capacity) == 0 || !kind.ToString().StartsWith("SunAwt", StringComparison.Ordinal)) return "AWT_CLASS_MISMATCH";
               var title = new StringBuilder(256);
-              if (GetWindowText(h, title, title.Capacity) == 0 || title.ToString() != "Vade \u00B7 \u5075\u884C") return "TITLE_MISMATCH";
+              if (GetWindowText(h, title, title.Capacity) == 0 || title.ToString() != "Vade \u00B7 \u5055\u884C") return "TITLE_MISMATCH";
               Rect r;
               if (!GetWindowRect(h, out r) || r.R-r.L < 300 || r.B-r.T < 240) return "WINDOW_SIZE_MISMATCH";
               return "VISIBLE";
