@@ -1,7 +1,7 @@
 name: Windows candidate runtime (verification only)
 on:
   push:
-    branches: [validation/v080-windows-runtime-be68619-gui-title]
+    branches: [validation/v080-windows-runtime-be68619-gui-close]
     paths: [.github/workflows/windows-candidate-runtime.yml]
 permissions:
   actions: read
@@ -10,8 +10,8 @@ jobs:
     # Standalone validation only. This never builds, tags, uploads or publishes.
     if: >-
       ${{ github.event_name == 'push' && github.repository == 'lshub2010/vade-client' &&
-      github.ref == 'refs/heads/validation/v080-windows-runtime-be68619-gui-title' &&
-      github.workflow_ref == 'lshub2010/vade-client/.github/workflows/windows-candidate-runtime.yml@refs/heads/validation/v080-windows-runtime-be68619-gui-title' &&
+      github.ref == 'refs/heads/validation/v080-windows-runtime-be68619-gui-close' &&
+      github.workflow_ref == 'lshub2010/vade-client/.github/workflows/windows-candidate-runtime.yml@refs/heads/validation/v080-windows-runtime-be68619-gui-close' &&
       github.event.created == true && github.event.forced == false && github.event.deleted == false &&
       github.event.before == '0000000000000000000000000000000000000000' &&
       github.sha == github.event.after && github.run_attempt == 1 }}
@@ -31,7 +31,6 @@ jobs:
           Invoke-WebRequest -Uri 'https://api.github.com/repos/lshub2010/vade-client/actions/artifacts/17226483057/zip' -Headers @{ Authorization = "Bearer $env:ARTIFACT_READ_TOKEN"; Accept = 'application/vnd.github+json' } -MaximumRedirection 3 -OutFile $Path
       - name: Verify installer registration, exact shortcut, desktop launch, and uninstall
         run: |
-          # Windows release candidate validation; execute only on a new disposable cloud runner.
           $ErrorActionPreference = 'Stop'
           Set-StrictMode -Version Latest
           $client = 'be68619e75b9d0d72a4e9bde398fbbbebde6edf3'
@@ -42,14 +41,14 @@ jobs:
           $package = '{EB2F884A-91E3-4FCF-BBF9-BDAF52F2245D}'
           $prefix = 'vade-ui-0.8.0-beta'
           $receipt = [ordered]@{
-            schema = 3; client = $client; core = $core; run_id = $run; artifact_id = $artifact
-            artifact_bytes = 'NOT_RUN'; installer_registration = 'NOT_RUN'; installed_shortcut = 'NOT_RUN'
-            portable_self_check = 'NOT_RUN'; installed_self_check = 'NOT_RUN'; uninstall = 'NOT_RUN'; profile_isolation = 'NOT_RUN'
-            portable_visible_window = 'NOT_RUN'; msi_shortcut_visible_window = 'NOT_RUN'
-            genuine_input_desktop = 'NOT_RUN'; install_gate = 'NOT_RUN'; gui_gate = 'NOT_RUN'
-            portable_gui_phase = 'NOT_RUN'; msi_shortcut_gui_phase = 'NOT_RUN'
-            portable_gui_lineage = 'UNRESOLVED'; msi_shortcut_gui_lineage = 'UNRESOLVED'
-            full_client_acceptance = 'NOT_COVERED'
+           schema = 3; client = $client; core = $core; run_id = $run; artifact_id = $artifact
+           artifact_bytes = 'NOT_RUN'; installer_registration = 'NOT_RUN'; installed_shortcut = 'NOT_RUN'
+           portable_self_check = 'NOT_RUN'; installed_self_check = 'NOT_RUN'; uninstall = 'NOT_RUN'; profile_isolation = 'NOT_RUN'
+           portable_visible_window = 'NOT_RUN'; msi_shortcut_visible_window = 'NOT_RUN'
+           genuine_input_desktop = 'NOT_RUN'; install_gate = 'NOT_RUN'; gui_gate = 'NOT_RUN'
+           portable_gui_phase = 'NOT_RUN'; msi_shortcut_gui_phase = 'NOT_RUN'
+           portable_gui_lineage = 'UNRESOLVED'; msi_shortcut_gui_lineage = 'UNRESOLVED'
+           full_client_acceptance = 'NOT_COVERED'
           }
           try {
           $zip = Join-Path $env:RUNNER_TEMP 'vade-exact-candidate.zip'
@@ -57,7 +56,7 @@ jobs:
           New-Item -ItemType Directory -Path $work | Out-Null
 
           function Check-Hash([string]$file, [string]$wanted) {
-            if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ine $wanted) { throw 'Wrong candidate bytes' }
+           if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ine $wanted) { throw 'Wrong candidate bytes' }
           }
 
           $receipt.artifact_bytes = 'FAIL'
@@ -68,14 +67,14 @@ jobs:
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           $archive = [IO.Compression.ZipFile]::OpenRead($zip)
           try {
-            $expected = @($manifest, $msiName, $portableName, "$prefix-android.apk", "$prefix-web.zip")
-            if ($archive.Entries.Count -ne 5 -or @($archive.Entries.FullName | Sort-Object -CaseSensitive -Unique).Count -ne 5 -or
-              @($archive.Entries.FullName | Where-Object { $_ -cnotin $expected }).Count -ne 0) { throw 'Wrong aggregate ZIP member set' }
-            foreach ($name in @($manifest, $msiName, $portableName)) {
-              $entry = $archive.GetEntry($name)
-              if ($null -eq $entry) { throw 'Missing candidate file' }
-              [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Join-Path $work $name), $false)
-            }
+           $expected = @($manifest, $msiName, $portableName, "$prefix-android.apk", "$prefix-web.zip")
+           if ($archive.Entries.Count -ne 5 -or @($archive.Entries.FullName | Sort-Object -CaseSensitive -Unique).Count -ne 5 -or
+            @($archive.Entries.FullName | Where-Object { $_ -cnotin $expected }).Count -ne 0) { throw 'Wrong aggregate ZIP member set' }
+           foreach ($name in @($manifest, $msiName, $portableName)) {
+            $entry = $archive.GetEntry($name)
+            if ($null -eq $entry) { throw 'Missing candidate file' }
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Join-Path $work $name), $false)
+           }
           } finally { $archive.Dispose() }
           $mf = Join-Path $work $manifest
           Check-Hash $mf 'fb0e3156d7727bc81aa725dcf395f2e5d045adf3bc5893d3d0c2b9faff1480db'
@@ -100,20 +99,18 @@ jobs:
           $link = Join-Path $commonPrograms 'Vade\vade-ui.lnk'
           $linkDir = Split-Path $link -Parent
           if (-not [Environment]::Is64BitProcess -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64' -or (Test-Path $key) -or
-            (Test-Path $installedExe) -or (Test-Path $fallback) -or (Get-Process 'vade-ui' -ErrorAction SilentlyContinue)) {
-            throw 'Runner is not a clean Windows x64 test machine'
+           (Test-Path $installedExe) -or (Test-Path $fallback) -or (Get-Process 'vade-ui' -ErrorAction SilentlyContinue)) {
+           throw 'Runner is not a clean Windows x64 test machine'
           }
-          # Resolve OS process telemetry from the stock PowerShell installation before clearing PSModulePath.
           Import-Module (Join-Path $PSHOME 'Modules\CimCmdlets\CimCmdlets.psd1') -ErrorAction Stop
-          # No Actions token, proxy, app credentials, Java override or preselected host is
           $osNames = @('ALLUSERSPROFILE','APPDATA','CommonProgramFiles','CommonProgramFiles(x86)',
-            'CommonProgramW6432','ComSpec','HOMEDRIVE','HOMEPATH','LOCALAPPDATA','NUMBER_OF_PROCESSORS',
-            'OS','PATHEXT','PROCESSOR_ARCHITECTURE','PROCESSOR_IDENTIFIER','PROCESSOR_LEVEL',
-            'PROCESSOR_REVISION','ProgramData','ProgramFiles','ProgramFiles(x86)','ProgramW6432',
-            'PUBLIC','SystemDrive','SystemRoot','TEMP','TMP','USERDOMAIN','USERNAME','USERPROFILE',
-            'windir')
+           'CommonProgramW6432','ComSpec','HOMEDRIVE','HOMEPATH','LOCALAPPDATA','NUMBER_OF_PROCESSORS',
+           'OS','PATHEXT','PROCESSOR_ARCHITECTURE','PROCESSOR_IDENTIFIER','PROCESSOR_LEVEL',
+           'PROCESSOR_REVISION','ProgramData','ProgramFiles','ProgramFiles(x86)','ProgramW6432',
+           'PUBLIC','SystemDrive','SystemRoot','TEMP','TMP','USERDOMAIN','USERNAME','USERPROFILE',
+           'windir')
           foreach ($name in @([Environment]::GetEnvironmentVariables('Process').Keys)) {
-            if ($name -notin $osNames) { [Environment]::SetEnvironmentVariable($name, $null, 'Process') }
+           if ($name -notin $osNames) { [Environment]::SetEnvironmentVariable($name, $null, 'Process') }
           }
           $env:PATH = "$env:WINDIR\System32;$env:WINDIR"
           $env:TEMP = Join-Path $work 'temp'
@@ -121,24 +118,24 @@ jobs:
           New-Item -ItemType Directory -Path $env:TEMP | Out-Null
 
           function Installer([string]$mode, [string]$target) {
-            $p = Start-Process -FilePath "$env:WINDIR\System32\msiexec.exe" -ArgumentList @($mode, ('"{0}"' -f $target), '/qn', '/norestart') -PassThru
-            if (-not $p.WaitForExit(180000)) { throw 'MSI operation timed out; discard runner' }
-            if ($p.ExitCode -ne 0) { throw "MSI $mode failed with exit $($p.ExitCode) including pending reboot" }
+           $p = Start-Process -FilePath "$env:WINDIR\System32\msiexec.exe" -ArgumentList @($mode, ('"{0}"' -f $target), '/qn', '/norestart') -PassThru
+           if (-not $p.WaitForExit(180000)) { throw 'MSI operation timed out; discard runner' }
+           if ($p.ExitCode -ne 0) { throw "MSI $mode failed with exit $($p.ExitCode) including pending reboot" }
           }
 
           function Use-Profile([string]$label) {
-            $env:VADE_HOME = Join-Path $work ($label + '-profile')
-            New-Item -ItemType Directory -Path $env:VADE_HOME | Out-Null
-            if (@(Get-ChildItem -LiteralPath $env:VADE_HOME -Force).Count -ne 0) { throw 'Disposable profile not empty' }
+           $env:VADE_HOME = Join-Path $work ($label + '-profile')
+           New-Item -ItemType Directory -Path $env:VADE_HOME | Out-Null
+           if (@(Get-ChildItem -LiteralPath $env:VADE_HOME -Force).Count -ne 0) { throw 'Disposable profile not empty' }
           }
 
           function Check-Launcher([string]$exe, [string]$label) {
-            Use-Profile $label
-            if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw "$label executable missing" }
-            $p = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe -Parent) -ArgumentList '--verify-install' -PassThru
-            if (-not $p.WaitForExit(60000)) { $p.Kill($true); throw "$label packaged-provider self-check timed out" }
-            if ($p.ExitCode -ne 0) { throw "$label packaged-provider self-check failed" }
-            Write-Host "$label offline packaged-provider self-check PASS"
+           Use-Profile $label
+           if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw "$label executable missing" }
+           $p = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe -Parent) -ArgumentList '--verify-install' -PassThru
+           if (-not $p.WaitForExit(60000)) { $p.Kill($true); throw "$label packaged-provider self-check timed out" }
+           if ($p.ExitCode -ne 0) { throw "$label packaged-provider self-check failed" }
+           Write-Host "$label offline packaged-provider self-check PASS"
           }
 
           Add-Type @'
@@ -146,293 +143,311 @@ jobs:
           using System.Runtime.InteropServices;
           using System.Text;
           public static class VadeSmoke {
-            [DllImport("msi.dll", CharSet=CharSet.Unicode)] public static extern uint MsiGetProductInfo(string product, string name, StringBuilder text, ref uint size);
-            [DllImport("kernel32.dll")] public static extern uint WTSGetActiveConsoleSessionId();
-            [DllImport("user32.dll")] public static extern IntPtr OpenInputDesktop(uint f, bool inherit, uint access);
-            [DllImport("user32.dll")] public static extern bool CloseDesktop(IntPtr h);
-            [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern bool GetUserObjectInformation(IntPtr h, int what, StringBuilder s, uint bytes, out uint needed);
-            [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr h);
-            [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr h);
-            [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetWindowText(IntPtr h, StringBuilder text, int n);
-            [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr h, out uint owner);
-            [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr h, StringBuilder name, int n);
-            [StructLayout(LayoutKind.Sequential)] private struct Rect { public int L, T, R, B; }
-            [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr h, out Rect r);
-            [DllImport("shell32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)] private static extern IntPtr CommandLineToArgvW(string value, out int count);
-            [DllImport("kernel32.dll")] private static extern IntPtr LocalFree(IntPtr memory);
-            public static string WindowPhase(IntPtr h, uint expectedPid) {
-              if (h == IntPtr.Zero) return "NO_HWND";
-              uint owner;
-              if (GetWindowThreadProcessId(h, out owner) == 0 || owner != expectedPid) return "HWND_OWNER_MISMATCH";
-              if (!IsWindowVisible(h) || IsIconic(h)) return "NOT_VISIBLE";
-              var kind = new StringBuilder(256);
-              if (GetClassName(h, kind, kind.Capacity) == 0 || !kind.ToString().StartsWith("SunAwt", StringComparison.Ordinal)) return "AWT_CLASS_MISMATCH";
-              var title = new StringBuilder(256);
-              if (GetWindowText(h, title, title.Capacity) == 0 || title.ToString() != "Vade \u00B7 \u5055\u884C") return "TITLE_MISMATCH";
-              Rect r;
-              if (!GetWindowRect(h, out r) || r.R-r.L < 300 || r.B-r.T < 240) return "WINDOW_SIZE_MISMATCH";
-              return "VISIBLE";
-            }
-            public static bool HasNoArguments(string command, string expectedPath) {
-              if (String.IsNullOrWhiteSpace(command)) return false;
-              int count;
-              IntPtr values = CommandLineToArgvW(command, out count);
-              if (values == IntPtr.Zero) return false;
-              try {
-                return count == 1 && String.Equals(Marshal.PtrToStringUni(Marshal.ReadIntPtr(values)), expectedPath, StringComparison.OrdinalIgnoreCase);
-              } finally { LocalFree(values); }
-            }
-            public static string PackageCode(string product) {
-              var buffer = new StringBuilder(64);
-              uint size = (uint)buffer.Capacity;
-              if (MsiGetProductInfo(product, "PackageCode", buffer, ref size) != 0) return "";
-              return buffer.ToString();
-            }
-            public static bool HasInputDesktop(uint session) {
-              if (!Environment.UserInteractive || session == 0 || session != WTSGetActiveConsoleSessionId()) return false;
-              IntPtr desktop = OpenInputDesktop(0, false, 1);
-              if (desktop == IntPtr.Zero) return false;
-              try {
-                var name = new StringBuilder(256);
-                uint needed;
-                return GetUserObjectInformation(desktop, 2, name, 512, out needed) && name.ToString() == "Default";
-              } finally { CloseDesktop(desktop); }
-            }
+           [DllImport("msi.dll", CharSet=CharSet.Unicode)] public static extern uint MsiGetProductInfo(string product, string name, StringBuilder text, ref uint size);
+           [DllImport("kernel32.dll")] public static extern uint WTSGetActiveConsoleSessionId();
+           [DllImport("user32.dll")] public static extern IntPtr OpenInputDesktop(uint f, bool inherit, uint access);
+           [DllImport("user32.dll")] public static extern bool CloseDesktop(IntPtr h);
+           [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern bool GetUserObjectInformation(IntPtr h, int what, StringBuilder s, uint bytes, out uint needed);
+           [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr h);
+           [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr h);
+           [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr h);
+           [DllImport("user32.dll", ExactSpelling=true, SetLastError=true)] private static extern bool PostMessageW(IntPtr h,uint msg,UIntPtr w,IntPtr l);
+           [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetWindowText(IntPtr h, StringBuilder text, int n);
+           [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr h, out uint owner);
+           [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr h, StringBuilder name, int n);
+           [StructLayout(LayoutKind.Sequential)] private struct Rect { public int L, T, R, B; }
+           [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr h, out Rect r);
+           [DllImport("shell32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)] private static extern IntPtr CommandLineToArgvW(string value, out int count);
+           [DllImport("kernel32.dll")] private static extern IntPtr LocalFree(IntPtr memory);
+           public static string WindowPhase(IntPtr h, uint expectedPid) {
+            if (h == IntPtr.Zero) return "NO_HWND";
+            uint owner;
+            if (GetWindowThreadProcessId(h, out owner) == 0 || owner != expectedPid) return "HWND_OWNER_MISMATCH";
+            if (!IsWindowVisible(h) || IsIconic(h)) return "NOT_VISIBLE";
+            var kind = new StringBuilder(256);
+            if (GetClassName(h, kind, kind.Capacity) == 0 || !kind.ToString().StartsWith("SunAwt", StringComparison.Ordinal)) return "AWT_CLASS_MISMATCH";
+            var title = new StringBuilder(256);
+            if (GetWindowText(h, title, title.Capacity) == 0 || title.ToString() != "Vade \u00B7 \u5055\u884C") return "TITLE_MISMATCH";
+            Rect r;
+            if (!GetWindowRect(h, out r) || r.R-r.L < 300 || r.B-r.T < 240) return "WINDOW_SIZE_MISMATCH";
+            return "VISIBLE";
+           }
+           public static string RequestClose(IntPtr h, uint pid) {
+            if (WindowPhase(h,pid)!="VISIBLE") return "CLOSE_HWND_CHANGED";
+            if (!IsWindowEnabled(h)) return "CLOSE_HWND_DISABLED";
+            if (PostMessageW(h,0x0010,UIntPtr.Zero,IntPtr.Zero)) return "CLOSE_POSTED";
+            return "CLOSE_SEND_WIN32_" + Marshal.GetLastWin32Error();
+           }
+           public static bool HasNoArguments(string command, string expectedPath) {
+            if (String.IsNullOrWhiteSpace(command)) return false;
+            int count;
+            IntPtr values = CommandLineToArgvW(command, out count);
+            if (values == IntPtr.Zero) return false;
+            try {
+             return count == 1 && String.Equals(Marshal.PtrToStringUni(Marshal.ReadIntPtr(values)), expectedPath, StringComparison.OrdinalIgnoreCase);
+            } finally { LocalFree(values); }
+           }
+           public static string PackageCode(string product) {
+            var buffer = new StringBuilder(64);
+            uint size = (uint)buffer.Capacity;
+            if (MsiGetProductInfo(product, "PackageCode", buffer, ref size) != 0) return "";
+            return buffer.ToString();
+           }
+           public static bool HasInputDesktop(uint session) {
+            if (!Environment.UserInteractive || session == 0 || session != WTSGetActiveConsoleSessionId()) return false;
+            IntPtr desktop = OpenInputDesktop(0, false, 1);
+            if (desktop == IntPtr.Zero) return false;
+            try {
+             var name = new StringBuilder(256);
+             uint needed;
+             return GetUserObjectInformation(desktop, 2, name, 512, out needed) && name.ToString() == "Default";
+            } finally { CloseDesktop(desktop); }
+           }
           }
           '@
 
           $sid = (Get-Process -Id $PID).SessionId
           function Is-ExactLaunchedProcess($process, $row, [string]$exe, [string]$expectedExeSha) {
-            if ($null -eq $process -or $null -eq $row -or $process.HasExited -or
-              $row.ProcessId -ne $process.Id -or $process.SessionId -ne $sid -or $row.SessionId -ne $sid -or
-              $process.Path -ine $exe -or $row.ExecutablePath -ine $exe -or
-              -not [VadeSmoke]::HasNoArguments($row.CommandLine, $exe)) { return $false }
-            if ($row.CreationDate -isnot [datetime] -or
-              [Math]::Abs(($row.CreationDate.ToUniversalTime() - $process.StartTime.ToUniversalTime()).TotalSeconds) -gt 2) { return $false }
-            return (Get-FileHash -LiteralPath $process.Path -Algorithm SHA256).Hash -ieq $expectedExeSha
+           if ($null -eq $process -or $null -eq $row -or $process.HasExited -or
+            $row.ProcessId -ne $process.Id -or $process.SessionId -ne $sid -or $row.SessionId -ne $sid -or
+            $process.Path -ine $exe -or $row.ExecutablePath -ine $exe -or
+            -not [VadeSmoke]::HasNoArguments($row.CommandLine, $exe)) { return $false }
+           if ($row.CreationDate -isnot [datetime] -or
+            [Math]::Abs(($row.CreationDate.ToUniversalTime() - $process.StartTime.ToUniversalTime()).TotalSeconds) -gt 2) { return $false }
+           return (Get-FileHash -LiteralPath $process.Path -Algorithm SHA256).Hash -ieq $expectedExeSha
           }
 
           function Check-Window([string]$entryPoint, [string]$exe, [string]$label, $result) {
-            $launcher = $null
-            $worker = $null
-            $ownedLauncher = $false
-            $ownedWorker = $false
-            try {
-              if (-not [VadeSmoke]::HasInputDesktop([uint32]$sid)) {
-                $result.phase = 'INPUT_DESKTOP_UNAVAILABLE'
-                return
-              }
-              if (Get-Process 'vade-ui' -ErrorAction SilentlyContinue) {
-                $result.phase = 'PREEXISTING_PROCESS'
-                return
-              }
-              $result.status = 'FAIL'
-              $result.phase = 'PREPARE_PROFILE'
-              Use-Profile ($label + '-window')
-              $imageSha = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
-              $result.phase = 'LAUNCH'
-              $launcher = Start-Process -FilePath $entryPoint -WorkingDirectory (Split-Path $exe -Parent) -PassThru
-              if ($null -eq $launcher -or $launcher.Id -le 0 -or $launcher.HasExited) {
-                $result.phase = 'NO_USABLE_LAUNCH_PID'
-                return
-              }
-              $id = [uint32]$launcher.Id
-              $result.phase = 'LAUNCH_IDENTITY'
-              if ($launcher.SessionId -ne $sid -or $launcher.Path -ine $exe) { return }
-              $ownedLauncher = $true
-              $rootStart = $launcher.StartTime.ToUniversalTime()
-              $fields = 'ProcessId','ParentProcessId','SessionId','ExecutablePath','CommandLine','CreationDate'
-              $rootRow = Get-CimInstance -ClassName Win32_Process -Property $fields -Filter ("ProcessId = {0}" -f $id)
-              if (-not (Is-ExactLaunchedProcess $launcher $rootRow $exe $imageSha)) { return }
-              $until = (Get-Date).AddSeconds(45)
-              $last = 'NO_HWND'
-              $chosen = $null
-              $chosenHwnd = [IntPtr]::Zero
-              do {
-                Start-Sleep -Milliseconds 300
-                $launcher.Refresh()
-                if ($launcher.HasExited) {
-                  $result.phase = 'LAUNCHER_EXITED_BEFORE_WINDOW'
-                  return
-                }
-                $result.phase = 'CORRELATE_CHILD'
-                $rows = @(Get-CimInstance -ClassName Win32_Process -Property $fields -Filter ("ParentProcessId = {0} AND Name = 'vade-ui.exe'" -f $id))
-                if ($rows.Count -gt 1) {
-                  $result.phase = 'AMBIGUOUS_CHILDREN'
-                  return
-                }
-                if ($rows.Count -eq 1 -and -not $ownedWorker) {
-                  $row = $rows[0]
-                  if ($row.ParentProcessId -ne $id -or $row.ProcessId -eq $id -or $row.CreationDate -isnot [datetime] -or
-                    $row.CreationDate.ToUniversalTime() -lt $rootStart -or $row.CreationDate.ToUniversalTime() -gt [DateTime]::UtcNow) {
-                    $result.phase = 'CHILD_LINEAGE_MISMATCH'
-                    return
-                  }
-                  $child = Get-Process -Id $row.ProcessId -ErrorAction SilentlyContinue
-                  if (-not (Is-ExactLaunchedProcess $child $row $exe $imageSha) -or $child.StartTime.ToUniversalTime() -lt $rootStart) {
-                    $result.phase = 'CHILD_IDENTITY_MISMATCH'
-                    return
-                  }
-                  $worker = $child
-                  $ownedWorker = $true
-                  $result.lineage = 'IMMEDIATE_JPACKAGE_CHILD'
-                }
-                if ($ownedWorker) {
-                  $worker.Refresh()
-                  if ($worker.HasExited) {
-                    $result.phase = 'CHILD_EXITED_BEFORE_WINDOW'
-                    return
-                  }
-                  if ($rows.Count -ne 1 -or $rows[0].ProcessId -ne $worker.Id) {
-                    $result.phase = 'CHILD_LINEAGE_CHANGED'
-                    return
-                  }
-                }
-                $rootHwnd = $launcher.MainWindowHandle
-                $rootPhase = [VadeSmoke]::WindowPhase($rootHwnd, $id)
-                $workerPhase = 'NO_HWND'
-                $workerHwnd = [IntPtr]::Zero
-                if ($ownedWorker) {
-                  $workerHwnd = $worker.MainWindowHandle
-                  $workerPhase = [VadeSmoke]::WindowPhase($workerHwnd, [uint32]$worker.Id)
-                }
-                if ($rootPhase -ceq 'VISIBLE' -and $workerPhase -ceq 'VISIBLE') {
-                  $result.phase = 'AMBIGUOUS_VISIBLE_WINDOWS'
-                  return
-                }
-                if ($workerPhase -ceq 'VISIBLE') { $chosen = $worker; $chosenHwnd = $workerHwnd }
-                elseif ($rootPhase -ceq 'VISIBLE' -and -not $ownedWorker) {
-                  $chosen = $launcher; $chosenHwnd = $rootHwnd
-                  $result.lineage = 'DIRECT_LAUNCH_PID'
-                }
-                elseif ($rootPhase -ceq 'VISIBLE') {
-                  $result.phase = 'UNEXPECTED_DIRECT_WINDOW_WITH_CHILD'
-                  return
-                }
-                $last = if ($ownedWorker) { $workerPhase } else { $rootPhase }
-              } until ($null -ne $chosen -or (Get-Date) -gt $until)
-              if ($null -eq $chosen) {
-                $result.phase = 'WINDOW_TIMEOUT_' + $last
-                return
-              }
-              $result.phase = 'BEFORE_WINDOW_CLOSE'
-              if (-not [VadeSmoke]::HasInputDesktop([uint32]$sid) -or $chosen.HasExited -or
-                $chosen.MainWindowHandle -ne $chosenHwnd -or
-                [VadeSmoke]::WindowPhase($chosenHwnd, [uint32]$chosen.Id) -cne 'VISIBLE') { return }
-              $result.phase = 'GRACEFUL_CLOSE'
-              if (-not $chosen.CloseMainWindow() -or -not $chosen.WaitForExit(30000) -or $chosen.ExitCode -ne 0) { return }
-              if (-not $launcher.WaitForExit(30000) -or $launcher.ExitCode -ne 0) { return }
-              $result.phase = 'VISIBLE_AND_CLOSED'
-              $result.status = 'PASS'
-            } catch {
-              $result.phase = $result.phase + '_ERROR'
-            } finally {
-              try {
-                if ($ownedWorker -and -not $worker.HasExited) {
-                  $worker.Kill()
-                  if (-not $worker.WaitForExit(10000)) { throw 'Confirmed child did not end' }
-                }
-              } catch {
-                $result.status = 'FAIL'
-                $result.phase = 'OWNED_CHILD_CLEANUP_FAILED'
-              } finally {
-                try {
-                  if ($ownedLauncher -and -not $launcher.HasExited) {
-                    $launcher.Kill()
-                    if (-not $launcher.WaitForExit(10000)) { throw 'Confirmed launcher did not end' }
-                  }
-                } catch {
-                  $result.status = 'FAIL'
-                  $result.phase = 'OWNED_LAUNCHER_CLEANUP_FAILED'
-                }
-              }
+           $launcher = $null
+           $worker = $null
+           $ownedLauncher = $false
+           $ownedWorker = $false
+           try {
+            if (-not [VadeSmoke]::HasInputDesktop([uint32]$sid)) {
+             $result.phase = 'INPUT_DESKTOP_UNAVAILABLE'
+             return
             }
+            if (Get-Process 'vade-ui' -ErrorAction SilentlyContinue) {
+             $result.phase = 'PREEXISTING_PROCESS'
+             return
+            }
+            $result.status = 'FAIL'
+            $result.phase = 'PREPARE_PROFILE'
+            Use-Profile ($label + '-window')
+            $imageSha = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+            $result.phase = 'LAUNCH'
+            $launcher = Start-Process -FilePath $entryPoint -WorkingDirectory (Split-Path $exe -Parent) -PassThru
+            if ($null -eq $launcher -or $launcher.Id -le 0 -or $launcher.HasExited) {
+             $result.phase = 'NO_USABLE_LAUNCH_PID'
+             return
+            }
+            $id = [uint32]$launcher.Id
+            $result.phase = 'LAUNCH_IDENTITY'
+            if ($launcher.SessionId -ne $sid -or $launcher.Path -ine $exe) { return }
+            $ownedLauncher = $true
+            $rootStart = $launcher.StartTime.ToUniversalTime()
+            $fields = 'ProcessId','ParentProcessId','SessionId','ExecutablePath','CommandLine','CreationDate'
+            $rootRow = Get-CimInstance -ClassName Win32_Process -Property $fields -Filter ("ProcessId = {0}" -f $id)
+            if (-not (Is-ExactLaunchedProcess $launcher $rootRow $exe $imageSha)) { return }
+            $until = (Get-Date).AddSeconds(45)
+            $last = 'NO_HWND'
+            $chosen = $null
+            $chosenHwnd = [IntPtr]::Zero
+            do {
+             Start-Sleep -Milliseconds 300
+             $launcher.Refresh()
+             if ($launcher.HasExited) {
+              $result.phase = 'LAUNCHER_EXITED_BEFORE_WINDOW'
+              return
+             }
+             $result.phase = 'CORRELATE_CHILD'
+             $rows = @(Get-CimInstance -ClassName Win32_Process -Property $fields -Filter ("ParentProcessId = {0} AND Name = 'vade-ui.exe'" -f $id))
+             if ($rows.Count -gt 1) {
+              $result.phase = 'AMBIGUOUS_CHILDREN'
+              return
+             }
+             if ($rows.Count -eq 1 -and -not $ownedWorker) {
+              $row = $rows[0]
+              if ($row.ParentProcessId -ne $id -or $row.ProcessId -eq $id -or $row.CreationDate -isnot [datetime] -or
+               $row.CreationDate.ToUniversalTime() -lt $rootStart -or $row.CreationDate.ToUniversalTime() -gt [DateTime]::UtcNow) {
+               $result.phase = 'CHILD_LINEAGE_MISMATCH'
+               return
+              }
+              $child = Get-Process -Id $row.ProcessId -ErrorAction SilentlyContinue
+              if (-not (Is-ExactLaunchedProcess $child $row $exe $imageSha) -or $child.StartTime.ToUniversalTime() -lt $rootStart) {
+               $result.phase = 'CHILD_IDENTITY_MISMATCH'
+               return
+              }
+              $worker = $child
+              $ownedWorker = $true
+              $result.lineage = 'IMMEDIATE_JPACKAGE_CHILD'
+             }
+             if ($ownedWorker) {
+              $worker.Refresh()
+              if ($worker.HasExited) {
+               $result.phase = 'CHILD_EXITED_BEFORE_WINDOW'
+               return
+              }
+              if ($rows.Count -ne 1 -or $rows[0].ProcessId -ne $worker.Id) {
+               $result.phase = 'CHILD_LINEAGE_CHANGED'
+               return
+              }
+             }
+             $rootHwnd = $launcher.MainWindowHandle
+             $rootPhase = [VadeSmoke]::WindowPhase($rootHwnd, $id)
+             $workerPhase = 'NO_HWND'
+             $workerHwnd = [IntPtr]::Zero
+             if ($ownedWorker) {
+              $workerHwnd = $worker.MainWindowHandle
+              $workerPhase = [VadeSmoke]::WindowPhase($workerHwnd, [uint32]$worker.Id)
+             }
+             if ($rootPhase -ceq 'VISIBLE' -and $workerPhase -ceq 'VISIBLE') {
+              $result.phase = 'AMBIGUOUS_VISIBLE_WINDOWS'
+              return
+             }
+             if ($workerPhase -ceq 'VISIBLE') { $chosen = $worker; $chosenHwnd = $workerHwnd }
+             elseif ($rootPhase -ceq 'VISIBLE' -and -not $ownedWorker) {
+              $chosen = $launcher; $chosenHwnd = $rootHwnd
+              $result.lineage = 'DIRECT_LAUNCH_PID'
+             }
+             elseif ($rootPhase -ceq 'VISIBLE') {
+              $result.phase = 'UNEXPECTED_DIRECT_WINDOW_WITH_CHILD'
+              return
+             }
+             $last = if ($ownedWorker) { $workerPhase } else { $rootPhase }
+            } until ($null -ne $chosen -or (Get-Date) -gt $until)
+            if ($null -eq $chosen) {
+             $result.phase = 'WINDOW_TIMEOUT_' + $last
+             return
+            }
+            $result.phase = 'BEFORE_WINDOW_CLOSE'
+            if (-not [VadeSmoke]::HasInputDesktop([uint32]$sid) -or $chosen.HasExited -or
+             $chosen.MainWindowHandle -ne $chosenHwnd -or
+             [VadeSmoke]::WindowPhase($chosenHwnd, [uint32]$chosen.Id) -cne 'VISIBLE') { return }
+            $result.phase = 'CLOSE_PROCESS_HANDLE'
+            $null = $chosen.Handle
+            $null = $launcher.Handle
+            $result.phase = [VadeSmoke]::RequestClose($chosenHwnd,[uint32]$chosen.Id)
+            if ($result.phase -cne 'CLOSE_POSTED') { return }
+            $result.phase = 'APP_EXIT_WAIT'
+            if (-not $chosen.WaitForExit(30000)) {
+             $result.phase = 'APP_EXIT_TIMEOUT_' + [VadeSmoke]::WindowPhase($chosenHwnd,[uint32]$chosen.Id)
+             return
+            }
+            if ($chosen.ExitCode -ne 0) { $result.phase = 'APP_EXIT_NONZERO_{0:X8}' -f $chosen.ExitCode; return }
+            $result.phase = 'LAUNCHER_EXIT_WAIT'
+            if (-not $launcher.WaitForExit(30000)) { $result.phase = 'LAUNCHER_EXIT_TIMEOUT'; return }
+            if ($launcher.ExitCode -ne 0) { $result.phase = 'LAUNCHER_EXIT_NONZERO_{0:X8}' -f $launcher.ExitCode; return }
+            if (Get-Process 'vade-ui' -ErrorAction SilentlyContinue) { $result.phase = 'VADE_PROCESS_REMAINS'; return }
+            $result.phase = 'VISIBLE_AND_CLOSED'
+            $result.status = 'PASS'
+           } catch {
+            $result.phase = $result.phase + '_ERROR'
+           } finally {
+            try {
+             if ($ownedWorker -and -not $worker.HasExited) {
+              $worker.Kill()
+              if (-not $worker.WaitForExit(10000)) { throw 'Confirmed child did not end' }
+             }
+            } catch {
+             $result.status = 'FAIL'
+             $result.phase = 'OWNED_CHILD_CLEANUP_FAILED'
+            } finally {
+             try {
+              if ($ownedLauncher -and -not $launcher.HasExited) {
+               $launcher.Kill()
+               if (-not $launcher.WaitForExit(10000)) { throw 'Confirmed launcher did not end' }
+              }
+             } catch {
+              $result.status = 'FAIL'
+              $result.phase = 'OWNED_LAUNCHER_CLEANUP_FAILED'
+             }
+            }
+           }
           }
           function Assert-CommonShortcut {
-            if (-not (Test-Path -LiteralPath $link -PathType Leaf)) { throw 'Exact MSI-owned CommonPrograms Vade Start menu link absent' }
-            foreach ($path in @($commonPrograms, $linkDir, $link)) {
-              if ((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Shortcut or parent is redirected' }
-            }
-            # Get existing path only. Do not call Save() or fabricate a shortcut.
-            $wsh = New-Object -ComObject WScript.Shell
-            $s = $wsh.CreateShortcut($link)
-            if ($s.TargetPath -ine $installedExe -or $s.Arguments -cne '') { throw 'Start menu link does not target installed launcher with empty args' }
+           if (-not (Test-Path -LiteralPath $link -PathType Leaf)) { throw 'Exact MSI-owned CommonPrograms Vade Start menu link absent' }
+           foreach ($path in @($commonPrograms, $linkDir, $link)) {
+            if ((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Shortcut or parent is redirected' }
+           }
+           $wsh = New-Object -ComObject WScript.Shell
+           $s = $wsh.CreateShortcut($link)
+           if ($s.TargetPath -ine $installedExe -or $s.Arguments -cne '') { throw 'Start menu link does not target installed launcher with empty args' }
           }
 
           if ((Test-Path -LiteralPath $link) -or (Test-Path -LiteralPath $linkDir)) { throw 'Expected MSI-owned location not clean before test' }
           $attemptedInstall = $false
           try {
-            $receipt.portable_self_check = 'FAIL'
-            Check-Launcher $portableExe 'portable'
-            $receipt.portable_self_check = 'PASS'
-            $attemptedInstall = $true
-            $receipt.installer_registration = 'FAIL'
-            Installer '/i' $msi
-            $registered = Get-ItemProperty -LiteralPath $key
-            if ($registered.DisplayVersion -cne '0.8.0' -or $registered.DisplayName -cne 'vade-ui' -or
-              $registered.Publisher -cne 'Vade' -or [VadeSmoke]::PackageCode($product) -ine $package) { throw 'Wrong registered product identity' }
-            $receipt.installer_registration = 'PASS'
-            $receipt.installed_self_check = 'FAIL'
-            Check-Launcher $installedExe 'installed-msi'
-            $receipt.installed_self_check = 'PASS'
-            $receipt.installed_shortcut = 'FAIL'
-            Assert-CommonShortcut
-            $receipt.installed_shortcut = 'PASS'
-            if ([VadeSmoke]::HasInputDesktop([uint32]$sid)) {
-              $receipt.genuine_input_desktop = 'PRESENT'
-              $receipt.gui_gate = 'FAIL'
-              $portableLane = [ordered]@{ status='NOT_RUN'; phase='NOT_RUN'; lineage='UNRESOLVED' }
-              $shortcutLane = [ordered]@{ status='NOT_RUN'; phase='NOT_RUN'; lineage='UNRESOLVED' }
-              Check-Window $portableExe $portableExe 'portable' $portableLane
-              Check-Window $link $installedExe 'installed-start-menu' $shortcutLane
-              $receipt.portable_visible_window = $portableLane.status
-              $receipt.portable_gui_phase = $portableLane.phase
-              $receipt.portable_gui_lineage = $portableLane.lineage
-              $receipt.msi_shortcut_visible_window = $shortcutLane.status
-              $receipt.msi_shortcut_gui_phase = $shortcutLane.phase
-              $receipt.msi_shortcut_gui_lineage = $shortcutLane.lineage
-              if ($portableLane.status -ceq 'PASS' -and $shortcutLane.status -ceq 'PASS') { $receipt.gui_gate = 'PASS' }
-            } else {
-              $receipt.genuine_input_desktop = 'ABSENT'
-              Write-Host 'NOT RUN: no genuine unlocked Windows console desktop'
-            }
+           $receipt.portable_self_check = 'FAIL'
+           Check-Launcher $portableExe 'portable'
+           $receipt.portable_self_check = 'PASS'
+           $attemptedInstall = $true
+           $receipt.installer_registration = 'FAIL'
+           Installer '/i' $msi
+           $registered = Get-ItemProperty -LiteralPath $key
+           if ($registered.DisplayVersion -cne '0.8.0' -or $registered.DisplayName -cne 'vade-ui' -or
+            $registered.Publisher -cne 'Vade' -or [VadeSmoke]::PackageCode($product) -ine $package) { throw 'Wrong registered product identity' }
+           $receipt.installer_registration = 'PASS'
+           $receipt.installed_self_check = 'FAIL'
+           Check-Launcher $installedExe 'installed-msi'
+           $receipt.installed_self_check = 'PASS'
+           $receipt.installed_shortcut = 'FAIL'
+           Assert-CommonShortcut
+           $receipt.installed_shortcut = 'PASS'
+           if ([VadeSmoke]::HasInputDesktop([uint32]$sid)) {
+            $receipt.genuine_input_desktop = 'PRESENT'
+            $receipt.gui_gate = 'FAIL'
+            $portableLane = [ordered]@{ status='NOT_RUN'; phase='NOT_RUN'; lineage='UNRESOLVED' }
+            $shortcutLane = [ordered]@{ status='NOT_RUN'; phase='NOT_RUN'; lineage='UNRESOLVED' }
+            Check-Window $portableExe $portableExe 'portable' $portableLane
+            Check-Window $link $installedExe 'installed-start-menu' $shortcutLane
+            $receipt.portable_visible_window = $portableLane.status
+            $receipt.portable_gui_phase = $portableLane.phase
+            $receipt.portable_gui_lineage = $portableLane.lineage
+            $receipt.msi_shortcut_visible_window = $shortcutLane.status
+            $receipt.msi_shortcut_gui_phase = $shortcutLane.phase
+            $receipt.msi_shortcut_gui_lineage = $shortcutLane.lineage
+            if ($portableLane.status -ceq 'PASS' -and $shortcutLane.status -ceq 'PASS') { $receipt.gui_gate = 'PASS' }
+           } else {
+            $receipt.genuine_input_desktop = 'ABSENT'
+            Write-Host 'NOT RUN: no genuine unlocked Windows console desktop'
+           }
           } finally {
-            try {
-              if ($attemptedInstall) {
-                if (Test-Path $key) {
-                  $receipt.uninstall = 'FAIL'
-                  Installer '/x' $product
-                } elseif ($receipt.installer_registration -ceq 'PASS') {
-                  $receipt.uninstall = 'FAIL'
-                  throw 'Verified product disappeared before explicit MSI uninstall'
-                }
-                if ((Test-Path $key) -or (Test-Path $installedExe) -or (Test-Path -LiteralPath $link)) {
-                  $receipt.uninstall = 'FAIL'
-                  throw 'MSI uninstall cleanup failed'
-                }
-                if ($receipt.uninstall -ceq 'FAIL') { $receipt.uninstall = 'PASS' }
-              }
-            } finally {
-              # Verify isolation even when no native window was attempted or cleanup failed.
-              if (Test-Path -LiteralPath $fallback) {
-                $receipt.profile_isolation = 'FAIL'
-                if ($receipt.gui_gate -ceq 'PASS') { $receipt.gui_gate = 'FAIL' }
-                throw 'Product wrote outside the disposable profile'
-              }
-              $receipt.profile_isolation = 'PASS'
+           try {
+            if ($attemptedInstall) {
+             if (Test-Path $key) {
+              $receipt.uninstall = 'FAIL'
+              Installer '/x' $product
+             } elseif ($receipt.installer_registration -ceq 'PASS') {
+              $receipt.uninstall = 'FAIL'
+              throw 'Verified product disappeared before explicit MSI uninstall'
+             }
+             if ((Test-Path $key) -or (Test-Path $installedExe) -or (Test-Path -LiteralPath $link)) {
+              $receipt.uninstall = 'FAIL'
+              throw 'MSI uninstall cleanup failed'
+             }
+             if ($receipt.uninstall -ceq 'FAIL') { $receipt.uninstall = 'PASS' }
             }
+           } finally {
+            if (Test-Path -LiteralPath $fallback) {
+             $receipt.profile_isolation = 'FAIL'
+             if ($receipt.gui_gate -ceq 'PASS') { $receipt.gui_gate = 'FAIL' }
+             throw 'Product wrote outside the disposable profile'
+            }
+            $receipt.profile_isolation = 'PASS'
+           }
           }
           } finally {
-            if ($receipt.artifact_bytes -ceq 'PASS' -and $receipt.installer_registration -ceq 'PASS' -and
-              $receipt.portable_self_check -ceq 'PASS' -and $receipt.installed_self_check -ceq 'PASS' -and
-              $receipt.installed_shortcut -ceq 'PASS' -and $receipt.uninstall -ceq 'PASS' -and $receipt.profile_isolation -ceq 'PASS') {
-              $receipt.install_gate = 'PASS'
-            } elseif ('FAIL' -cin @($receipt.artifact_bytes, $receipt.installer_registration, $receipt.portable_self_check,
-              $receipt.installed_self_check, $receipt.installed_shortcut, $receipt.uninstall, $receipt.profile_isolation)) {
-              $receipt.install_gate = 'FAIL'
-            }
-            Write-Host ('VADE_WINDOWS_SMOKE=' + (ConvertTo-Json -InputObject $receipt -Compress))
+           if ($receipt.artifact_bytes -ceq 'PASS' -and $receipt.installer_registration -ceq 'PASS' -and
+            $receipt.portable_self_check -ceq 'PASS' -and $receipt.installed_self_check -ceq 'PASS' -and
+            $receipt.installed_shortcut -ceq 'PASS' -and $receipt.uninstall -ceq 'PASS' -and $receipt.profile_isolation -ceq 'PASS') {
+            $receipt.install_gate = 'PASS'
+           } elseif ('FAIL' -cin @($receipt.artifact_bytes, $receipt.installer_registration, $receipt.portable_self_check,
+            $receipt.installed_self_check, $receipt.installed_shortcut, $receipt.uninstall, $receipt.profile_isolation)) {
+            $receipt.install_gate = 'FAIL'
+           }
+           Write-Host ('VADE_WINDOWS_SMOKE=' + (ConvertTo-Json -InputObject $receipt -Compress))
           }
           if ($receipt.install_gate -cne 'PASS' -or $receipt.gui_gate -cne 'PASS') {
-            throw 'Installer or GUI smoke gate not passed: see the separate receipt fields'
+           throw 'Installer or GUI smoke gate not passed: see the separate receipt fields'
           }
