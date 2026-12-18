@@ -215,7 +215,7 @@ private class NoticeCenter(private val context: Context, paired: PairingRuntimeS
                 if (notice.task != null) setTimeoutAfter(TAP_LIFETIME)
             }
         } else Notification.Builder(context)
-        val notification = builder.setSmallIcon(android.R.drawable.ic_dialog_info)
+        val notification = builder.setSmallIcon(vade.ui.R.drawable.ic_vade_notice)
             .setContentTitle(notice.title).setContentText("点按打开 Vade 查看")
             .setContentIntent(click).setAutoCancel(true).setOnlyAlertOnce(true)
             .setVisibility(Notification.VISIBILITY_PRIVATE).build()

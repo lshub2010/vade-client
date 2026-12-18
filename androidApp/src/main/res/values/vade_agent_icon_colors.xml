@@ -1,5 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Median of the original mark's unpainted warm paper. -->
-    <color name="vade_agent_background">#F9F6F4</color>
+    <color name="vade_agent_background">#FAF7F3</color>
 </resources>

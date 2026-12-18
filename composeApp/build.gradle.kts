@@ -378,6 +378,10 @@ compose.desktop {
             // never a second hardcoded version.
             packageVersion = vadeVersion.substringBefore('-')
             vendor = "Vade"
+            // Application images and installers use the same RoundD2 artwork as the window.
+            windows { iconFile.set(rootProject.file("deploy/desktop/icons/vade.ico")) }
+            macOS { iconFile.set(rootProject.file("deploy/desktop/icons/vade.icns")) }
+            linux { iconFile.set(project.file("src/desktopMain/resources/vade/brand/launcher.png")) }
         }
     }
 }

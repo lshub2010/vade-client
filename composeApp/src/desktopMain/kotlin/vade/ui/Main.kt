@@ -7,6 +7,8 @@ import androidx.compose.runtime.CompositionLocalProvider
 import vade.ui.app.LocalDesktopConsolePane
 import vade.ui.app.LocalCloseDesktopConsole
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.painter.BitmapPainter
+import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
@@ -87,6 +89,7 @@ fun main(args: Array<String>) {
         Window(
             onCloseRequest = ::exitApplication,
             title = WINDOW_TITLE,
+            icon = remember { BitmapPainter(DesktopBrand.image.toComposeImageBitmap()) },
             state = rememberWindowState(width = width.dp, height = height.dp),
         ) {
             if (gallery) {
