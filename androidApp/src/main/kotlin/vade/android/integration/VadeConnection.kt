@@ -35,6 +35,7 @@ import vade.ui.admin.AndroidAdminOwner
 import vade.ui.admin.HttpAdminApi
 import vade.ui.admin.AndroidAdminState
 import vade.ui.chat.AttachmentUploader
+import vade.ui.chat.PendingAttachment
 import vade.ui.chat.UploadFailedException
 import vade.ui.data.PairingAttempt
 import vade.ui.data.PairingRestoreOutcome
@@ -185,6 +186,9 @@ class VadeConnection internal constructor(
         }.takeIf { it.isCurrent() }
     }
 
+    internal fun uploadedThumbnailRoute(source: RealSessionSource): AttachmentRoute? =
+        if (usingDeviceKey && source.config.tls && !source.config.allowInsecureTls) attachmentRoute(source) else null
+
     /** Captured socket and uploader; the generation is a UI invalidation signal, not a grant. */
     internal class AttachmentRoute(
         private val route: AndroidUploader,
@@ -203,6 +207,12 @@ class VadeConnection internal constructor(
         ): Boolean = route.save(context, spec, choose) {
             withContext(Dispatchers.Main.immediate) { isCurrent() && partIsCurrent() }
         }
+
+        fun freshThumbnail(id: String, request: PendingAttachment, fileId: String): FreshUploadThumbnail? =
+            if (isCurrent()) route.freshThumbnail(id, request, fileId) else null
+
+        suspend fun uploadedThumbnail(receipt: FreshUploadThumbnail, previewIsCurrent: () -> Boolean): UploadedThumbnail =
+            route.uploadedThumbnail(receipt) { isCurrent() && previewIsCurrent() }
 
         suspend fun thumbnail(fileId: String, previewIsCurrent: () -> Boolean): ByteArray =
             route.thumbnail(fileId) {

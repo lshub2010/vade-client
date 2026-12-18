@@ -51,6 +51,8 @@ import vade.android.design.components.VadeAction
 import vade.android.design.tokens.VadeDesign
 import vade.android.integration.BlobDownloadSpec
 import vade.android.integration.VadeConnection
+import vade.android.integration.UploadedThumbnail
+import vade.android.integration.FreshUploadThumbnail
 import vade.android.integration.requireThumbnailBounds
 import vade.ui.data.RealSessionSource
 import vade.ui.chat.*
@@ -151,6 +153,74 @@ internal fun AttachmentMenu(
     }
 }
 
+private class PendingThumbnailContext(val source: RealSessionSource, val current: () -> Boolean)
+private val LocalPendingThumbnailContext = staticCompositionLocalOf<PendingThumbnailContext?> { null }
+
+private sealed interface StripThumbnail {
+    data class Ready(val bitmap: android.graphics.Bitmap) : StripThumbnail
+    data class Unavailable(val text: String) : StripThumbnail
+}
+
+private data class BoundStripThumbnail(
+    val route: VadeConnection.AttachmentRoute, val receipt: FreshUploadThumbnail, val result: StripThumbnail,
+)
+
+@Composable
+private fun UploadedStripThumbnail(chat: ChatState, connection: VadeConnection, staged: StagedAttachment): StripThumbnail? {
+    if (!chat.isRealSource) return null
+    val context = LocalPendingThumbnailContext.current ?: return null
+    val selection = remember(staged) { freshThumbnailSelection(staged) } ?: return null
+    val client = connection.client ?: return null
+    val owner by client.catalogOwner.collectAsState()
+    val route = remember(connection, context.source, client, owner, selection) {
+        connection.uploadedThumbnailRoute(context.source)
+    } ?: return null
+    val receipt = remember(route, selection) {
+        route.freshThumbnail(selection.id, selection.pick, selection.image.fileId)
+    } ?: return null
+    fun displayed() = context.current() && !chat.isDisposed && chat.staged.any(selection::matches)
+    val result by produceState<BoundStripThumbnail?>(null, route, receipt, chat) {
+        value = null
+        if (!route.isCurrent() || !displayed()) return@produceState
+        val outcome = try {
+            when (val reply = route.uploadedThumbnail(receipt, ::displayed)) {
+                UploadedThumbnail.Missing -> StripThumbnail.Unavailable("服务器无缩略图")
+                UploadedThumbnail.Unsupported -> StripThumbnail.Unavailable("Core 不支持缩略图")
+                is UploadedThumbnail.Bytes -> try {
+                    val bitmap = withContext(Dispatchers.IO) {
+                        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        val bytes = reply.value
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                        requireThumbnailBounds(opts.outMimeType, opts.outWidth, opts.outHeight)
+                        val width = opts.outWidth
+                        val height = opts.outHeight
+                        if (width > selection.image.width || height > selection.image.height)
+                            throw UploadFailedException("缩略图尺寸无效。")
+                        currentCoroutineContext().ensureActive()
+                        opts.inJustDecodeBounds = false
+                        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                            ?: throw UploadFailedException("无法解码缩略图。")
+                        requireThumbnailBounds(opts.outMimeType, decoded.width, decoded.height)
+                        if (decoded.width != width || decoded.height != height)
+                            throw UploadFailedException("缩略图尺寸无效。")
+                        decoded
+                    }
+                    StripThumbnail.Ready(bitmap)
+                } finally { reply.value.fill(0) }
+            }
+        } catch (cancel: CancellationException) { throw cancel }
+        catch (_: Exception) { StripThumbnail.Unavailable("服务器缩略图不可用") }
+        withContext(Dispatchers.Main.immediate) {
+            currentCoroutineContext().ensureActive()
+            if (route.isCurrent() && receipt.isCurrent() && displayed())
+                value = BoundStripThumbnail(route, receipt, outcome)
+        }
+    }
+    return result?.takeIf {
+        it.route === route && it.receipt === receipt && route.isCurrent(owner) && receipt.isCurrent() && displayed()
+    }?.result
+}
+
 @Composable
 internal fun UploadStrip(chat: ChatState, connection: VadeConnection) {
     val t = VadeDesign.tokens
@@ -180,8 +250,19 @@ internal fun UploadStrip(chat: ChatState, connection: VadeConnection) {
                                 }
                             }
                         }.padding(start = t.spacing.space8), verticalAlignment = Alignment.CenterVertically) {
+                        val thumbnail = UploadedStripThumbnail(chat, connection, staged)
                         val bytes = staged.pending?.let { connection.attachments.previewFor(it) }
-                        if (bytes != null && attachment.mime.startsWith("image/")) LocalThumbnail(bytes)
+                        if (attachment.mime.startsWith("image/")) {
+                            when (thumbnail) {
+                                is StripThumbnail.Ready -> Image(thumbnail.bitmap.asImageBitmap(), "服务器缩略图",
+                                    Modifier.size(t.metrics.touchTargetMin + t.spacing.space8).clip(RoundedCornerShape(t.radii.sm)),
+                                    contentScale = ContentScale.Crop)
+                                is StripThumbnail.Unavailable -> Icon(VadeIcons.PageFile, thumbnail.text,
+                                    Modifier.size(t.metrics.touchTargetMin))
+                                null -> if (bytes != null) LocalThumbnail(bytes)
+                                    else Icon(VadeIcons.PageFile, "图片附件", Modifier.size(t.metrics.touchTargetMin))
+                            }
+                        }
                         Column(Modifier.width(t.metrics.touchTargetMin * 3).padding(horizontal = t.spacing.space8)) {
                             Text(attachment.fileName, maxLines = 1, overflow = TextOverflow.Ellipsis, style = t.typography.caption)
                             when (attachment.state) {
@@ -197,6 +278,8 @@ internal fun UploadStrip(chat: ChatState, connection: VadeConnection) {
                                 },
                                     style = t.typography.micro, color = t.colors.success)
                             }
+                            if (thumbnail is StripThumbnail.Unavailable)
+                                Text(thumbnail.text, style = t.typography.micro, color = t.colors.textSecondary)
                         }
                         if (index > 0) VadeAction(VadeIcons.Back, "左移附件") {
                             val current = chat.staged.indexOfFirst { it.attachment.fileId == attachment.fileId }
@@ -372,7 +455,11 @@ internal fun AttachmentDestination(
             chat.openPreview(image)
         }
     }
-    CompositionLocalProvider(LocalSaveAttachment provides save, LocalPreviewAttachment provides openPreview) {
+    val pendingThumbnailContext = remember(chat, source) { PendingThumbnailContext(source) { currentSession() } }
+    CompositionLocalProvider(
+        LocalSaveAttachment provides save, LocalPreviewAttachment provides openPreview,
+        LocalPendingThumbnailContext provides pendingThumbnailContext,
+    ) {
         content()
         preview?.let { request ->
             key(request) {

@@ -23,6 +23,8 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -30,6 +32,7 @@ import vade.ui.chat.AttachmentUploader
 import vade.ui.chat.PendingAttachment
 import vade.ui.chat.UploadFailedException
 import vade.ui.data.RealSessionSource
+import vade.ui.data.Sha256
 import vade.ui.pages.real.BlobCredentials
 import vade.ui.pages.real.KtorBlobChannel
 import vade.ui.pages.real.RealAttachmentUploader
@@ -48,6 +51,8 @@ internal class AndroidUploader(
     private val delegate = RealAttachmentUploader(picks, channel)
     private val serial = Mutex()
     private val saveSerial = Mutex()
+    private val freshThumbnails = LinkedHashMap<String, FreshUploadThumbnail>()
+    private val thumbnailSlots = Semaphore(2)
     @Volatile private var closed = false
 
     private fun requireLive() {
@@ -79,15 +84,68 @@ internal class AndroidUploader(
             val progress = Channel<Float>(Channel.CONFLATED)
             val reporter = launch { for (value in progress) onProgress(value) }
             try {
+                synchronized(freshThumbnails) { freshThumbnails.remove(uploadId) }
+                val socket = withContext(Dispatchers.Main.immediate) {
+                    if (!session.config.tls || session.config.allowInsecureTls ||
+                        request.width == null || request.height == null) null else uploadSocket()
+                }
                 transfer {
                     token() // Fail before loading or hashing a potentially large document.
-                    delegate.upload(request, uploadId) { progress.trySend(it) }.also { requireLive() }
+                    val id = delegate.upload(request, uploadId) { progress.trySend(it) }.also { requireLive() }
+                    val digest = if (socket == null) null else picks.previewFor(request)?.let {
+                        Sha256.hex(Sha256.digest(it))
+                    }
+                    if (socket != null && digest != null && blobId.matches(id)) {
+                        withContext(Dispatchers.Main.immediate) {
+                            if (socket()) synchronized(freshThumbnails) {
+                                if (!closed) {
+                                    freshThumbnails[uploadId] = FreshUploadThumbnail(uploadId, request, id, digest, socket)
+                                    while (freshThumbnails.size > 64) freshThumbnails.remove(freshThumbnails.keys.first())
+                                }
+                            }
+                        }
+                    }
+                    id
                 }
             } finally {
                 progress.close()
                 reporter.join()
             }
         }
+    }
+
+    private fun uploadSocket(): (() -> Boolean)? {
+        val opened = session.client ?: return null
+        val owner = opened.catalogOwner.value ?: return null
+        val current = opened.routeConnectionCheck() ?: return null
+        return { !closed && session.client === opened && opened.catalogOwner.value === owner && current() }
+    }
+
+    fun freshThumbnail(id: String, request: PendingAttachment, fileId: String): FreshUploadThumbnail? =
+        synchronized(freshThumbnails) { freshThumbnails[id] }?.takeIf {
+            picks.previewFor(request) != null && it.matches(id, request, fileId)
+        }
+
+    suspend fun uploadedThumbnail(
+        receipt: FreshUploadThumbnail, isCurrent: suspend () -> Boolean,
+    ): UploadedThumbnail = thumbnailSlots.withPermit {
+        val guard: suspend () -> Unit = {
+            requireOwner {
+                withContext(Dispatchers.Main.immediate) {
+                    receipt.isCurrent() && synchronized(freshThumbnails) {
+                        freshThumbnails[receipt.uploadId] === receipt
+                    } && isCurrent()
+                }
+            }
+        }
+        guard()
+        var unavailable: UploadedThumbnail? = null
+        val buffer = ByteArrayOutputStream()
+        fetch(receipt.fileId, thumb = true, guard = guard, freshSha = receipt.sourceSha256,
+            onUnavailable = { unavailable = it },
+        ) { bytes, size -> buffer.write(bytes, 0, size) }
+        guard()
+        unavailable ?: UploadedThumbnail.Bytes(buffer.toByteArray())
     }
 
     suspend fun thumbnail(fileId: String, isCurrent: suspend () -> Boolean): ByteArray {
@@ -200,6 +258,8 @@ internal class AndroidUploader(
         thumb: Boolean,
         expected: BlobDownloadSpec? = null,
         guard: suspend () -> Unit = {},
+        freshSha: String? = null,
+        onUnavailable: (UploadedThumbnail) -> Unit = {},
         consume: (ByteArray, Int) -> Unit,
     ) = transfer {
         if (!blobId.matches(fileId)) throw UploadFailedException("无效的附件标识。")
@@ -208,13 +268,30 @@ internal class AndroidUploader(
         val bearer = token()
         guard()
         val limit = if (thumb) IMAGE_LIMIT else FILE_LIMIT
-        withTimeoutOrNull(120_000L) {
+        withTimeoutOrNull(if (freshSha == null) 120_000L else 12_000L) {
             http.prepareGet(url) {
                 header(HttpHeaders.Authorization, "Bearer $bearer")
+                if (freshSha != null) {
+                    header(HttpHeaders.Accept, "image/webp")
+                    header(HttpHeaders.AcceptEncoding, "identity")
+                    header(HttpHeaders.CacheControl, "no-store")
+                }
             }.execute { response ->
                 requireLive()
                 guard()
+                val status = response.status.value
+                if (freshSha != null) uploadedThumbnailUnavailable(status)?.let {
+                    onUnavailable(it)
+                    return@execute
+                }
                 val length = response.headers.getAll(HttpHeaders.ContentLength)?.singleOrNull()
+                if (freshSha != null) {
+                    val encoding = response.headers.getAll(HttpHeaders.ContentEncoding)
+                    if ((encoding != null && encoding != listOf("identity")) ||
+                        response.headers.getAll(HttpHeaders.ContentRange) != null)
+                        throw UploadFailedException("服务器缩略图传输格式无效。")
+                    requireFreshThumbnailHeaders(length, response.headers.getAll(HttpHeaders.ETag)?.singleOrNull(), freshSha)
+                }
                 val size = length?.toLongOrNull() ?: -1
                 if (response.status.value != 200 || size !in 1L..limit.toLong()) {
                     throw UploadFailedException("附件不可用，或大小超出限制。")
@@ -260,6 +337,7 @@ internal class AndroidUploader(
 
     fun close() {
         closed = true
+        synchronized(freshThumbnails) { freshThumbnails.clear() }
         channel.close()
     }
 }
