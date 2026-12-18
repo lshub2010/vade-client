@@ -6,6 +6,18 @@ import vade.ui.chat.ContentPart
 import vade.ui.chat.PendingAttachment
 import vade.ui.chat.StagedAttachment
 
+/** Compose remember keys must not equate two separately chosen identical files. */
+internal class PendingThumbnailPickKey(private val pick: PendingAttachment?) {
+    override fun equals(other: Any?): Boolean = other is PendingThumbnailPickKey && pick === other.pick
+    override fun hashCode(): Int = System.identityHashCode(pick)
+}
+
+internal fun allowsLocalImageThumbnail(staged: StagedAttachment): Boolean =
+    !staged.asFile && !staged.requiresSelection && staged.pending?.let {
+        it.mime == staged.attachment.mime && it.width != null && it.height != null &&
+            it.mime in setOf("image/jpeg", "image/png", "image/webp")
+    } == true
+
 internal class PendingThumbnailSelection(
     val id: String, val pick: PendingAttachment, val image: ContentPart.Image,
 ) {

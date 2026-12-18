@@ -315,6 +315,7 @@ internal class AndroidUploader(
                     if (bytes == 0) continue
                     verifier.include(buffer, bytes)
                     currentCoroutineContext().ensureActive()
+                    if (freshSha != null) guard()
                     consume(buffer, bytes)
                 }
                 verifier.finish()

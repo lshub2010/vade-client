@@ -47,6 +47,15 @@ class FreshThumbnailPolicyTest {
         assertFalse(selection.matches(staged.copy(attachment = staged.attachment.copy(fileId = "other"))))
     }
 
+    @Test fun downgradedAndRestoredChipsDoNotReadLocalImageBytes() {
+        assertTrue(allowsLocalImageThumbnail(staged))
+        assertFalse(allowsLocalImageThumbnail(staged.copy(asFile = true)))
+        assertFalse(allowsLocalImageThumbnail(staged.copy(requiresSelection = true)))
+        assertFalse(allowsLocalImageThumbnail(staged.copy(pending = null)))
+        assertTrue(PendingThumbnailPickKey(pick) == PendingThumbnailPickKey(pick))
+        assertFalse(PendingThumbnailPickKey(pick) == PendingThumbnailPickKey(pick.copy()))
+    }
+
     @Test fun sameBlobDoesNotReplaceTheUploadIdentityOrReconnect() {
         var activeSocket = true
         val receipt = FreshUploadThumbnail("pending-one", pick, fileId, "a".repeat(64)) { activeSocket }

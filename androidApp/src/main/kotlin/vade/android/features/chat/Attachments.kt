@@ -169,7 +169,9 @@ private data class BoundStripThumbnail(
 private fun UploadedStripThumbnail(chat: ChatState, connection: VadeConnection, staged: StagedAttachment): StripThumbnail? {
     if (!chat.isRealSource) return null
     val context = LocalPendingThumbnailContext.current ?: return null
-    val selection = remember(staged) { freshThumbnailSelection(staged) } ?: return null
+    val selection = remember(staged, PendingThumbnailPickKey(staged.pending)) {
+        freshThumbnailSelection(staged)
+    } ?: return null
     val client = connection.client ?: return null
     val owner by client.catalogOwner.collectAsState()
     val route = remember(connection, context.source, client, owner, selection) {
@@ -187,6 +189,11 @@ private fun UploadedStripThumbnail(chat: ChatState, connection: VadeConnection, 
                 UploadedThumbnail.Missing -> StripThumbnail.Unavailable("服务器无缩略图")
                 UploadedThumbnail.Unsupported -> StripThumbnail.Unavailable("Core 不支持缩略图")
                 is UploadedThumbnail.Bytes -> try {
+                    withContext(Dispatchers.Main.immediate) {
+                        currentCoroutineContext().ensureActive()
+                        if (!route.isCurrent() || !receipt.isCurrent() || !displayed())
+                            throw UploadFailedException("原缩略图请求已失效。")
+                    }
                     val bitmap = withContext(Dispatchers.IO) {
                         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                         val bytes = reply.value
@@ -251,7 +258,6 @@ internal fun UploadStrip(chat: ChatState, connection: VadeConnection) {
                             }
                         }.padding(start = t.spacing.space8), verticalAlignment = Alignment.CenterVertically) {
                         val thumbnail = UploadedStripThumbnail(chat, connection, staged)
-                        val bytes = staged.pending?.let { connection.attachments.previewFor(it) }
                         if (attachment.mime.startsWith("image/")) {
                             when (thumbnail) {
                                 is StripThumbnail.Ready -> Image(thumbnail.bitmap.asImageBitmap(), "服务器缩略图",
@@ -259,8 +265,12 @@ internal fun UploadStrip(chat: ChatState, connection: VadeConnection) {
                                     contentScale = ContentScale.Crop)
                                 is StripThumbnail.Unavailable -> Icon(VadeIcons.PageFile, thumbnail.text,
                                     Modifier.size(t.metrics.touchTargetMin))
-                                null -> if (bytes != null) LocalThumbnail(bytes)
+                                null -> {
+                                    val bytes = if (allowsLocalImageThumbnail(staged))
+                                        staged.pending?.let(connection.attachments::previewFor) else null
+                                    if (bytes != null) LocalThumbnail(bytes)
                                     else Icon(VadeIcons.PageFile, "图片附件", Modifier.size(t.metrics.touchTargetMin))
+                                }
                             }
                         }
                         Column(Modifier.width(t.metrics.touchTargetMin * 3).padding(horizontal = t.spacing.space8)) {
