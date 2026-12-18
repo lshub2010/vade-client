@@ -1,0 +1,346 @@
+name: WSL2 loopback capability ONLY (non-release)
+on:
+  push:
+    branches: [validation/v080-wsl2-loopback-be68619]
+    paths: [.github/workflows/windows-wsl2-loopback.yml]
+permissions: {}
+jobs:
+  capability:
+    if: >-
+      ${{
+      github.event_name == 'push'
+      && github.repository == 'lshub2010/vade-client'
+      && github.ref == 'refs/heads/validation/v080-wsl2-loopback-be68619'
+      && github.run_attempt == 1
+      && github.workflow_ref == 'lshub2010/vade-client/.github/workflows/windows-wsl2-loopback.yml@refs/heads/validation/v080-wsl2-loopback-be68619'
+      && github.workflow_sha == github.sha
+      && github.event.repository.full_name == 'lshub2010/vade-client'
+      && github.event.ref == 'refs/heads/validation/v080-wsl2-loopback-be68619'
+      && toJSON(github.event.created) == 'true'
+      && toJSON(github.event.forced) == 'false'
+      && toJSON(github.event.deleted) == 'false'
+      && github.event.before == '0000000000000000000000000000000000000000'
+      && github.event.after == github.sha
+      && github.sha != '0000000000000000000000000000000000000000'
+      }}
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - name: Isolated non-root guest loopback (never Core or release)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $test = Join-Path $env:RUNNER_TEMP ('WSLProbeSource-' + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $test | Out-Null
+          $src = @'
+          """Requires a new isolated, repo-owned windows-2025 branch push. Stdlib only."""
+          import hashlib
+          import http.client
+          import ipaddress
+          import json
+          import os
+          from pathlib import Path
+          import queue
+          import re
+          import secrets
+          import shutil
+          import ssl
+          import subprocess as sp
+          import sys
+          import tempfile
+          import threading
+          import time
+          import urllib.request
+
+          REPO = "lshub2010/vade-client"
+          REF = "refs/heads/validation/v080-wsl2-loopback-be68619"
+          WORKFLOW_REF = "lshub2010/vade-client/.github/workflows/windows-wsl2-loopback.yml@refs/heads/validation/v080-wsl2-loopback-be68619"
+          ROOT = "https://releases.ubuntu.com/noble/ubuntu-24.04.5-wsl-amd64.wsl"
+          DIGEST = "bb415d824822c4b878125729af451a5d18fb13d1cf5cbed9a7393ad64ac6039e"
+          BASE = Path(__file__).resolve().parent
+          PHASES = dict.fromkeys(("preflight", "image_sha256", "wsl2_boot", "nonroot",
+                                  "host_loopback_tls", "cleanup", "packaged_core",
+                                  "windows_pairing_rollback_ime"), "NOT_RUN")
+
+
+          class Block(Exception): pass
+
+
+          def require(condition, reason):
+              if not condition:
+                  raise Block(reason)
+
+
+          def decode(data):
+              return data.decode("utf-16" if data.startswith((b"\xff\xfe", b"\xfe\xff")) else
+                                 "utf-16-le" if b"\0" in data else "utf-8", "replace").strip()
+
+
+          def download(to):
+              class NoRedirect(urllib.request.HTTPRedirectHandler):
+                  def redirect_request(self, *args, **kwargs): return None
+              direct = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+              h = hashlib.sha256()
+              count = 0
+              with direct.open(ROOT, timeout=30) as r, to.open("xb") as f:
+                  require(r.status == 200 and r.geturl() == ROOT, "image source refused")
+                  while chunk := r.read(1024*1024):
+                      count += len(chunk)
+                      require(count <= 600*1024*1024, "image size limit")
+                      h.update(chunk)
+                      f.write(chunk)
+              require(h.hexdigest() == DIGEST, "image digest mismatch")
+
+
+          def verify_tls(port, ca, marker):
+              require(type(port) is int and 1024 <= port <= 65535 and re.fullmatch(r"[0-9a-f]{32}", marker),
+                      "invalid guest identity")
+              def fetch(ctx):
+                  client = http.client.HTTPSConnection("127.0.0.1", port, timeout=3, context=ctx)
+                  try:
+                      client.request("GET", "/probe")
+                      r = client.getresponse()
+                      return r.status == 200 and r.read(33) == marker.encode("ascii")
+                  finally:
+                      client.close()
+              # No global trust store is consulted or changed. The first initially empty
+              # trust pool must specifically fail chain validation, not just time out.
+              untrusted = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+              for i in range(15):
+                  try:
+                      fetch(untrusted)
+                      raise Block("untrusted probe certificate was accepted")
+                  except ssl.SSLCertVerificationError as e:
+                      require(e.verify_code in {18, 19, 20, 21}, "unexpected untrusted TLS error")
+                      break
+                  except (ConnectionRefusedError, TimeoutError):
+                      if i == 14: raise Block("guest loopback unreachable")
+                      time.sleep(0.5)
+              trusted = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+              trusted.minimum_version = ssl.TLSVersion.TLSv1_2
+              trusted.load_verify_locations(cadata=ca)
+              require(fetch(trusted), "wrong probe HTTP response")
+
+
+          def authorized_push(ev, event):
+              sha = ev.get("GITHUB_SHA", "")
+              repository = event.get("repository")
+              return (
+                  ev.get("GITHUB_ACTIONS") == "true"
+                  and ev.get("GITHUB_REPOSITORY") == REPO
+                  and ev.get("GITHUB_REF") == REF
+                  and ev.get("GITHUB_EVENT_NAME") == "push"
+                  and ev.get("GITHUB_RUN_ATTEMPT") == "1"
+                  and ev.get("GITHUB_WORKFLOW_REF") == WORKFLOW_REF
+                  and re.fullmatch(r"[0-9a-f]{40}", sha) is not None
+                  and sha != "0" * 40
+                  and ev.get("GITHUB_WORKFLOW_SHA") == sha
+                  and isinstance(repository, dict)
+                  and repository.get("full_name") == REPO
+                  and event.get("ref") == REF
+                  and event.get("created") is True
+                  and event.get("forced") is False
+                  and event.get("deleted") is False
+                  and event.get("before") == "0" * 40
+                  and event.get("after") == sha
+              )
+
+
+          def main():
+              ev = os.environ
+              require(sys.platform == "win32" and ev.get("RUNNER_ENVIRONMENT") == "github-hosted"
+                      and ev.get("RUNNER_OS") == "Windows" and ev.get("RUNNER_ARCH") == "X64"
+                      and sys.getwindowsversion().build == 26100
+                      and sys.getwindowsversion().product_type == 3, "unsupported runner (NOT_RUN)")
+              with Path(ev["GITHUB_EVENT_PATH"]).open("rb") as body:
+                  payload = body.read(25*1024*1024+1)
+              require(len(payload) <= 25*1024*1024, "oversize push payload")
+              event = json.loads(payload)
+              require(isinstance(event, dict) and authorized_push(ev, event),
+                      "not the authorized one-time branch creation (NOT_RUN)")
+              PHASES["preflight"] = "BLOCKED"
+              require(not (Path.home()/".wslconfig").exists(), "unknown host WSL override")
+              # No GitHub, tool, secret, proxy or ambient WSLENV forwarding to children.
+              env = {k: ev[k] for k in ("SystemRoot","SystemDrive","COMSPEC","LocalAppData","USERPROFILE",
+                                         "TEMP","TMP","PATH","ProgramFiles","ProgramData") if k in ev}
+              win = Path(env["SystemRoot"])/"System32"
+              wsl = str(win/"wsl.exe")
+              pwsh = str(win/"WindowsPowerShell"/"v1.0"/"powershell.exe")
+              def run(*args, timeout=35, check=True):
+                  p = sp.run(args, env=env, stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.STDOUT, timeout=timeout)
+                  if check and p.returncode:
+                      # Preserve useful sanitized WSL/HRESULT signatures, not unbounded logs.
+                      codes = sorted(set(re.findall(r"0x[0-9A-Fa-f]{8}|(?:HCS|WSL|ERROR)_[A-Z0-9_]{3,75}",
+                                                    decode(p.stdout), re.I)))
+                      raise Block("command exit %d %s" % (p.returncode, ",".join(codes)[:160]))
+                  return p
+              def powershell(script):
+                  return decode(run(pwsh,"-NoProfile","-NonInteractive","-Command",
+                                    "$ErrorActionPreference='Stop';"+script).stdout)
+              version = decode(run(wsl, "--version").stdout)
+              require(re.search(r"\b\d+\.\d+\.\d+", version), "no WSL version")
+              run(wsl, "--status")
+              inventory = run(wsl, "--list", "--verbose", check=False)
+              require(not inventory.returncode or "no installed distributions" in decode(inventory.stdout).lower(),
+                      "unable to inventory WSL distributions")
+              root = Path(env["LocalAppData"])
+              require(root.drive.lower() == "c:" and root.is_absolute(), "require C: local temp for VHD")
+              require(powershell("(Get-Volume -DriveLetter C).FileSystemType") == "NTFS", "NTFS required")
+              require(powershell("(Get-WindowsOptionalFeature -Online -FeatureName VirtualMachinePlatform).State") ==
+                      "Enabled", "virtual machine platform not already enabled")
+              PHASES["preflight"] = "PASS"
+              name = "VadeProbe-" + secrets.token_hex(8)
+              require(name.lower() not in decode(inventory.stdout).lower(), "distro name collision")
+              td = Path(tempfile.mkdtemp(prefix="VadeWSLProbe-", dir=root))
+              imported = import_attempted = False
+              child = None
+              try:
+                  image = td/"ubuntu-rootfs.tar"
+                  PHASES["image_sha256"] = "BLOCKED"
+                  download(image)
+                  PHASES["image_sha256"] = "PASS"
+                  PHASES["wsl2_boot"] = "BLOCKED"
+                  import_attempted = True
+                  run(wsl,"--import",name,str(td/"guest"),str(image),"--version","2",timeout=300)
+                  imported = True
+                  q = decode(run(wsl,"--list","--verbose").stdout)
+                  require(re.search(r"(?im)^\s*\*?\s*"+re.escape(name)+r"\s+\S+\s+2\s*$", q),
+                          "isolated distro not listed as WSL2")
+                  # --user nobody uses the stock distribution account, never starts the
+                  # probe as root or creates users; --cd avoids host-mounted cwd.
+                  prefix = [wsl,"--distribution",name,"--user","nobody","--cd","/tmp","--exec"]
+                  release = decode(run(*prefix, "/usr/bin/uname","-r").stdout)
+                  require("microsoft" in release.lower() and "wsl2" in release.lower(), "guest WSL2 kernel missing")
+                  PHASES["wsl2_boot"] = "PASS"
+                  PHASES["nonroot"] = "BLOCKED"
+                  uid = decode(run(*prefix,"/usr/bin/id","-u").stdout)
+                  require(uid.isdecimal() and int(uid) > 0, "expected ordinary guest user")
+                  require(decode(run(*prefix,"/usr/bin/uname","-m").stdout) == "x86_64", "wrong guest arch")
+                  osrelease=decode(run(*prefix,"/usr/bin/cat","/etc/os-release").stdout)
+                  require(re.search(r'(?m)^ID="?ubuntu"?$', osrelease) and
+                          re.search(r'(?m)^VERSION_ID="24\.04"$', osrelease), "wrong Ubuntu release")
+                  PHASES["nonroot"] = "PASS"
+                  PHASES["host_loopback_tls"] = "BLOCKED"
+                  child=sp.Popen([*prefix,"/usr/bin/python3","-I","-"],env=env,stdin=sp.PIPE,
+                                 stdout=sp.PIPE,stderr=sp.DEVNULL)
+                  child.stdin.write((BASE/"guest.py").read_bytes())
+                  child.stdin.close()
+                  replies=queue.Queue(maxsize=1)
+                  threading.Thread(target=lambda: replies.put(child.stdout.readline(8193)),daemon=True).start()
+                  response=replies.get(timeout=30)
+                  require(0 < len(response) < 8193, "guest TLS fixture not ready")
+                  data=json.loads(response)
+                  require(data["uid"]==int(uid) and data["kernel"]==release and data["machine"]=="x86_64",
+                          "guest TLS fixture identity mismatch")
+                  port = data["port"]
+                  require(type(port) is int and 1024 <= port <= 65535, "unexpected port")
+                  verify_tls(port,data["ca"],data["marker"])
+                  # No non-loopback Windows listener allowed; absent/hidden listeners do
+                  # not provide evidence of confinement, either. Return only PASS/NOT_RUN.
+                  addrs = powershell(f"@(Get-NetTCPConnection -State Listen -LocalPort {port}).LocalAddress").splitlines()
+                  require(addrs and all(ipaddress.ip_address(a.strip()).is_loopback for a in addrs),
+                          "Windows loopback-only listener not observable")
+                  PHASES["host_loopback_tls"]="PASS"
+              finally:
+                  # Never terminate/unregister a pre-existing distro. A failed import can leave
+                  # partial registration: do not delete that VHD manually; managed VM teardown.
+                  PHASES["cleanup"] = "BLOCKED"
+                  if imported:
+                      try: run(wsl,"--terminate",name)
+                      finally: run(wsl,"--unregister",name)
+                  if child is not None and child.poll() is None:
+                      child.kill()
+                      child.wait(timeout=8)
+                  if imported or not import_attempted:
+                      shutil.rmtree(td)
+                      PHASES["cleanup"]="PASS"
+                  else:
+                      PHASES["cleanup"]="DEFERRED_TO_DISPOSABLE_VM"
+
+
+          if __name__=="__main__":
+              try:
+                  main()
+              except Exception as e:
+                  print("BLOCKED:", str(e) if isinstance(e,Block) else type(e).__name__)
+                  sys.exit(1)
+              finally:
+                  print(json.dumps(PHASES,sort_keys=True))
+          '@
+          $src = $src.Replace([string][char]13, '') + [char]10
+          $dest = Join-Path $test 'probe.py'
+          [IO.File]::WriteAllText($dest, $src, [Text.UTF8Encoding]::new($false))
+          if ((Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash -ine '39f67846ca4b697bb0fbe6216dca1bb7bfc83cbd7e64f6c0a90c6629e6e14d84') { throw 'probe text integrity mismatch' }
+          $src = @'
+          """Benign per-job loopback TLS fixture, NOT Core. No app data/third-party libraries."""
+          import http.server
+          import json
+          import os
+          import pathlib
+          import platform
+          import secrets
+          import ssl
+          import subprocess
+          import tempfile
+
+
+          def serve():
+              if os.getuid() == 0:
+                  raise RuntimeError("non-root required")
+              os.umask(0o077)
+              os.environ.update(PATH="/usr/bin:/bin", HOME="/tmp")
+              with tempfile.TemporaryDirectory(prefix="vade-probe-", dir="/tmp") as private:
+                  base = pathlib.Path(private)
+                  if base.stat().st_mode & 0o077:
+                      raise RuntimeError("private guest directory required")
+                  def openssl(*args):
+                      subprocess.run(["/usr/bin/openssl", *args], cwd=private, check=True,
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL, timeout=12)
+                  openssl("req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+                          "-nodes", "-x509", "-days", "1", "-subj", "/CN=Vade transient probe CA",
+                          "-addext", "basicConstraints=critical,CA:TRUE,pathlen:0",
+                          "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+                          "-keyout", "ca.key", "-out", "ca.pem")
+                  openssl("req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+                          "-nodes", "-subj", "/CN=probe", "-keyout", "leaf.key", "-out", "leaf.csr")
+                  (base / "ext").write_text("basicConstraints=critical,CA:FALSE\n"
+                          "keyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\n"
+                          "subjectAltName=IP:127.0.0.1\nsubjectKeyIdentifier=hash\n"
+                          "authorityKeyIdentifier=keyid:always\n", encoding="ascii")
+                  openssl("x509", "-req", "-in", "leaf.csr", "-CA", "ca.pem", "-CAkey", "ca.key",
+                          "-CAcreateserial", "-days", "1", "-extfile", "ext", "-out", "leaf.pem")
+                  ident = secrets.token_hex(16)
+                  class Check(http.server.BaseHTTPRequestHandler):
+                      def log_message(self, *args): pass
+                      def do_GET(self):
+                          if self.path != "/probe":
+                              self.send_error(404)
+                              return
+                          body = ident.encode("ascii")
+                          self.send_response(200)
+                          self.send_header("Content-Length", str(len(body)))
+                          self.end_headers()
+                          self.wfile.write(body)
+                  # Never bind other interfaces. Address and CA travel on the WSL process's
+                  # stdout, not through the socket to be authenticated. No private key leaves.
+                  with http.server.HTTPServer(("127.0.0.1", 0), Check) as s:
+                      ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                      ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+                      ctx.load_cert_chain(base / "leaf.pem", base / "leaf.key")
+                      s.socket = ctx.wrap_socket(s.socket, server_side=True)
+                      print(json.dumps(dict(port=s.server_port, ca=(base / "ca.pem").read_text(),
+                                            marker=ident, uid=os.getuid(), machine=platform.machine(),
+                                            kernel=platform.release())), flush=True)
+                      s.serve_forever()
+
+
+          if __name__ == "__main__":
+              serve()
+          '@
+          $src = $src.Replace([string][char]13, '') + [char]10
+          $dest = Join-Path $test 'guest.py'
+          [IO.File]::WriteAllText($dest, $src, [Text.UTF8Encoding]::new($false))
+          if ((Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash -ine '63a4dd885076f713b200f83b72bb2e12c19bf3870864c2d75e88b52aee9bfc0d') { throw 'probe text integrity mismatch' }
+          python -I -B (Join-Path $test 'probe.py')
+          exit $LASTEXITCODE
