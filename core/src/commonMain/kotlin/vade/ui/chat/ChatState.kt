@@ -281,9 +281,15 @@ class ChatState(
     /** Tool cards the reader expanded by hand (D94: only success starts collapsed). */
     private val opened = mutableStateListOf<String>()
 
-    /** Non-null while the fullscreen image preview is up. Images only — files get `null`. */
-    var preview by mutableStateOf<ContentPart.Image?>(null)
-        private set
+    private data class PreviewSelection(val image: ContentPart.Image, val originMessageId: String?)
+    private var previewSelection by mutableStateOf<PreviewSelection?>(null)
+
+    /** Images only; preserving the actual clicked message avoids aliasing deduped blobs. */
+    var preview: ContentPart.Image?
+        get() = previewSelection?.image
+        private set(image) { previewSelection = image?.let { PreviewSelection(it, null) } }
+
+    val previewOriginMessageId: String? get() = previewSelection?.originMessageId
 
     /** 「已停止 · 已生成 N 字」 — a status line, not an error (FR-8.35). */
     var lastNotice by mutableStateOf<String?>(null)
@@ -2904,6 +2910,11 @@ class ChatState(
 
     fun openPreview(image: ContentPart.Image) {
         preview = image
+    }
+
+    fun openMessagePreview(messageId: String, image: ContentPart.Image) {
+        if (isDisposed) return
+        previewSelection = PreviewSelection(image, messageId)
     }
 
     fun closePreview() {

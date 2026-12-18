@@ -161,7 +161,7 @@ fun ChatPage(
                             is ChatRowNode.Item -> {
                                 val message = (node.item as? ChatItem.Message)?.message
                                 if (message == null) {
-                                    ChatItemRow(state = state, item = node.item, onOpenImage = state::openPreview)
+                                    ChatItemRow(state = state, item = node.item, onOpenImage = state::openMessagePreview)
                                 } else {
                                     val id = message.id
                                     DisposableEffect(id) { onDispose { rowOffsets.remove(id) } }
@@ -193,7 +193,7 @@ fun ChatPage(
                                             }
                                         }
                                         ChatItemRow(
-                                            state = state, item = node.item, onOpenImage = state::openPreview,
+                                            state = state, item = node.item, onOpenImage = state::openMessagePreview,
                                             onQuote = { state.quote(id) },
                                         )
                                     }
@@ -243,8 +243,9 @@ fun ChatPage(
 
         // 图片查看：页面级覆盖层（不是平台窗口）。
         state.preview?.let { image ->
-            val ownedRow = state.messages.singleOrNull { !it.incompleteProjection && image in it.parts }
-            val thumbnail = ownedRow?.let { storedImageThumbnail(state, it.id, image) }
+            // Bind the overlay to the exact row the user opened, not whichever
+            // of several messages happened to reuse this stored blob.
+            val thumbnail = state.previewOriginMessageId?.let { storedImageThumbnail(state, it, image) }
             ChatImagePreview(image = image, onClose = state::closePreview, serverThumbnail = thumbnail)
         }
 

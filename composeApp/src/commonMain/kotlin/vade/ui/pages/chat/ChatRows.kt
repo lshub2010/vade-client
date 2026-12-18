@@ -112,7 +112,7 @@ import vade.ui.icon.VadeIcons
 internal fun ChatItemRow(
     state: ChatState,
     item: ChatItem,
-    onOpenImage: (ContentPart.Image) -> Unit,
+    onOpenImage: (String, ContentPart.Image) -> Unit,
     onQuote: (String) -> Unit = {},
 ) {
     when (item) {
@@ -134,7 +134,7 @@ internal fun ChatItemRow(
 internal fun MessageRow(
     state: ChatState,
     message: ChatMessage,
-    onOpenImage: (ContentPart.Image) -> Unit,
+    onOpenImage: (String, ContentPart.Image) -> Unit,
     onQuote: (String) -> Unit = {},
 ) {
     when {
@@ -158,7 +158,7 @@ internal fun MessageRow(
 internal fun UserMessageRow(
     state: ChatState,
     message: ChatMessage,
-    onOpenImage: (ContentPart.Image) -> Unit,
+    onOpenImage: (String, ContentPart.Image) -> Unit,
     onQuote: (String) -> Unit = {},
 ) {
     val colors = VadeDesign.colors
@@ -180,7 +180,8 @@ internal fun UserMessageRow(
                     Column(Modifier.width(196.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         when (part) {
                             is ContentPart.Image -> ImageAttachmentCard(
-                                part, onOpenImage, serverThumbnail = storedImageThumbnail(state, message.id, part),
+                                part, { image -> onOpenImage(message.id, image) },
+                                serverThumbnail = storedImageThumbnail(state, message.id, part),
                             )
                             is ContentPart.File -> FileAttachmentCard(part)
                             is ContentPart.Text -> Unit

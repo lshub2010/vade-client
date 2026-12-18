@@ -12,16 +12,26 @@ import vade.ui.app.LocalWorkspaceImageSource
 import vade.ui.app.WorkspaceImageDownloadRoute
 import vade.ui.app.canonicalServerThumbnailDimensions
 import vade.ui.app.storedImage
+import vade.ui.chat.ChatMessage
 import vade.ui.chat.ChatRole
 import vade.ui.chat.ChatState
 import vade.ui.chat.ContentPart
 
 private val persistedId = Regex("[0-9a-f]{32}")
-private data class BoundThumbnail(val owner: WorkspaceImageDownloadRoute, val bitmap: ImageBitmap)
+internal sealed interface ServerThumbnail {
+    data class Ready(val bitmap: ImageBitmap) : ServerThumbnail
+    data object Unavailable : ServerThumbnail
+}
+private data class BoundThumbnail(val owner: WorkspaceImageDownloadRoute, val thumbnail: ServerThumbnail)
+
+internal fun containsExactSentImage(rows: List<ChatMessage>, messageId: String, part: ContentPart.Image): Boolean =
+    persistedId.matches(messageId) && rows.any {
+        it.id == messageId && it.role == ChatRole.User && !it.incompleteProjection && part in it.parts
+    }
 
 /** Render fallback only for a server-backed history row and still-current paired data source. */
 @Composable
-internal fun storedImageThumbnail(state: ChatState, messageId: String, part: ContentPart.Image): ImageBitmap? {
+internal fun storedImageThumbnail(state: ChatState, messageId: String, part: ContentPart.Image): ServerThumbnail? {
     val source = LocalWorkspaceImageSource.current ?: return null
     val image = part.storedImage() ?: return null
     if (!state.isRealSource || !persistedId.matches(messageId)) return null
@@ -31,21 +41,27 @@ internal fun storedImageThumbnail(state: ChatState, messageId: String, part: Con
     val route = remember(source, client, socket, state, messageId, part) {
         source.platform.bind(source.session)
     } ?: return null
-    fun displayed() = !state.isDisposed && state.messages.any {
-        it.id == messageId && it.role == ChatRole.User && !it.incompleteProjection && part in it.parts
-    }
+    fun displayed() = !state.isDisposed && containsExactSentImage(state.messages, messageId, part)
     val result by produceState<BoundThumbnail?>(null, route, state, messageId, part) {
         value = null
         if (!displayed() || !route.isCurrent()) return@produceState
+        fun unavailable() {
+            if (displayed() && route.isCurrent()) value = BoundThumbnail(route, ServerThumbnail.Unavailable)
+        }
         try {
-            val bytes = route.thumbnail(image, ::displayed) ?: return@produceState
+            val bytes = route.thumbnail(image, ::displayed) ?: run { unavailable(); return@produceState }
             try {
                 if (displayed() && route.isCurrent()) {
-                    val expected = canonicalServerThumbnailDimensions(bytes) ?: return@produceState
-                    if (expected.first > part.width || expected.second > part.height) return@produceState
+                    val expected = canonicalServerThumbnailDimensions(bytes)
+                    if (expected == null || expected.first > part.width || expected.second > part.height) {
+                        unavailable()
+                        return@produceState
+                    }
                     val decoded = bytes.decodeToImageBitmap()
-                    if (decoded.width == expected.first && decoded.height == expected.second &&
-                        displayed() && route.isCurrent()) value = BoundThumbnail(route, decoded)
+                    if (decoded.width == expected.first && decoded.height == expected.second) {
+                        if (displayed() && route.isCurrent()) value =
+                            BoundThumbnail(route, ServerThumbnail.Ready(decoded))
+                    } else unavailable()
                 }
             } finally {
                 bytes.fill(0)
@@ -54,8 +70,8 @@ internal fun storedImageThumbnail(state: ChatState, messageId: String, part: Con
             throw cancelled
         } catch (_: Exception) {
             // An absent, malformed or denied thumbnail keeps the normal type icon.
-            value = null
+            unavailable()
         }
     }
-    return result?.takeIf { it.owner === route && displayed() && route.isCurrent() }?.bitmap
+    return result?.takeIf { it.owner === route && displayed() && route.isCurrent() }?.thumbnail
 }

@@ -41,3 +41,11 @@ ownership check and link run in the same event callback. This is not a
 filesystem-directory-handle guarantee against simultaneous external path
 replacement or a guarantee that a remote socket cannot change immediately
 after its final check.
+
+History previews are bound to the actual clicked post even when several
+posts refer to the same deduplicated blob. If that post or the trusted session
+disappears, another row cannot act as its substitute. If the server thumbnail
+fails, a still-loaded normalized local preview is expressly marked as local;
+without such a preview the card and overlay show the attachment type icon.
+The server-artifact path described here starts after submission. Reopened
+unsent drafts do not fetch bytes or inherit an old preview grant.

@@ -29,7 +29,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import vade.ui.chat.COMPRESSED_NOTE
@@ -60,11 +59,11 @@ internal fun ImageAttachmentCard(
     image: ContentPart.Image,
     onOpen: (ContentPart.Image) -> Unit,
     modifier: Modifier = Modifier,
-    serverThumbnail: ImageBitmap? = null,
+    serverThumbnail: ServerThumbnail? = null,
 ) {
     val colors = VadeDesign.colors
     val interaction = remember { MutableInteractionSource() }
-    val bitmap = serverThumbnail ?: previewImage(image.fileId)
+    val bitmap = (serverThumbnail as? ServerThumbnail.Ready)?.bitmap ?: previewImage(image.fileId)
     val demo = LocalWorkspaceImages.current == null
     val ratio = if (image.width > 0 && image.height > 0) {
         image.width.toFloat() / image.height.toFloat()
@@ -91,7 +90,12 @@ internal fun ImageAttachmentCard(
                 else -> VadeIcon(VadeIcons.PageFile, image.mime, size = 28.dp, tint = colors.textSecondary)
             }
             ChatPill(
-                text = if (demo || bitmap != null) "查看" else "此端暂无预览",
+                text = when {
+                    serverThumbnail is ServerThumbnail.Unavailable && bitmap != null -> "本机预览"
+                    demo || bitmap != null -> "查看"
+                    serverThumbnail is ServerThumbnail.Unavailable -> "服务器缩略图不可用"
+                    else -> "此端暂无预览"
+                },
                 color = colors.onSurface,
                 modifier = Modifier.padding(6.dp),
             )
@@ -283,7 +287,7 @@ internal fun ChatImagePreview(
     image: ContentPart.Image,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
-    serverThumbnail: ImageBitmap? = null,
+    serverThumbnail: ServerThumbnail? = null,
 ) {
     val colors = VadeDesign.colors
     val ratio = if (image.width > 0 && image.height > 0) {
@@ -337,13 +341,20 @@ internal fun ChatImagePreview(
                 }
             }
             Spacer(Modifier.height(VadeDesign.spacing.space12))
-            val bitmap = serverThumbnail ?: previewImage(image.fileId)
+            val bitmap = (serverThumbnail as? ServerThumbnail.Ready)?.bitmap ?: previewImage(image.fileId)
             val preview = Modifier.fillMaxWidth().heightIn(max = 560.dp).aspectRatio(ratio)
                 .clip(RoundedCornerShape(VadeDesign.radii.lg))
             when {
                 bitmap != null -> Image(bitmap, image.name, preview, contentScale = ContentScale.Fit)
                 LocalWorkspaceImages.current == null -> MockImage(preview)
-                else -> DsText("此端暂无预览", color = colors.textSecondary)
+                else -> {
+                    VadeIcon(VadeIcons.PageFile, image.mime, size = 28.dp, tint = colors.textSecondary)
+                    DsText(if (serverThumbnail is ServerThumbnail.Unavailable) "服务器缩略图不可用" else "此端暂无预览",
+                        color = colors.textSecondary)
+                }
+            }
+            if (serverThumbnail is ServerThumbnail.Unavailable && bitmap != null) {
+                DsText("仅显示本机已载入的压缩预览", color = colors.textSecondary)
             }
             Spacer(Modifier.height(VadeDesign.spacing.space8))
             DsText(
