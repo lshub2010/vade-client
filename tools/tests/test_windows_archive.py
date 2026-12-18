@@ -28,6 +28,9 @@ class WindowsArchiveTest(unittest.TestCase):
             "vade-ui.exe", "app/vade-ui.cfg", "app/client.jar", "runtime/lib/modules",
             "runtime/bin/server/jvm.dll", "runtime/legal/NOTICE", "app/.jpackage.xml",
         )}
+        self.files["runtime/release"] = b'JAVA_VERSION="21"\nMODULES="java.desktop jdk.accessibility"\n'
+        for name in windows.BRIDGE_DLLS:
+            self.files[name] = b"MZ" + bytes(58) + b"\x40\0\0\0PE\0\0\x64\x86"
         for name, data in self.files.items():
             target = self.app / name
             target.parent.mkdir(exist_ok=True, parents=True)
@@ -79,6 +82,19 @@ class WindowsArchiveTest(unittest.TestCase):
                     self.write(members.items())
                     with self.assertRaises(ValueError):
                         self.verify()
+
+    def test_matching_zip_without_the_required_windows_accessibility_runtime_is_rejected(self):
+        release = "runtime/release"
+        for name, data in (
+            (release, b'MODULES="java.desktop jdk.accessibility.example"\n'),
+            *[(name, self.files[name][:-2] + b"\x4c\x01") for name in windows.BRIDGE_DLLS],
+        ):
+            with self.subTest(name=name):
+                (self.app / name).write_bytes(data)
+                self.write((self.files | {name: data}).items())
+                with self.assertRaises(ValueError):
+                    self.verify()
+                (self.app / name).write_bytes(self.files[name])
 
     def test_case_changes_unexpected_files_and_alias_duplicates(self):
         for name in ("other", "other/", r"app\client.jar", "app/CLIENT.jar", "app//client.jar"):

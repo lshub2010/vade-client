@@ -372,6 +372,8 @@ compose.desktop {
             targetFormats(TargetFormat.Msi)
             // Authentication, TLS and JNA must also work in the trimmed jpackage runtime.
             modules("jdk.crypto.ec", "jdk.unsupported", "java.naming", "java.security.jgss")
+            // Compose's Windows screen-reader integration uses Java Access Bridge.
+            if (System.getProperty("os.name").startsWith("Windows")) modules("jdk.accessibility")
             packageName = "vade-ui"
             // jpackage product version must be numeric x.y.z — the `-alpha.N` pre-release
             // suffix is not representable, so it is DERIVED from the single source below,
