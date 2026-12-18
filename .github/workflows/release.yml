@@ -340,6 +340,8 @@ jobs:
 
           $msi = "composeApp/build/compose/binaries/main/msi/vade-ui-$appver.msi"
           if (Test-Path $msi) {
+            python tools/check_msi_start_menu.py $msi
+            if ($LASTEXITCODE -ne 0) { throw "MSI 缺少指向正常启动器的开始菜单快捷方式" }
             Copy-Item $msi "out/vade-ui-$ver-windows-x64.msi"
           } else { throw "MSI 缺失：$msi" }
 
