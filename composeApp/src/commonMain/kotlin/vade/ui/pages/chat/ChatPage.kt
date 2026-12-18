@@ -243,7 +243,9 @@ fun ChatPage(
 
         // 图片查看：页面级覆盖层（不是平台窗口）。
         state.preview?.let { image ->
-            ChatImagePreview(image = image, onClose = state::closePreview)
+            val ownedRow = state.messages.singleOrNull { !it.incompleteProjection && image in it.parts }
+            val thumbnail = ownedRow?.let { storedImageThumbnail(state, it.id, image) }
+            ChatImagePreview(image = image, onClose = state::closePreview, serverThumbnail = thumbnail)
         }
 
         // 问答卡：本页层叠的最后一层（预览之上）。

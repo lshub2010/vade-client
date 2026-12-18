@@ -34,6 +34,7 @@ internal interface WorkspaceImageDownloader {
 
 internal interface WorkspaceImageDownloadRoute {
     fun isCurrent(): Boolean
+    suspend fun thumbnail(image: WorkspaceStoredImage, current: () -> Boolean): ByteArray? = null
     suspend fun read(image: WorkspaceStoredImage, current: () -> Boolean): ByteArray
     suspend fun save(image: WorkspaceStoredImage, bytes: ByteArray, current: () -> Boolean): StoredImageSaveResult
 }

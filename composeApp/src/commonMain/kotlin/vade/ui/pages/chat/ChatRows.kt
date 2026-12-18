@@ -179,7 +179,9 @@ internal fun UserMessageRow(
                 attachments.forEach { part ->
                     Column(Modifier.width(196.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         when (part) {
-                            is ContentPart.Image -> ImageAttachmentCard(part, onOpenImage)
+                            is ContentPart.Image -> ImageAttachmentCard(
+                                part, onOpenImage, serverThumbnail = storedImageThumbnail(state, message.id, part),
+                            )
                             is ContentPart.File -> FileAttachmentCard(part)
                             is ContentPart.Text -> Unit
                         }

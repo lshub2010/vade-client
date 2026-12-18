@@ -1,6 +1,7 @@
 package vade.ui.pages.chat
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -31,6 +32,8 @@ internal fun StoredImageDownloadButton(state: ChatState, messageId: String, part
     val scope = rememberCoroutineScope()
     var route by remember(source, state, messageId, part) { mutableStateOf<WorkspaceImageDownloadRoute?>(null) }
     var bytes by remember(source, state, messageId, part) { mutableStateOf<ByteArray?>(null) }
+    val buffer = bytes
+    DisposableEffect(buffer) { onDispose { buffer?.fill(0) } }
     var busy by remember(source, state, messageId, part) { mutableStateOf(false) }
     var notice by remember(source, state, messageId, part) { mutableStateOf<String?>(null) }
     fun displayed(): Boolean = !state.isDisposed && state.messages.any {
@@ -46,9 +49,12 @@ internal fun StoredImageDownloadButton(state: ChatState, messageId: String, part
                 if (!displayed()) throw UploadFailedException("消息已变更，请返回原会话。")
                 if (wasLoaded == null) {
                     val owner = source.platform.bind(source.session)
-                        ?: throw UploadFailedException("请使用受信任 HTTPS 和本机设备密钥连接，以下载此附件。")
+                        ?: throw UploadFailedException("当前连接不支持读取此附件，请核对登录或 Core 版本。")
                     val data = owner.read(image, ::displayed)
-                    if (!owner.isCurrent() || !displayed()) throw UploadFailedException("连接或消息已变更，未保存。")
+                    if (!owner.isCurrent() || !displayed()) {
+                        data.fill(0)
+                        throw UploadFailedException("连接或消息已变更，未保存。")
+                    }
                     route = owner
                     bytes = data
                 } else {

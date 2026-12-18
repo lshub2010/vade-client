@@ -29,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import vade.ui.chat.COMPRESSED_NOTE
@@ -50,7 +51,7 @@ private val ThumbMaxHeight = 220.dp
 
 /** FR-8.40: actual locally normalized image, or honest type fallback if not cached. */
 @Composable
-private fun previewImage(id: String) = LocalWorkspaceImages.current?.get(id)?.let { bytes ->
+internal fun previewImage(id: String) = LocalWorkspaceImages.current?.get(id)?.let { bytes ->
     remember(bytes) { runCatching { bytes.decodeToImageBitmap() }.getOrNull() }
 }
 
@@ -59,10 +60,11 @@ internal fun ImageAttachmentCard(
     image: ContentPart.Image,
     onOpen: (ContentPart.Image) -> Unit,
     modifier: Modifier = Modifier,
+    serverThumbnail: ImageBitmap? = null,
 ) {
     val colors = VadeDesign.colors
     val interaction = remember { MutableInteractionSource() }
-    val bitmap = previewImage(image.fileId)
+    val bitmap = previewImage(image.fileId) ?: serverThumbnail
     val demo = LocalWorkspaceImages.current == null
     val ratio = if (image.width > 0 && image.height > 0) {
         image.width.toFloat() / image.height.toFloat()
@@ -281,6 +283,7 @@ internal fun ChatImagePreview(
     image: ContentPart.Image,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
+    serverThumbnail: ImageBitmap? = null,
 ) {
     val colors = VadeDesign.colors
     val ratio = if (image.width > 0 && image.height > 0) {
@@ -334,7 +337,7 @@ internal fun ChatImagePreview(
                 }
             }
             Spacer(Modifier.height(VadeDesign.spacing.space12))
-            val bitmap = previewImage(image.fileId)
+            val bitmap = previewImage(image.fileId) ?: serverThumbnail
             val preview = Modifier.fillMaxWidth().heightIn(max = 560.dp).aspectRatio(ratio)
                 .clip(RoundedCornerShape(VadeDesign.radii.lg))
             when {

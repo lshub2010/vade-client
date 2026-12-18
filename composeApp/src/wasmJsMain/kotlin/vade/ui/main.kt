@@ -2,6 +2,7 @@
 
 package vade.ui
 
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
@@ -21,6 +22,7 @@ import androidx.compose.runtime.mutableStateOf
 import vade.ui.app.WorkspaceHost
 import vade.ui.app.ConnectionGate
 import vade.ui.app.EntryEndpoint
+import vade.ui.app.LocalWorkspaceImageDownloader
 import vade.ui.platform.VadeFonts
 
 /**
@@ -94,7 +96,10 @@ fun main() {
                         onDispose { setBrowserScreen("pairing") }
                     }
                     key(VadeFonts.generation) {
-                        VadeApp(realSources = sources, navigation = navigation.value)
+                        val downloads = rememberBrowserStoredImageDownloader(sources?.session)
+                        CompositionLocalProvider(LocalWorkspaceImageDownloader provides downloads) {
+                            VadeApp(realSources = sources, navigation = navigation.value)
+                        }
                     }
                 }
             }
