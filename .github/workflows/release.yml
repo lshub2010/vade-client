@@ -61,6 +61,8 @@ jobs:
     if: inputs.phase == 'candidate'
     runs-on: ubuntu-24.04
     timeout-minutes: 75
+    outputs:
+      web_sha256: ${{ steps.package_web.outputs.sha256 }}
     defaults:
       run:
         shell: bash
@@ -165,6 +167,33 @@ jobs:
         with:
           name: verified-android-noise
           path: androidApp/build/outputs/apk/debug/androidApp-debug.apk
+          if-no-files-found: error
+          retention-days: 2
+
+      # The Web toolchain embeds compiler paths. Build the exact tracked sources
+      # at the canonical Linux path used by the independent label review.
+      - name: Build and pack the production Web ZIP on Linux
+        id: package_web
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          core=$(git rev-parse HEAD:contracts/vade)
+          test "$(git -C contracts/vade rev-parse HEAD)" = "$core"
+          stage="/tmp/vade-dist-${GITHUB_SHA:0:8}"
+          mkdir -m 700 "$stage"  # never inherit an earlier build or symlink
+          mkdir "$stage/client"
+          git archive "$GITHUB_SHA" | tar -x -C "$stage/client"
+          git -C contracts/vade archive "$core" | tar -x -C "$stage/client/contracts/vade"
+          cd "$stage/client"
+          gradle :composeApp:wasmJsBrowserDistribution --no-build-cache --no-daemon --console=plain
+          python3 tools/pack_web.py composeApp/build/dist/wasmJs/productionExecutable "$RUNNER_TEMP/candidate-web.zip"
+          digest=$(sha256sum "$RUNNER_TEMP/candidate-web.zip")
+          echo "sha256=${digest%% *}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-web-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidate-web.zip
           if-no-files-found: error
           retention-days: 2
 
@@ -281,11 +310,16 @@ jobs:
       - name: 构建 MSI
         run: gradle :composeApp:packageMsi -PrequireDesktopNoise=true --console=plain --stacktrace
 
-      - name: 构建 wasm 站点
-        run: gradle :composeApp:wasmJsBrowserDistribution --console=plain --stacktrace
+      - name: Download Web ZIP from the same candidate attempt
+        uses: actions/download-artifact@v4
+        with:
+          name: verified-web-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: verified-web
 
       - name: 收集并重命名产物
         shell: pwsh
+        env:
+          WEB_SHA256: ${{ needs.android.outputs.web_sha256 }}
         run: |
           $ver = "${{ steps.ver.outputs.version }}"
           $appver = "${{ steps.ver.outputs.appver }}"
@@ -309,11 +343,8 @@ jobs:
             Copy-Item $msi "out/vade-ui-$ver-windows-x64.msi"
           } else { throw "MSI 缺失：$msi" }
 
-          $wasmDir = "composeApp/build/dist/wasmJs/productionExecutable"
-          if ((Test-Path "$wasmDir/index.html") -and (Get-ChildItem $wasmDir -Recurse -Filter '*.wasm')) {
-            python tools/pack_web.py "$wasmDir" "out/vade-ui-$ver-web.zip"
-            if ($LASTEXITCODE -ne 0) { throw "Web ZIP 布局或内容检查失败" }
-          } else { throw "生产 Wasm 站点缺失" }
+          python tools/receive_candidate_web.py "verified-web/candidate-web.zip" "out/vade-ui-$ver-web.zip" "$env:WEB_SHA256"
+          if ($LASTEXITCODE -ne 0) { throw "本轮 Web 候选包校验失败" }
 
       - name: Record candidate provenance
         shell: bash
