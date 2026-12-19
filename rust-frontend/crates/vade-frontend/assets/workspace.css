@@ -27,23 +27,61 @@
   --vade-sky-shadow: #edf0f7;
   --vade-pane: #fbfcfe;
 }
+/* CSS chooses the system palette before the app loads (and on live OS changes).
+   Explicit device choices override only content colors; the OS still owns high contrast. */
+:root {
+  --vade-night-canvas: #191d24;
+  --vade-night-panel: #22272f;
+  --vade-night-raised: #2a323f;
+  --vade-night-line: #48525f;
+  --vade-night-ink: #f3f5f8;
+  --vade-night-muted: #bec8d6;
+  --vade-night-accent: #b4d2fc;
+  --vade-night-accent-fill: #2e4058;
+  --vade-night-online: #a3e4bd;
+  --vade-night-danger: #ffb0b6;
+  --vade-night-selection: #1a2433;
+  --vade-night-selection-ink: #dceaff;
+  --vade-night-sky-light: #243347;
+  --vade-night-sky-shadow: #202635;
+  --vade-night-pane: #21262f;
+ }
+:root:has([data-vade-appearance="light"]) { color-scheme: light; }
+:root:has([data-vade-appearance="dark"]) {
+  color-scheme: dark;
+  --vade-canvas: var(--vade-night-canvas);
+  --vade-panel: var(--vade-night-panel);
+  --vade-raised: var(--vade-night-raised);
+  --vade-line: var(--vade-night-line);
+  --vade-ink: var(--vade-night-ink);
+  --vade-muted: var(--vade-night-muted);
+  --vade-accent: var(--vade-night-accent);
+  --vade-accent-fill: var(--vade-night-accent-fill);
+  --vade-online: var(--vade-night-online);
+  --vade-danger: var(--vade-night-danger);
+  --vade-selection: var(--vade-night-selection);
+  --vade-selection-ink: var(--vade-night-selection-ink);
+  --vade-sky-light: var(--vade-night-sky-light);
+  --vade-sky-shadow: var(--vade-night-sky-shadow);
+  --vade-pane: var(--vade-night-pane);
+ }
 @media (prefers-color-scheme: dark) {
-  :root {
-    --vade-canvas: #191d24;
-    --vade-panel: #22272f;
-    --vade-raised: #2a323f;
-    --vade-line: #48525f;
-    --vade-ink: #f3f5f8;
-    --vade-muted: #bec8d6;
-    --vade-accent: #b4d2fc;
-    --vade-accent-fill: #2e4058;
-    --vade-online: #a3e4bd;
-    --vade-danger: #ffb0b6;
-    --vade-selection: #1a2433;
-    --vade-selection-ink: #dceaff;
-    --vade-sky-light: #243347;
-    --vade-sky-shadow: #202635;
-    --vade-pane: #21262f;
+  :root:not(:has([data-vade-appearance="light"])) {
+    --vade-canvas: var(--vade-night-canvas);
+    --vade-panel: var(--vade-night-panel);
+    --vade-raised: var(--vade-night-raised);
+    --vade-line: var(--vade-night-line);
+    --vade-ink: var(--vade-night-ink);
+    --vade-muted: var(--vade-night-muted);
+    --vade-accent: var(--vade-night-accent);
+    --vade-accent-fill: var(--vade-night-accent-fill);
+    --vade-online: var(--vade-night-online);
+    --vade-danger: var(--vade-night-danger);
+    --vade-selection: var(--vade-night-selection);
+    --vade-selection-ink: var(--vade-night-selection-ink);
+    --vade-sky-light: var(--vade-night-sky-light);
+    --vade-sky-shadow: var(--vade-night-sky-shadow);
+    --vade-pane: var(--vade-night-pane);
   }
 }
 *, *::before, *::after { box-sizing: border-box; }
@@ -282,6 +320,20 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   background: var(--vade-frost-paint, var(--vade-panel)); padding: clamp(1rem, 3vw, 1.5rem);
 }
 .vade-connection-card h2 { margin: .25rem 0 .45rem; line-height: 1.25; }
+
+.vade-native-connection { display: block; }
+.vade-native-connection-status {
+  display: inline-flex; border-radius: 999px; padding: .3rem .6rem;
+  color: var(--vade-muted); font-size: .78rem; line-height: 1.25;
+}
+.vade-native-connection > h2 { margin-block: .75rem .45rem; }
+.vade-native-connection p { margin: 0; color: var(--vade-muted); }
+.vade-native-connection-next { margin-block-start: 1rem; padding-block-start: 1rem; border-block-start: 1px solid var(--vade-line); }
+.vade-native-connection-next h3 { margin: 0 0 .3rem; font-size: 1rem; }
+.vade-native-connection-links { display: flex; flex-wrap: wrap; gap: .45rem; margin-block-start: .8rem; }
+.vade-native-connection-links > .vade-button {
+  display: inline-flex; align-items: center; max-inline-size: 100%; text-decoration: none; color: var(--vade-ink);
+}
 .vade-connect-form { display: flex; flex-direction: column; align-items: flex-start; gap: .55rem; }
 .vade-connect-form input {
   inline-size: min(100%, 25rem);
@@ -318,4 +370,30 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 @media (forced-colors: active) {
   .vade-header { border-block-end: 1px solid CanvasText; }
   .vade-rail-toggle, .vade-field { border-color: ButtonText; }
+}
+
+/* Local preferences are accessible offline, using native radio and disclosure semantics. */
+.vade-settings-card { margin-block-start: 0; }
+.vade-theme-picker { margin: 0; padding: 0; border: none; min-inline-size: 0; }
+.vade-theme-picker legend { padding: 0; margin-block-end: .6rem; font-size: 1.05rem; font-weight: 650; }
+.vade-theme-choices { display: flex; flex-wrap: wrap; gap: .35rem; }
+.vade-theme-choice {
+  display: inline-flex; align-items: center; gap: .4rem; padding: .45rem .8rem;
+  min-block-size: 2.75rem; border-radius: 99rem; font-size: .92rem;
+  color: var(--vade-muted); background: var(--vade-frost-paint, var(--vade-raised)); cursor: pointer;
+}
+.vade-theme-choice input { margin: 0; accent-color: var(--vade-accent); }
+.vade-theme-choice:has(input:checked) { color: var(--vade-selection-ink); background: var(--vade-selection); font-weight: 650; }
+.vade-theme-choice:has(input:focus-visible), .vade-about summary:focus-visible {
+  outline: 2px solid var(--vade-accent); outline-offset: 2px;
+}
+.vade-theme-choice input:focus-visible { outline: none; }
+.vade-about { border-block-start: 1px solid var(--vade-line); margin-block-start: 1.1rem; }
+.vade-about summary { cursor: pointer; padding-block-start: .8rem; min-block-size: 2.75rem; font-weight: 600; }
+.vade-about dl { margin: .4rem 0 0; }
+.vade-about dl div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .25rem .8rem; }
+.vade-about dt { color: var(--vade-muted); }
+.vade-about dd { margin: 0; }
+@media (forced-colors: active) {
+  .vade-theme-choice:has(input:focus-visible), .vade-about summary:focus-visible { outline-color: Highlight; }
 }

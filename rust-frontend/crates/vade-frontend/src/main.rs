@@ -2,6 +2,11 @@
 
 mod shell;
 mod runtime;
+mod read_pages;
+mod appearance;
+mod model_views;
+#[cfg(not(target_arch = "wasm32"))]
+mod desktop_connection;
 #[cfg(all(feature = "desktop", target_os = "windows"))]
 mod native_backdrop;
 

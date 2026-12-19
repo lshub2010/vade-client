@@ -149,6 +149,7 @@ pub struct SessionSummary {
     pub pinned: bool,
     pub unread: u32,
     pub closed: bool,
+    pub group_id: Option<crate::SessionGroupId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

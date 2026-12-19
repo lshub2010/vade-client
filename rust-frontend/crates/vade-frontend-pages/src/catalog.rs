@@ -58,13 +58,13 @@ pub(crate) fn labels(route: SecondaryRoute) -> RouteCopy {
     let (title, description, empty, search) = match route {
         Activity => (
             "任务时间线",
-            "查看任务状态、执行步骤与结果。",
+            "查看 Core 报告的任务状态与结果。",
             "当前没有任务。提交任务后，相关记录会显示在这里。",
             "搜索已加载的任务",
         ),
         Capabilities => (
             "能力目录",
-            "查看工具、模型、技能与外部集成的可用性。",
+            "查看 Core 登记的集成实例与在线状态。",
             "Core 返回了空的能力清单。",
             "搜索已加载的能力",
         ),
@@ -147,7 +147,7 @@ fn project<T>(
         PageState::Loading => ("正在读取", "正在等待 Core 返回数据。", Info, true, false),
         PageState::Restricted(Restriction::SignIn) => (
             "需要管理授权",
-            "请在已有管理入口完成授权，再查看此页面。",
+            "此数据位于独立的管理面。客户端配对不会授予管理权限，请在 Core 管理端查看。",
             Notice,
             false,
             false,

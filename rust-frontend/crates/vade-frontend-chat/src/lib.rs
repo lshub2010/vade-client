@@ -2,6 +2,9 @@
 #![forbid(unsafe_code)]
 
 mod state;
+mod session_tools;
+pub use session_tools::SessionRailTools;
+use session_tools::{SearchResults, SessionManagement};
 
 use dioxus::{events::MountedData, prelude::*};
 use std::rc::Rc;
@@ -27,6 +30,8 @@ pub fn ChatSessionRail(
     has_more_sessions: bool,
     loading_more: bool,
     on_action: EventHandler<ChatAction>,
+    #[props(default)] tools: SessionRailTools,
+    #[props(default)] extra: Option<Element>,
 ) -> Element {
     let mut filter = use_signal(String::new);
     let search = filter();
@@ -40,6 +45,13 @@ pub fn ChatSessionRail(
                 .unwrap_or("未命名会话").to_lowercase().contains(&query)
         }).cloned().collect()
     } else { Vec::new() };
+    let from_core = tools.search.as_ref().filter(|(key, _)| key == search.trim()).cloned();
+    let active = match &sessions {
+        Load::Ready(rows) => rows.iter().find(|row| active_session.as_ref() == Some(&row.id)).cloned(),
+        _ => None,
+    };
+    let show_filter = tools.enabled || matches!(&sessions, Load::Ready(rows) if !rows.is_empty());
+    let can_search = tools.enabled && !tools.busy && !search.trim().is_empty();
     rsx! {
         document::Stylesheet { href: CHAT_STYLE }
         section { class: "chat-rail", aria_labelledby: "chat-session-list-title",
@@ -53,18 +65,36 @@ pub fn ChatSessionRail(
                     }
                 }
             }
-            if matches!(&sessions, Load::Ready(rows) if !rows.is_empty()) {
-                div { class: "chat-session-filter vade-field-shell vade-field-search",
-                    label { class: "vade-field-name", r#for: "chat-session-filter",
-                        "data-empty": search.is_empty().to_string(), "筛选已加载的会话"
+            if show_filter {
+                div { class: "chat-session-search-row",
+                    div { class: "chat-session-filter vade-field-shell vade-field-search",
+                        label { class: "vade-field-name", r#for: "chat-session-filter",
+                            "data-empty": search.is_empty().to_string(), "筛选已加载的会话"
+                        }
+                        input { id: "chat-session-filter", class: "vade-field vade-frost-input", r#type: "search",
+                            maxlength: "200", autocomplete: "off", value: "{search}",
+                            oninput: move |event| filter.set(event.value()),
+                            onkeydown: move |event| {
+                                if event.key() == Key::Enter && !event.is_composing() && can_search {
+                                    event.prevent_default();
+                                    on_action.call(ChatAction::SearchSessions { query: filter(), more: false });
+                                }
+                            },
+                        }
                     }
-                    input { id: "chat-session-filter", class: "vade-field vade-frost-input", r#type: "search",
-                        maxlength: "96", autocomplete: "off", value: "{search}",
-                        oninput: move |event| filter.set(event.value()),
+                    if tools.enabled {
+                        button { class: "chat-button chat-rail-action vade-frost-chip", r#type: "button",
+                            aria_label: "搜索 Core", title: "搜索 Core", disabled: !can_search,
+                            onclick: move |_| on_action.call(ChatAction::SearchSessions { query: filter(), more: false }),
+                            ChatIcon { path_data: "M10.5 17.5a7 7 0 1 1 0-14 7 7 0 0 1 0 14ZM16 16l4.4 4.4" }
+                        }
                     }
                 }
             }
             div { class: "chat-session-scroll",
+                if let Some((query, result)) = from_core.clone() {
+                    SearchResults { query, result, busy: tools.busy, on_action }
+                } else {
                 match &sessions {
                     Load::Ready(sessions) if sessions.is_empty() => rsx! {
                         p { class: "chat-rail-hint", "还没有会话。" }
@@ -98,26 +128,35 @@ pub fn ChatSessionRail(
                         }
                     },
                 }
+                }
             }
-            if has_more_sessions && matches!(sessions, Load::Ready(_)) {
+            if from_core.is_none() && has_more_sessions && matches!(sessions, Load::Ready(_)) {
                 button { class: "chat-button chat-rail-footer vade-frost-chip", r#type: "button",
                     disabled: loading_more || !list_can_refresh,
                     onclick: move |_| on_action.call(ChatAction::LoadMoreSessions),
                     if loading_more { "正在加载…" } else { "加载更多会话" }
                 }
-            } else if list_can_refresh && !matches!(sessions, Load::Loading) {
+            } else if from_core.is_none() && list_can_refresh && !matches!(sessions, Load::Loading) {
                 button { class: "chat-button chat-rail-footer vade-frost-chip", r#type: "button",
                     onclick: move |_| on_action.call(ChatAction::RefreshSessions), "刷新列表"
                 }
             }
+            if tools.enabled {
+                SessionManagement {
+                    archived: tools.archived, active, can_edit: tools.can_edit, groups: tools.groups,
+                    busy: tools.busy, on_action,
+                }
+            }
+            if let Some(extra) = extra { {extra} }
         }
     }
 }
 
 /// Title and real connection state for the host’s single responsive toolbar.
 #[component]
-pub fn ChatHeaderContent(model: ChatModel) -> Element {
-    let current_label = session_title(&model);
+pub fn ChatHeaderContent(model: ChatModel, #[props(default)] matched_title: Option<String>) -> Element {
+    let current_label = session_title(&model).or(matched_title.as_deref())
+        .unwrap_or(if model.active_session.is_some() { "未命名会话" } else { "对话" });
     let connection_label = phase_label(model.status);
     let connection_kind = phase_style(model.status.phase);
     let active = model.active_session.as_ref().and_then(|session| model.transcript_for(session));
@@ -237,20 +276,16 @@ pub fn ChatWorkspace(
     }
 }
 
-fn session_title(model: &ChatModel) -> &str {
-    let Some(active) = model.active_session.as_ref() else {
-        return "对话";
-    };
-    if let Load::Ready(sessions) = &model.sessions
-        && let Some(title) = sessions
-            .iter()
+fn session_title(model: &ChatModel) -> Option<&str> {
+    let active = model.active_session.as_ref()?;
+    if let Load::Ready(sessions) = &model.sessions {
+        sessions.iter()
             .find(|session| &session.id == active)
             .and_then(|session| session.title.as_deref())
             .filter(|title| !title.trim().is_empty())
-    {
-        return title;
+    } else {
+        None
     }
-    "未命名会话"
 }
 
 fn phase_label(status: ClientStatus) -> &'static str {
@@ -643,7 +678,7 @@ mod render_tests {
         let id = model.active_session.clone().unwrap();
         let sessions = Load::Ready(vec![SessionSummary {
             id: id.clone(), title: Some("审阅清单".into()), updated_at_ms: 0,
-            archived: false, pinned: false, unread: 2, closed: false,
+            archived: false, pinned: false, unread: 2, closed: false, group_id: None,
         }]);
         let rail = dioxus_ssr::render_element(rsx! {
             RenderRailFixture { model: model.clone(), id, sessions }

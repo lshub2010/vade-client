@@ -5466,6 +5466,7 @@ version = "0.1.0"
 dependencies = [
  "dioxus",
  "dioxus-desktop",
+ "dioxus-ssr",
  "gloo-timers",
  "js-sys",
  "vade-frontend-chat",

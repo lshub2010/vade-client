@@ -2,7 +2,7 @@
 
 This clean frontend shares one Rust/RSX application between WebAssembly in a browser and the Dioxus system WebView on desktop. It does not use Compose, a JVM runtime, Electron, Avalonia, or the previous frontends. The existing project files remain unchanged. This is a development preview, not a replacement installer or a full Core client.
 
-The seven navigation destinations cover chat/sessions, activity, capabilities, memory, modules, skills, and connection settings. Workspace and transcript surfaces respond to width and the system light/dark setting. Navigation, input, and submit are semantic native controls. Enter inserts a new line; the explicit Send button initiates the write. The design applies the repository's three installed Apple platform design references without copying a native app or product art.
+The seven navigation destinations cover chat/sessions, activity, capabilities, memory, modules, skills, and connection settings. See [the capability matrix](PARITY.md) for the wired features and remaining authorization boundaries. Workspace and transcript surfaces respond to width and the system light/dark setting. Navigation, input, and submit are semantic native controls. Enter inserts a new line; the explicit Send button initiates the write. The design applies the repository's three installed Apple platform design references without copying a native app or product art.
 
 ## Build and verify
 
@@ -16,7 +16,7 @@ The seven navigation destinations cover chat/sessions, activity, capabilities, m
 
 Web pairing is only attempted when Vade is served on the expected top-level Core HTTPS data origin. Suitable policy and same-origin static hosting must be configured by the operator. A local HTTP fixture is a visual preview and correctly cannot pair. The adapter has typed session listing, create/open, transcript, streamed plain text, and explicit text submission via a verified writable attachment. Its approval UI shows notices only. Never resend uncertain writes automatically. See [the contract](crates/vade-frontend-core/README.md).
 
-The native desktop shell intentionally shows that a fresh Rust native Core transport is not yet available. It does not reuse browser credentials or the previous Compose sidecar. Activity, capabilities, memory, modules and skills do not show live data until their individually authorized adapters exist. They never show fake rows or enable a write. No terminal execution, approval decision, or attachment upload is exposed here.
+The native desktop shell intentionally shows that a fresh Rust native Core transport is not yet available. It does not reuse browser credentials or the previous Compose sidecar. Activity and modules/capabilities use scoped authenticated read APIs on the Web, while memory and skills require their separate admin identity. No terminal execution, approval decision, or attachment upload is exposed here.
 
 No live Core or external device is required to review the visual design. Offline tests and a browser smoke test cannot establish account, HTTPS, or platform interoperability.
 

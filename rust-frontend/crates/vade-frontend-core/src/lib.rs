@@ -4,8 +4,13 @@
 
 #[cfg(all(target_arch = "wasm32", feature = "web"))]
 mod browser;
+mod model_views;
+pub use model_views::{BudgetState, ModelCatalog, ModelChoice, ModelSource, ModelSummary, ModelUsage, SessionBudget, SessionUsage, UsageDay};
 mod model;
 mod projection;
+mod session_tools;
+mod secondary;
+pub use secondary::{TaskPage, TaskRow, TaskCursor, ModuleEntry, ModulePageRef, PassivePage};
 #[cfg(feature = "web")]
 mod wire;
 
@@ -13,6 +18,7 @@ mod wire;
 pub use browser::BrowserClient;
 pub use model::*;
 pub use projection::{ApplyEvent, AttachTicket, Projection};
+pub use session_tools::{SearchRequest, SessionEdit, SessionGroup, SessionGroupId, SessionSearchHit, SessionSearchPage, SessionTitle};
 
 use std::{future::Future, pin::Pin};
 
@@ -31,6 +37,36 @@ pub trait FrontendClient {
     fn open_session(&self, session: SessionId) -> ClientFuture<'_, Transcript>;
     fn create_session(&self) -> ClientFuture<'_, Transcript>;
     fn submit_text(&self, submission: Submission) -> ClientFuture<'_, SendReceipt>;
+    fn has_session_tools(&self) -> bool { false }
+    fn session_groups(&self) -> ClientFuture<'_, Vec<SessionGroup>> {
+        Box::pin(async { Err(ClientError::Unsupported) })
+    }
+    fn search_sessions(&self, _: SearchRequest) -> ClientFuture<'_, SessionSearchPage> {
+        Box::pin(async { Err(ClientError::Unsupported) })
+    }
+    fn edit_session(&self, _: SessionId, _: SessionEdit) -> ClientFuture<'_, ()> {
+        Box::pin(async { Err(ClientError::Unsupported) })
+    }
+    fn read_tasks(&self, _: Option<TaskCursor>) -> ClientFuture<'_, TaskPage> {
+        Box::pin(async { Err(ClientError::Unsupported) })
+    }
+    fn read_modules(&self) -> ClientFuture<'_, Vec<ModuleEntry>> {
+        Box::pin(async { Err(ClientError::Unsupported) })
+    }
+    fn list_models(&self) -> ClientFuture<'_, ModelCatalog> {
+        Box::pin(async { Err(ClientError::Unsupported) })
+    }
+    fn session_model(&self, _: SessionId) -> ClientFuture<'_, ModelChoice> {
+        Box::pin(async { Err(ClientError::Unsupported) })
+    }
+    fn session_usage(&self, _: SessionId) -> ClientFuture<'_, SessionUsage> {
+        Box::pin(async { Err(ClientError::Unsupported) })
+    }
+
+    fn read_module_page(&self, _: ModulePageRef) -> ClientFuture<'_, PassivePage> {
+        Box::pin(async { Err(ClientError::Unsupported) })
+    }
+
 }
 
 /// Deliberately has no dependency on the previous UI vault or a fake data source.

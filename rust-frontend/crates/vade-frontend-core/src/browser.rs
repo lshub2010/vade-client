@@ -1,4 +1,8 @@
 //! Real browser transport for the exact deployed HTTPS Core data origin. No native backend here.
+mod session_tools;
+mod catalog;
+mod model_views;
+
 use futures_channel::oneshot;
 use js_sys::{Date, Object, Reflect, Uint8Array};
 use serde_json::{Value, json};
@@ -692,6 +696,30 @@ impl FrontendClient for BrowserClient {
     fn submit_text(&self, submission: Submission) -> ClientFuture<'_, SendReceipt> {
         Box::pin(self.send(submission))
     }
+    fn has_session_tools(&self) -> bool { self.status().phase == ConnectionPhase::Connected }
+    fn session_groups(&self) -> ClientFuture<'_, Vec<SessionGroup>> {
+        Box::pin(self.read_session_groups())
+    }
+    fn search_sessions(&self, request: SearchRequest) -> ClientFuture<'_, SessionSearchPage> {
+        Box::pin(self.find_sessions(request))
+    }
+    fn edit_session(&self, id: SessionId, edit: SessionEdit) -> ClientFuture<'_, ()> {
+        Box::pin(self.change_session(id, edit))
+    }
+    fn read_tasks(&self, cursor: Option<TaskCursor>) -> ClientFuture<'_, TaskPage> {
+        Box::pin(self.catalog_tasks(cursor))
+    }
+    fn read_modules(&self) -> ClientFuture<'_, Vec<ModuleEntry>> {
+        Box::pin(self.catalog_modules())
+    }
+    fn list_models(&self) -> ClientFuture<'_, ModelCatalog> { Box::pin(self.read_model_catalog()) }
+    fn session_model(&self, session: SessionId) -> ClientFuture<'_, ModelChoice> { Box::pin(self.read_session_model(session)) }
+    fn session_usage(&self, session: SessionId) -> ClientFuture<'_, SessionUsage> { Box::pin(self.read_session_usage(session)) }
+
+    fn read_module_page(&self, page: ModulePageRef) -> ClientFuture<'_, PassivePage> {
+        Box::pin(self.catalog_page(page))
+    }
+
 }
 
 impl State {

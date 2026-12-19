@@ -11,6 +11,19 @@ const PAGE_CAP: usize = 50;
 #[derive(Clone, Copy)]
 pub(crate) enum Method {
     SessionList,
+    SessionGroups,
+    SessionSearch,
+    SessionRename,
+    SessionPin,
+    SessionArchive,
+    SessionAssign,
+    TaskList,
+    ModuleList,
+    ModuleSchema,
+    ModuleState,
+    ModelList,
+    SessionModelGet,
+    SessionUsageGet,
     Attach,
     Submit,
 }
@@ -18,6 +31,19 @@ impl Method {
     pub(crate) const fn wire(self) -> &'static str {
         match self {
             Self::SessionList => "session/list",
+            Self::SessionGroups => "session/group.list",
+            Self::SessionSearch => "session/search",
+            Self::SessionRename => "session/rename",
+            Self::SessionPin => "session/pin",
+            Self::SessionArchive => "session/archive",
+            Self::SessionAssign => "session/group.assign",
+            Self::TaskList => "task/list",
+            Self::ModuleList => "ui/modules",
+            Self::ModuleSchema => "ui/page.get",
+            Self::ModuleState => "ui/state.get",
+            Self::ModelList => "model/list",
+            Self::SessionModelGet => "session/model.get",
+            Self::SessionUsageGet => "session/usage.get",
             Self::Attach => "ui/attach",
             Self::Submit => "ui/submit",
         }
@@ -67,6 +93,7 @@ pub(crate) fn page(value: &Value) -> Result<SessionPage, ClientError> {
                 pinned: opt_number(&row["pinned_at"])?.is_some(),
                 unread: unsigned(&row["unread"])?,
                 closed: closed(&row["state"])?,
+                group_id: group_id(&row["group_id"])?,
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -74,6 +101,79 @@ pub(crate) fn page(value: &Value) -> Result<SessionPage, ClientError> {
         sessions,
         next_cursor,
     })
+}
+
+fn group_id(value: &Value) -> Result<Option<SessionGroupId>, ClientError> {
+    nullable_string(value)?.map(|raw| SessionGroupId::new(raw).map_err(|_| BAD)).transpose()
+}
+
+pub(crate) fn session_groups(value: &Value) -> Result<Vec<SessionGroup>, ClientError> {
+    let rows = value["groups"].as_array().ok_or(BAD)?;
+    if rows.len() > 2000 { return Err(BAD); }
+    let mut seen = HashSet::new();
+    rows.iter().map(|row| {
+        let id = group_id(&row["group_id"])?.ok_or(BAD)?;
+        if !seen.insert(id.clone()) { return Err(BAD); }
+        let name = row["name"].as_str().filter(|name| !name.trim().is_empty() && name.len() <= 400).ok_or(BAD)?;
+        Ok(SessionGroup { id, name: name.to_owned(), session_count: unsigned(&row["session_count"])? })
+    }).collect()
+}
+
+pub(crate) fn search_request(request: &SearchRequest) -> Value {
+    json!({"query":request.query(),"offset":request.offset(),"limit":crate::session_tools::SEARCH_PAGE_SIZE})
+}
+
+pub(crate) fn search_results(value: &Value, offset: u32) -> Result<SessionSearchPage, ClientError> {
+    let raw = value["results"].as_array().ok_or(BAD)?;
+    if raw.len() > crate::session_tools::SEARCH_PAGE_SIZE as usize { return Err(BAD); }
+    let total = unsigned(&value["total"])?;
+    let mut seen = HashSet::new();
+    let hits: Vec<_> = raw.iter().map(|row| {
+        let id = session(&row["session_id"])?;
+        if !seen.insert(id.clone()) || !matches!(row["matched_in"].as_str(), Some("title" | "body")) {
+            return Err(BAD);
+        }
+        let snippet = nullable_string(&row["snippet"])?;
+        if snippet.as_ref().is_some_and(|v| v.chars().take(121).count() > 120) { return Err(BAD); }
+        Ok(SessionSearchHit {
+            id,
+            title: nullable_string(&row["title"])?,
+            snippet,
+            archived: row["archived"].as_bool().ok_or(BAD)?,
+        })
+    }).collect::<Result<Vec<_>, ClientError>>()?;
+    let next_offset = offset.checked_add(hits.len() as u32)
+        .filter(|n| !hits.is_empty() && *n < total && *n <= i32::MAX as u32);
+    Ok(SessionSearchPage { hits, total, next_offset })
+}
+
+pub(crate) fn session_edit(id: &SessionId, edit: &SessionEdit, proof: &str) -> (Method, Value) {
+    let mut body = json!({"session_id": id.as_str(), "csrf": proof});
+    let method = match edit {
+        SessionEdit::Rename(title) => { body["title"] = json!(title.as_str()); Method::SessionRename }
+        SessionEdit::Pin(pinned) => { body["pinned"] = json!(pinned); Method::SessionPin }
+        SessionEdit::Archive(archived) => { body["archived"] = json!(archived); Method::SessionArchive }
+        SessionEdit::AssignGroup(id) => {
+            body["group_id"] = json!(id.as_ref().map(SessionGroupId::as_str));
+            Method::SessionAssign
+        }
+    };
+    (method, body)
+}
+
+pub(crate) fn session_edit_ack(value: &Value, id: &SessionId, edit: &SessionEdit) -> Result<(), ClientError> {
+    if value["ok"].as_bool() != Some(true) { return Err(BAD); }
+    let exact = match edit {
+        SessionEdit::Rename(title) => value.get("session").is_some_and(|row|
+            row["session_id"].as_str() == Some(id.as_str()) && row["title"].as_str() == Some(title.as_str())),
+        SessionEdit::Pin(pinned) => value.get("pinned_at")
+            .is_some_and(|v| if *pinned { v.as_u64().is_some() } else { v.is_null() }),
+        SessionEdit::Archive(archived) => value.get("archived_at")
+            .is_some_and(|v| if *archived { v.as_u64().is_some() } else { v.is_null() }),
+        SessionEdit::AssignGroup(id) => value.get("group_id")
+            .is_some_and(|v| id.as_ref().map_or_else(|| v.is_null(), |id| v.as_str() == Some(id.as_str()))),
+    };
+    if exact { Ok(()) } else { Err(BAD) }
 }
 
 pub(crate) fn receipt(value: &Value) -> Result<SendReceipt, ClientError> {
@@ -84,6 +184,7 @@ pub(crate) fn receipt(value: &Value) -> Result<SendReceipt, ClientError> {
 }
 
 pub(crate) fn auth_error(value: &Value) -> ClientError {
+    if value.as_i64() == Some(-32601) { return ClientError::Unsupported; }
     match value.as_str() {
         Some("CODE_INVALID" | "CODE_USED" | "AUTH_FAILED") => ClientError::PairingRejected,
         Some("CODE_EXPIRED") => ClientError::PairingExpired,
@@ -339,6 +440,30 @@ fn opt_number(value: &Value) -> Result<Option<u64>, ClientError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn metadata_ack_must_match_the_intended_value() {
+        let id = SessionId::new("s").unwrap();
+        let group = SessionGroupId::new("g").unwrap();
+        let (method, request) = session_edit(&id, &SessionEdit::AssignGroup(Some(group.clone())), "fixture-proof");
+        assert_eq!(method.wire(), "session/group.assign");
+        assert_eq!(request, json!({"session_id":"s","group_id":"g","csrf":"fixture-proof"}));
+        assert!(session_edit_ack(&json!({"ok":true,"group_id":"g"}), &id, &SessionEdit::AssignGroup(Some(group.clone()))).is_ok());
+        assert_eq!(session_edit_ack(&json!({"ok":true,"group_id":"other"}), &id, &SessionEdit::AssignGroup(Some(group))), Err(BAD));
+        assert!(session_edit_ack(&json!({"ok":true,"archived_at":null}), &id, &SessionEdit::Archive(false)).is_ok());
+        assert_eq!(session_edit_ack(&json!({"ok":true}), &id, &SessionEdit::Archive(false)), Err(BAD));
+    }
+
+    #[test]
+    fn full_search_pages_are_checked_and_page_offset_never_loops() {
+        let valid = json!({"total":3,"results":[{"session_id":"s","title":"命中","matched_in":"body","archived":false,"snippet":"一行"}]});
+        assert_eq!(search_results(&valid, 1).unwrap().next_offset, Some(2));
+        assert_eq!(search_results(&valid, 2).unwrap().next_offset, None);
+        assert_eq!(search_results(&json!({"total":5,"results":[]}), 0).unwrap().next_offset, None);
+        let invalid = json!({"total":1,"results":[{"session_id":"s","title":"命中","matched_in":"unknown","archived":false,"snippet":null}]});
+        assert_eq!(search_results(&invalid, 0), Err(BAD));
+    }
+
     fn snapshot(id: &str, cursor: u64, grant: bool) -> Value {
         json!({"session_id":id, "from_seq": cursor, "text_outbox_v1":grant,
             "snapshot":{"from_seq":cursor,"session":{"id":id,"state":"open"},"turns":[],"messages":[

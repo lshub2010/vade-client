@@ -1,13 +1,16 @@
 use std::{collections::BTreeMap, rc::Rc};
 
 use dioxus::prelude::*;
-use vade_frontend_chat::{ChatAction, ChatHeaderContent, ChatModel, ChatSessionRail, ChatSubmission, ChatWorkspace, DraftBook, Load, SendOutcome};
+use vade_frontend_chat::{ChatAction, ChatHeaderContent, ChatModel, ChatSessionRail, ChatSubmission, SessionRailTools, ChatWorkspace, DraftBook, Load, SendOutcome};
 use vade_frontend_core::{
     ApplyEvent, ApprovalAccess, BrowserPairingCode, ClientError, ClientEvent, ClientStatus,
     ConnectionPhase, FrontendClient, Message, MessageRole, MessageState, Projection, SessionId,
-    SessionQuery, Submission, TransportKind,
+    SearchRequest, SessionEdit, SessionGroup, SessionQuery, SessionSearchPage, Submission, TransportKind,
 };
-use vade_frontend_pages::{SecondaryPage, SecondaryRoute};
+use vade_frontend_pages::SecondaryRoute;
+
+use crate::read_pages::{LiveSecondaryPage, ReadClient};
+use crate::model_views::{ModelViewClient, ModelsAndUsage};
 
 use crate::shell::{WorkspaceFrame, WorkspaceRoute, close_sidebar};
 
@@ -22,6 +25,11 @@ struct WorkspaceState {
     chat: ChatModel,
     partial: BTreeMap<(String, u32), Message>,
     cursor: Option<u32>,
+    authority_epoch: u64,
+    archived_view: bool,
+    session_groups: Load<Vec<SessionGroup>>,
+    session_search: Option<(String, Load<SessionSearchPage>)>,
+    matched_title: Option<String>,
     busy: bool,
     scope: SessionScope,
     want_catalog: bool,
@@ -45,6 +53,11 @@ impl WorkspaceState {
             },
             partial: BTreeMap::new(),
             cursor: None,
+            authority_epoch: 0,
+            archived_view: false,
+            session_groups: Load::Idle,
+            session_search: None,
+            matched_title: None,
             busy: false,
             scope: SessionScope { selected: None, generation: 0 },
             want_catalog: false,
@@ -55,8 +68,22 @@ impl WorkspaceState {
 
     fn change_status(&mut self, status: ClientStatus) {
         let old = self.chat.status;
+        if status.reason == Some(ClientError::PairingChanged) && old.phase == ConnectionPhase::Connected {
+            // A rotated browser identity must not retain visible old-scope session/search data.
+            self.clear_workspace(status);
+            return;
+        }
         self.chat.status = status;
         self.projection.apply_event(&ClientEvent::Status(status));
+        if (old.phase == ConnectionPhase::Connected) != (status.phase == ConnectionPhase::Connected) {
+            self.authority_epoch = self.authority_epoch.wrapping_add(1);
+            self.session_groups = Load::Idle;
+            self.session_search = None;
+            if status.phase != ConnectionPhase::Connected {
+                self.busy = false;
+                self.chat.loading_more = false;
+            }
+        }
         if old.phase == ConnectionPhase::Connected && status.phase != ConnectionPhase::Connected {
             self.scope.generation = self.scope.generation.wrapping_add(1);
             self.chat.approval_notice = false;
@@ -72,8 +99,10 @@ impl WorkspaceState {
 
     fn clear_workspace(&mut self, status: ClientStatus) {
         let generation = self.scope.generation.wrapping_add(1);
+        let epoch = self.authority_epoch.wrapping_add(1);
         *self = Self::new(status);
         self.scope.generation = generation;
+        self.authority_epoch = epoch;
     }
 
     fn selection_is(&self, id: &SessionId, generation: u64) -> bool {
@@ -145,12 +174,14 @@ fn new_message_id() -> Option<String> { None }
 
 #[component]
 pub fn RuntimeApp() -> Element {
+    let appearance = crate::appearance::use_appearance();
     let mut route = use_signal(|| WorkspaceRoute::Chat);
     let sidebar_open = use_signal(|| false);
     let sidebar_toggle = use_signal(|| None);
     let client = use_hook(client_for_platform);
     let mut model = use_signal(|| WorkspaceState::new(client.status()));
     let drafts = use_signal(DraftBook::default);
+    #[cfg(target_arch = "wasm32")]
     let code = use_signal(String::new);
 
     #[cfg(all(feature = "web", target_arch = "wasm32"))]
@@ -187,13 +218,46 @@ pub fn RuntimeApp() -> Element {
     }
 
     let current = route();
-    let (chat, busy, notice) = { let state = model.read(); (state.chat.clone(), state.busy, state.notice) };
+    let (chat, busy, notice, authority_epoch, matched_title, rail_tools) = {
+        let state = model.read();
+        let rail_tools = SessionRailTools {
+            enabled: state.chat.can_list() && client.has_session_tools(),
+            busy: state.busy,
+            archived: state.archived_view,
+            can_edit: state.chat.active_session.as_ref().is_some_and(|id| state.chat.can_send(id)),
+            groups: state.session_groups.clone(),
+            search: state.session_search.clone(),
+        };
+        (state.chat.clone(), state.busy, state.notice, state.authority_epoch, state.matched_title.clone(), rail_tools)
+    };
     let status = chat.status;
     let route_handler = move |target| route.set(target);
     let action_client = client.clone();
-    let connect_client = client.clone();
-    let remove_client = client.clone();
-    let retry_client = client.clone();
+    #[cfg(target_arch = "wasm32")]
+    let connection_panel = {
+        let connect_client = client.clone();
+        let remove_client = client.clone();
+        let retry_client = client.clone();
+        rsx! {
+            ConnectionCard {
+                status, busy, notice, code,
+                on_pair: move |input| { spawn(pair(model, drafts, connect_client.clone(), input)); },
+                on_reconnect: move |_| { spawn(reconnect(model, retry_client.clone())); },
+                on_disconnect: move |_| { spawn(disconnect(model, drafts, remove_client.clone())); },
+            }
+        }
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let connection_panel = rsx! { crate::desktop_connection::DesktopConnectionCard {} };
+    let registry_panel = (status.phase == ConnectionPhase::Connected).then(|| {
+        let session_generation = model.peek().scope.generation;
+        let selected = chat.active_session.clone();
+        rsx! { ModelsAndUsage {
+            key: "{authority_epoch}/{session_generation}",
+            client: ModelViewClient::new(client.clone()),
+            session: selected, generation: session_generation, connected: true,
+        } }
+    });
     let on_chat_action = EventHandler::new(move |action| {
         let client = action_client.clone();
         match action {
@@ -204,9 +268,26 @@ pub fn RuntimeApp() -> Element {
             ChatAction::RefreshSessions => { spawn(list_sessions(model, client, false)); }
             ChatAction::LoadMoreSessions => { spawn(list_sessions(model, client, true)); }
             ChatAction::SelectSession(id) => {
+                if !model.peek().busy { model.write().matched_title = None; }
                 close_sidebar(sidebar_open, sidebar_toggle);
                 spawn(open_session(model, client, id, false));
             }
+            ChatAction::SelectSearchHit(hit) => {
+                let valid = {
+                    let state = model.peek();
+                    !state.busy && matches!(&state.session_search, Some((_, Load::Ready(page)))
+                        if page.hits.contains(&hit))
+                };
+                if valid {
+                    model.write().matched_title = hit.title.filter(|v| !v.trim().is_empty());
+                    close_sidebar(sidebar_open, sidebar_toggle);
+                    spawn(open_session(model, client, hit.id, false));
+                }
+            }
+            ChatAction::SearchSessions { query, more } => { spawn(search_sessions(model, client, query, more)); }
+            ChatAction::ReadSessionGroups => { spawn(read_session_groups(model, client)); }
+            ChatAction::ArchivedView(archived) => { spawn(switch_archived(model, client, archived)); }
+            ChatAction::EditSession(id, edit) => { spawn(edit_session(model, client, id, edit)); }
             ChatAction::ReloadTranscript(id) => { spawn(open_session(model, client, id, false)); }
             ChatAction::CreateSession => { spawn(create_session(model, client)); }
             ChatAction::Send(request) => { spawn(send_text(model, drafts, client, request)); }
@@ -215,6 +296,7 @@ pub fn RuntimeApp() -> Element {
     let sidebar_content = rsx! {
         if current == WorkspaceRoute::Chat {
             ChatSessionRail {
+                key: "session-rail-{authority_epoch}", tools: rail_tools, extra: registry_panel,
                 status, sessions: chat.sessions.clone(), active_session: chat.active_session.clone(),
                 creating: chat.creating, has_more_sessions: chat.has_more_sessions,
                 loading_more: chat.loading_more, on_action: on_chat_action,
@@ -222,9 +304,10 @@ pub fn RuntimeApp() -> Element {
         }
     };
     let chat_heading = (current == WorkspaceRoute::Chat).then(|| {
-        rsx! { ChatHeaderContent { model: chat.clone() } }
+        rsx! { ChatHeaderContent { model: chat.clone(), matched_title } }
     });
     rsx! {
+        crate::appearance::AppearanceHost { appearance }
         WorkspaceFrame {
             route: current,
             status: status_label(status).to_string(),
@@ -236,15 +319,11 @@ pub fn RuntimeApp() -> Element {
                 }
                 ChatWorkspace { model: chat, drafts, on_action: on_chat_action }
             } else if current == WorkspaceRoute::Profile {
-                ConnectionCard {
-                    status, busy, notice, code,
-                    on_pair: move |input| { spawn(pair(model, drafts, connect_client.clone(), input)); },
-                    on_reconnect: move |_| { spawn(reconnect(model, retry_client.clone())); },
-                    on_disconnect: move |_| { spawn(disconnect(model, drafts, remove_client.clone())); },
-                }
+                {connection_panel}
+                crate::appearance::AppearanceCard { appearance }
             } else if let Some(page) = secondary_route(current) {
-                SecondaryPage { route: page, external_heading: Some("vade-page-title"),
-                    disconnected: status.phase == ConnectionPhase::Disconnected }
+                LiveSecondaryPage { key: "{page:?}-{authority_epoch}", route: page, status,
+                    client: ReadClient(client.clone()) }
             }
         }
     }
@@ -411,11 +490,13 @@ async fn list_sessions(mut model: Signal<WorkspaceState>, client: Rc<dyn Fronten
         else if !matches!(before, Load::Ready(_)) { state.chat.sessions = Load::Loading; }
         before
     };
-    let result = client.list_sessions(SessionQuery { archived: None, cursor }).await;
+    let (archived, epoch) = { let state = model.peek(); (state.archived_view, state.authority_epoch) };
+    let result = client.list_sessions(SessionQuery { archived: Some(archived), cursor }).await;
     let mut state = model.write();
+    if state.authority_epoch != epoch { return; }
     state.busy = false;
     state.chat.loading_more = false;
-    if client.status().phase != ConnectionPhase::Connected { return; }
+    if state.archived_view != archived || client.status().phase != ConnectionPhase::Connected { return; }
     match result {
         Ok(page) => {
             let mut all = if more { match prior { Load::Ready(items) => items, _ => Vec::new() } } else { Vec::new() };
@@ -424,12 +505,115 @@ async fn list_sessions(mut model: Signal<WorkspaceState>, client: Rc<dyn Fronten
             }
             state.cursor = page.next_cursor;
             state.chat.has_more_sessions = page.next_cursor.is_some();
+            if let Some(row) = all.iter().find(|row| state.chat.active_session.as_ref() == Some(&row.id)) {
+                state.matched_title = row.title.clone();
+            }
             state.chat.sessions = Load::Ready(all);
         }
         Err(error) => {
             state.chat.sessions = if more { prior } else { Load::Failed };
             state.notice = Some(error_message(error));
         }
+    }
+}
+
+async fn switch_archived(mut model: Signal<WorkspaceState>, client: Rc<dyn FrontendClient>, archived: bool) {
+    {
+        let mut state = model.write();
+        if state.busy || !state.chat.can_list() || state.archived_view == archived {
+            return;
+        }
+        state.archived_view = archived;
+        state.cursor = None;
+        state.chat.has_more_sessions = false;
+        state.chat.sessions = Load::Idle;
+        state.session_search = None;
+    }
+    list_sessions(model, client, false).await;
+}
+
+async fn read_session_groups(mut model: Signal<WorkspaceState>, client: Rc<dyn FrontendClient>) {
+    if !client.has_session_tools() || !start(model) { return; }
+    let epoch = model.peek().authority_epoch;
+    model.write().session_groups = Load::Loading;
+    let result = client.session_groups().await;
+    let mut state = model.write();
+    if state.authority_epoch != epoch { return; }
+    state.busy = false;
+    if client.status().phase != ConnectionPhase::Connected { return; }
+    state.session_groups = match result {
+        Ok(rows) => Load::Ready(rows),
+        Err(_) => Load::Failed,
+    };
+}
+
+async fn search_sessions(mut model: Signal<WorkspaceState>, client: Rc<dyn FrontendClient>, query: String, more: bool) {
+    if !client.has_session_tools() { return; }
+    let query = query.trim();
+    let previous = if more {
+        match model.peek().session_search.as_ref() {
+            Some((key, Load::Ready(results))) if key == query && results.next_offset.is_some() => Some(results.clone()),
+            _ => return,
+        }
+    } else { None };
+    let offset = previous.as_ref().and_then(|results| results.next_offset).unwrap_or(0);
+    let Ok(request) = SearchRequest::new(query, offset) else { return; };
+    if !start(model) { return; }
+    let epoch = model.peek().authority_epoch;
+    if !more { model.write().session_search = Some((query.to_owned(), Load::Loading)); }
+    let result = client.search_sessions(request).await;
+    let mut state = model.write();
+    if state.authority_epoch != epoch { return; }
+    state.busy = false;
+    if client.status().phase != ConnectionPhase::Connected { return; }
+    let load = match result {
+        Ok(mut page) => {
+            if let Some(before) = previous {
+                let mut hits = before.hits;
+                for hit in page.hits {
+                    if !hits.iter().any(|old| old.id == hit.id) { hits.push(hit); }
+                }
+                page.hits = hits;
+            }
+            Load::Ready(page)
+        }
+        Err(error) => {
+            if let Some(before) = previous {
+                state.notice = Some(error_message(error));
+                Load::Ready(before)
+            } else { Load::Failed }
+        }
+    };
+    state.session_search = Some((query.to_owned(), load));
+}
+
+async fn edit_session(mut model: Signal<WorkspaceState>, client: Rc<dyn FrontendClient>, id: SessionId, edit: SessionEdit) {
+    let authorized = {
+        let state = model.peek();
+        state.chat.can_send(&id) && state.projection.can_submit()
+            && state.scope.selected.as_ref() == Some(&id)
+            && client.has_session_tools()
+    };
+    if !authorized || !start(model) { return; }
+    let epoch = model.peek().authority_epoch;
+    let generation = model.peek().scope.generation;
+    let result = client.edit_session(id.clone(), edit).await;
+    let mut state = model.write();
+    if state.authority_epoch != epoch { return; }
+    state.busy = false;
+    if !state.selection_is(&id, generation) || client.status().phase != ConnectionPhase::Connected { return; }
+    match result {
+        Ok(()) => {
+            // Discard old remote search rows; the next real list reply, not an optimistic value,
+            // reflects a rename, reordered pin, moved group, or archived row.
+            state.session_search = None;
+            state.want_catalog = true;
+            state.notice = Some("Core 已确认修改会话。");
+        }
+        Err(ClientError::OutcomeUnknown | ClientError::Timeout | ClientError::CoreUnavailable) => {
+            state.notice = Some("未确认修改结果。请先刷新会话列表核对。");
+        }
+        Err(error) => state.notice = Some(error_message(error)),
     }
 }
 
@@ -473,6 +657,7 @@ async fn create_session(mut model: Signal<WorkspaceState>, client: Rc<dyn Fronte
     }
     if let Ok(created) = result {
         model.write().want_catalog = true;
+        model.write().matched_title = None;
         open_session(model, client, created.session_id, false).await;
     }
 }

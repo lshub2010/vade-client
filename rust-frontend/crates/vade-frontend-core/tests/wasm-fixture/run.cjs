@@ -6,6 +6,10 @@ if (!modulePath) throw new Error("Pass wasm-bindgen's --target nodejs output .js
 const calls = {http: [], ws: [], pairings: 0};
 const origins = new URL("http://127.0.0.1:17767");
 let cookie = "";
+let holdNextTask = false, releaseHeldTask, hidePage = false;
+global.hideFixturePage = () => { hidePage = true; };
+global.holdNextFixtureTaskRead = () => { holdNextTask = true; };
+global.releaseHeldFixtureTaskRead = () => { assert.equal(typeof releaseHeldTask, "function"); releaseHeldTask(); releaseHeldTask=undefined; };
 let proof = "";
 global.HTMLDocument = class {
   get cookie() { return cookie; }
@@ -31,7 +35,7 @@ global.Window = class {
   clearInterval(id) { clearInterval(this.privateTimers.get(id)); this.privateTimers.delete(id); }
   async fetch(req) {
     const url = new URL(req.url);
-    assert.equal(url.origin, origins.origin);
+    assert.equal(url.origin, this.location.origin);
     calls.http.push([req.method, url.pathname]);
     assert.equal(req.mode, "same-origin");
     assert.equal(req.redirect, "error");
@@ -83,6 +87,53 @@ global.WebSocket = class {
     if (req.method === "session/list") {
       queueMicrotask(() => response({sessions: [{session_id: "one", title: "core fixture", updated_at: 1,
         archived_at: null, pinned_at: null, unread: 0, state: "open"}], next_cursor: null}));
+    } else if (req.method === "task/list") {
+      if (holdNextTask) {
+        holdNextTask = false;
+        assert.deepEqual(req.params,{limit:50});
+        releaseHeldTask = () => response({tasks:[],next_cursor:null});
+      } else if (req.params.cursor === undefined) {
+        assert.deepEqual(req.params,{limit:50});
+        queueMicrotask(()=>response({tasks:[{task_id:"task-1",session_id:"one",state:"waiting_approval",name:"Sample",summary:"Read only"}],next_cursor:"opaque-next"}));
+      } else {
+        assert.deepEqual(req.params,{limit:50,cursor:"opaque-next"});
+        queueMicrotask(()=>response({tasks:[],next_cursor:null}));
+      }
+    } else if (req.method === "ui/modules") {
+      assert.deepEqual(req.params,{});
+      queueMicrotask(()=>response({revision:3,modules:[
+        {module_id:"sample",instance_id:"a",display_name:"Test",online:false,version:"1",pages:[{id:"info",title:"Info",version:1,requires:[]}]},
+        {module_id:"sample",instance_id:"b",display_name:"Test",online:true,version:"1",pages:hidePage ? [] : [
+          {id:"read",title:"Read",version:1,requires:[]},{id:"scoped",title:"Scoped",version:1,requires:["session"]}]}
+      ]}));
+    } else if (req.method === "ui/page.get") {
+      assert.deepEqual(req.params,{module_id:"sample",instance_id:"b",page_id:"read"});
+      queueMicrotask(()=>response({sha256:"1".repeat(64),schema:{type:"column",children:[
+        {type:"text",props:{text:"Visible text"}},{type:"text",data_ref:"page.state.count"},{type:"component",component:"Button",on:{click:{kind:"tools/call"}}}
+      ]}}));
+    } else if (req.method === "ui/state.get") {
+      assert.deepEqual(req.params,{module_id:"sample",instance_id:"b",page_id:"read"});
+      queueMicrotask(()=>response({rev:1,state:{count:42,not_requested:"do not project"}}));
+    } else if (req.method === "session/group.list") {
+      assert.deepEqual(req.params, {});
+      queueMicrotask(() => response({groups: [{group_id:"group-one",name:"项目",session_count:1}]}));
+    } else if (req.method === "session/search") {
+      assert.deepEqual(req.params, {query:"测试",offset:0,limit:20});
+      queueMicrotask(() => response({results:[{session_id:"one",title:"结果",matched_in:"body",snippet:"测试",
+        message_id:"m",snippet_offset:0,updated_at:1,archived:false}],total:1}));
+    } else if (req.method === "session/rename") {
+      assert.deepEqual(req.params,{session_id:"one",title:"重命名",csrf:proof});
+      queueMicrotask(() => response({ok:true,session:{session_id:"one",title:"重命名"}}));
+    } else if (req.method === "session/pin") {
+      assert.deepEqual(req.params,{session_id:"one",pinned:true,csrf:proof});
+      queueMicrotask(() => response({ok:true,pinned_at:Date.now()}));
+    } else if (req.method === "session/archive") {
+      assert.deepEqual(req.params,{session_id:"one",archived:false,csrf:proof});
+      queueMicrotask(() => response({ok:true,archived_at:null}));
+    } else if (req.method === "session/group.assign") {
+      const correct = calls.ws.filter(v=>v==="session/group.assign").length === 1 ? "group-one" : null;
+      assert.deepEqual(req.params,{session_id:"one",group_id:correct,csrf:proof});
+      queueMicrotask(() => response({ok:true,group_id:correct}));
     } else if (req.method === "ui/attach") {
       assert.deepEqual(req.params, {session_id: "one", text_outbox_v1: true});
       queueMicrotask(() => {
@@ -112,6 +163,13 @@ global.window.location = new URL("https://core-fixture.test");
 fixture.run_fixture().then(() => {
   assert.equal(calls.http.filter(([method]) => method === "DELETE").length, 1);
   assert.equal(calls.ws.filter(method => method === "ui/submit").length, 1);
+  for (const method of ["session/rename", "session/pin", "session/archive"]) {
+    assert.equal(calls.ws.filter(wire => wire === method).length, 1);
+  }
+  assert.equal(calls.ws.filter(method => method === "session/group.assign").length, 2);
   assert.equal(calls.ws.some(method => method === "approval/decide"), false);
+  assert.equal(calls.ws.filter(method => method === "ui/page.get").length, 1);
+  assert.equal(calls.ws.filter(method => method === "ui/state.get").length, 1);
+  assert.equal(calls.ws.includes("ui/tool.call"), false);
   console.log("PASS: actual Rust Wasm through deterministic browser/API fixture, not a real Core or browser profile");
 }).catch(error => { console.error(error); process.exitCode = 1; });

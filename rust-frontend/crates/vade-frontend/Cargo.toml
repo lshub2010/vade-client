@@ -22,10 +22,14 @@ dioxus-desktop = { workspace = true, optional = true }
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 gloo-timers = { version = "0.3", features = ["futures"], optional = true }
 js-sys = { version = "0.3", optional = true }
-web-sys = { version = "0.3", features = ["Window", "Crypto"], optional = true }
+web-sys = { version = "0.3", features = ["Window", "Crypto", "Storage"], optional = true }
 
 
 [target.'cfg(windows)'.dependencies]
 window-vibrancy = { version = "=0.8.1", optional = true }
 windows-version = { version = "=0.1.7", optional = true }
 windows = { version = "=0.61.3", features = ["UI_ViewManagement"], optional = true }
+
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+dioxus-ssr = "=0.7.10"
