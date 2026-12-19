@@ -48,6 +48,7 @@ impl SecondaryRoute {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SecondarySnapshot {
     pub activity: Option<PageState<ActivityRow>>,
+    pub activity_filtered: bool,
     pub capabilities: Option<PageState<CapabilityRow>>,
     pub memory: Option<PageState<MemoryRow>>,
     pub modules: Option<PageState<ModuleRow>>,
@@ -130,6 +131,9 @@ pub struct ActivityRow {
     pub title: String,
     pub state: ActivityState,
     pub summary: Option<String>,
+    pub kind: Option<&'static str>,
+    pub ended: Option<String>,
+    pub elapsed: Option<String>,
     pub time: Option<String>,
     pub session_title: Option<String>,
     pub duration: Option<String>,

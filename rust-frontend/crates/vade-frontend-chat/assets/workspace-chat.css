@@ -471,3 +471,7 @@
 }
 .chat-attachment-name { overflow-wrap: anywhere; unicode-bidi: plaintext; font-weight: 620; }
 .chat-attachment-meta { font-size: .8125rem; color: var(--chat-muted); }
+
+.chat-group-tools { margin-block-start: .35rem; min-inline-size: 0; }
+.chat-group-tools > summary { cursor: pointer; font-size: .8125rem; }
+.chat-group-action[aria-disabled="true"] { opacity: .65; cursor: not-allowed; }

@@ -19,6 +19,22 @@ global.finishFixtureStopTurn = () => {
   e(12,"turn.interrupted",{turn_id:"running-a",state:"interrupted"});
   e(13,"turn.started",{turn_id:"running-b",state:"running"});
 };
+const queueCancelFrames = [];
+const queueRows = (...ids) => ids.map(turn_id=>({turn_id,state:"queued",client_msg_id:null,enqueued_at:1}));
+const queueEvent = (seq,type,payload,owner="one") => latestSocket.frame({jsonrpc:"2.0",method:"event",
+  params:{session_id:owner,seq,type,payload}});
+global.showFixtureQueue = () => {
+  queueEvent(14,"queue.updated",{session_id:"one",running:"running-b",pending:queueRows("queue-a","queue-b")});
+  queueEvent(200,"queue.updated",{session_id:"other",running:null,pending:queueRows("foreign")},"other");
+};
+global.dequeueFixtureA = () => {
+  queueEvent(15,"turn.started",{turn_id:"queue-a",state:"running"});
+  queueEvent(14,"queue.updated",{session_id:"one",running:null,pending:queueRows("queue-a","queue-b")});
+};
+global.finishFixtureQueueCancel = () => {
+  queueEvent(16,"turn.cancelled",{turn_id:"queue-b",state:"cancelled"});
+  queueEvent(17,"queue.updated",{session_id:"one",running:"queue-a",pending:queueRows("race-running","uncertain")});
+};
 let holdNextTask = false, releaseHeldTask, hidePage = false;
 global.hideFixturePage = () => { hidePage = true; };
 global.holdNextFixtureTaskRead = () => { holdNextTask = true; };
@@ -27,6 +43,12 @@ let proof = "", modelOverride = null, modelUnavailable = false, badModelReceipt 
 const modelFrames = [];
 global.modelUnavailableOnNextCatalog = () => { modelUnavailable = true; };
 global.corruptNextModelReceipt = () => { badModelReceipt = true; };
+let badGroupReceipt = false;
+global.corruptNextGroupReceipt = () => { badGroupReceipt = true; };
+const createdGroupId = "11111111111141118111111111111111";
+const allGroups = [{group_id:"group-one",name:"项目",session_count:1, sort_order:0,created_at:1,icon:null,color:null}];
+const groupFrames = [];
+const groupReceipt = ({session_count, ...row}) => row;
 const fixtureModel = (id, available) => ({id, provider:"sample", display_name:id.split("/")[1],
   input_modalities:["text"], max_image_bytes:null, max_image_px:null, max_images_per_turn:null,
   context_window:null, supports_tools:null, priority:0, available});
@@ -108,7 +130,16 @@ global.WebSocket = class {
       queueMicrotask(() => response({sessions: [{session_id: "one", title: "core fixture", updated_at: 1,
         archived_at: null, pinned_at: null, unread: 0, state: "open"}], next_cursor: null}));
     } else if (req.method === "task/list") {
-      if (holdNextTask) {
+      if (req.params.states || req.params.kinds) {
+        if (req.params.cursor===undefined) {
+          assert.deepEqual(req.params,{limit:50,states:["failed"],kinds:["subagent"]});
+          queueMicrotask(()=>response({tasks:[{task_id:"failed-job",session_id:"one",name:"Scoped",
+            state:"failed",kind:"subagent",started_at:1000,ended_at:3000,duration_ms:2000,summary:"Fixture"}],next_cursor:"filtered-next"}));
+        } else {
+          assert.deepEqual(req.params,{limit:50,cursor:"filtered-next",states:["failed"],kinds:["subagent"]});
+          queueMicrotask(()=>response({tasks:[],next_cursor:null}));
+        }
+      } else if (holdNextTask) {
         holdNextTask = false;
         assert.deepEqual(req.params,{limit:50});
         releaseHeldTask = () => response({tasks:[],next_cursor:null});
@@ -136,7 +167,22 @@ global.WebSocket = class {
       queueMicrotask(()=>response({rev:1,state:{count:42,not_requested:"do not project"}}));
     } else if (req.method === "session/group.list") {
       assert.deepEqual(req.params, {});
-      queueMicrotask(() => response({groups: [{group_id:"group-one",name:"项目",session_count:1}]}));
+      groupFrames.push("list");
+      queueMicrotask(() => response({groups:allGroups}));
+    } else if (req.method === "session/group.create") {
+      assert.deepEqual(req.params, {name:"设计组",csrf:proof});
+      groupFrames.push("create");
+      const row={group_id:createdGroupId,name:req.params.name,session_count:0, sort_order:0,created_at:2,icon:null,color:null};
+      allGroups.push(row);
+      queueMicrotask(() => response({group: groupReceipt(row)}));
+    } else if (req.method === "session/group.update") {
+      assert.deepEqual(req.params, {group_id:createdGroupId,name:badGroupReceipt ? "待核对" : "发布组",csrf:proof});
+      groupFrames.push("update");
+      const row=allGroups[1]; row.name=req.params.name;
+      const receipt=groupReceipt(row);
+      if(badGroupReceipt) receipt.group_id="group-one";
+      badGroupReceipt=false;
+      queueMicrotask(() => response({group:receipt}));
     } else if (req.method === "session/search") {
       assert.deepEqual(req.params, {query:"测试",offset:0,limit:20});
       queueMicrotask(() => response({results:[{session_id:"one",title:"结果",matched_in:"body",snippet:"测试",
@@ -185,7 +231,7 @@ global.WebSocket = class {
       if(req.params.session_id === "readonly") {
         assert.deepEqual(req.params,{session_id:"readonly",text_outbox_v1:true});
         queueMicrotask(() => response({session_id:"readonly",from_seq:0,text_outbox_v1:false,
-          snapshot:{from_seq:0,session:{id:"readonly",state:"closed"},turns:[],messages:[
+          snapshot:{from_seq:0,session:{id:"readonly",state:"open"},queue:{running:null,pending:queueRows("readonly-pending")},turns:[],messages:[
             {id:"existing",session_id:"readonly",role:"user",parts:[
               {type:"text",text:"before"},
               {type:"image",file_id:"blb_0123456789abcdefghijklmnop",mime:"image/png",
@@ -199,7 +245,7 @@ global.WebSocket = class {
       queueMicrotask(() => {
         this.event(6, {turn_id: "t", kind: "text", text: "pre"});
         response({session_id: "one", from_seq: 5, text_outbox_v1: true, snapshot: {from_seq: 5,
-          session: {id: "one", state: "open"}, turns: [], pending_approvals: [
+          session: {id: "one", state: "open"}, queue:{running:null,pending:queueRows("lease-only")}, turns: [], pending_approvals: [
             {session_id: "one", request_id: "p", turn_id: "t", expires_at: Date.now() + 60_000,
               tool: "fixture", args: {redacted: "not projected"}}
           ], messages: [{id: "m", session_id: "one", role: "assistant", content: "fixture"},
@@ -207,6 +253,15 @@ global.WebSocket = class {
         this.event(7, {turn_id: "t", kind: "text", text: "wrong"}, "other");
         this.event(7, {turn_id: "t", kind: "text", text: "post"});
       });
+    } else if (req.method === "ui/queue.cancel") {
+      const exact = ["queue-b","race-running","uncertain"][queueCancelFrames.length];
+      assert.deepEqual(req.params,{session_id:"one",turn_id:exact,csrf:proof});
+      queueCancelFrames.push(exact);
+      if (exact === "race-running") {
+        queueMicrotask(()=>this.frame({jsonrpc:"2.0",id:req.id,error:{code:"INVALID_ARGUMENT",message:"Turn is no longer queued"}}));
+      } else {
+        queueMicrotask(()=>response({ok:exact==="queue-b"}));
+      }
     } else if (req.method === "ui/interrupt") {
       assert.deepEqual(req.params,{session_id:"one",turn_id:"running-a",csrf:proof});
       queueMicrotask(()=>response({ok:true}));
@@ -227,11 +282,14 @@ fixture.run_fixture().then(() => {
   assert.equal(calls.http.filter(([method]) => method === "DELETE").length, 1);
   assert.equal(calls.ws.filter(method => method === "ui/submit").length, 1);
   assert.equal(calls.ws.filter(method => method === "ui/interrupt").length, 1);
-  assert.equal(calls.ws.includes("ui/queue.cancel"), false);
+  assert.equal(calls.ws.includes("task/log_tail"), false);
+  assert.deepEqual(queueCancelFrames, ["queue-b","race-running","uncertain"]);
   for (const method of ["session/rename", "session/pin", "session/archive"]) {
     assert.equal(calls.ws.filter(wire => wire === method).length, 1);
   }
   assert.equal(calls.ws.filter(method => method === "session/group.assign").length, 2);
+  assert.deepEqual(groupFrames, ["list","list","list","create","list","list","list","update","list","list","list","update","list"]);
+  assert.equal(calls.ws.includes("session/group.delete"), false);
   assert.equal(calls.ws.some(method => method === "approval/decide"), false);
   assert.equal(calls.ws.filter(method => method === "ui/page.get").length, 1);
   assert.equal(calls.ws.filter(method => method === "ui/state.get").length, 1);

@@ -1,5 +1,5 @@
 use dioxus::prelude::*;
-use vade_frontend_core::{SessionEdit, SessionGroup, SessionGroupId, SessionSearchHit, SessionSearchPage,
+use vade_frontend_core::{SessionEdit, SessionGroup, SessionGroupEdit, SessionGroupId, SessionGroupName, SessionSearchHit, SessionSearchPage,
     SessionSummary, SessionTitle};
 use crate::{ChatAction, Load};
 
@@ -10,12 +10,13 @@ pub struct SessionRailTools {
     pub archived: bool,
     pub can_edit: bool,
     pub groups: Load<Vec<SessionGroup>>,
+    pub groups_need_review: bool,
     pub search: Option<(String, Load<SessionSearchPage>)>,
 }
 
 impl Default for SessionRailTools {
     fn default() -> Self {
-        Self { enabled: false, busy: false, archived: false, can_edit: false, groups: Load::Idle, search: None }
+        Self { enabled: false, busy: false, archived: false, can_edit: false, groups: Load::Idle, groups_need_review: false, search: None }
     }
 }
 
@@ -82,6 +83,7 @@ pub(crate) fn SessionManagement(
     active: Option<SessionSummary>,
     can_edit: bool,
     groups: Load<Vec<SessionGroup>>,
+    groups_need_review: bool,
     busy: bool,
     on_action: EventHandler<ChatAction>,
 ) -> Element {
@@ -97,14 +99,14 @@ pub(crate) fn SessionManagement(
                 }
             }
             if can_edit && let Some(active) = active {
-                EditRow { key: "{active.id}", active, groups, busy, on_action }
+                EditRow { key: "{active.id}", active, groups, groups_need_review, busy, on_action }
             }
         }
     }
 }
 
 #[component]
-fn EditRow(active: SessionSummary, groups: Load<Vec<SessionGroup>>, busy: bool, on_action: EventHandler<ChatAction>) -> Element {
+fn EditRow(active: SessionSummary, groups: Load<Vec<SessionGroup>>, groups_need_review: bool, busy: bool, on_action: EventHandler<ChatAction>) -> Element {
     let mut title = use_signal(|| active.title.clone().unwrap_or_default());
     let title_now = title();
     let can_rename = SessionTitle::from_text(&title_now).is_ok_and(|value| Some(value.as_str()) != active.title.as_deref());
@@ -136,7 +138,10 @@ fn EditRow(active: SessionSummary, groups: Load<Vec<SessionGroup>>, busy: bool, 
                 }
             }
             match groups {
-                Load::Ready(rows) => rsx! { GroupPicker { active, rows, busy, on_action } },
+                Load::Ready(rows) => rsx! {
+                    GroupPicker { active: active.clone(), rows: rows.clone(), busy: busy || groups_need_review, on_action }
+                    GroupEditor { session_id: active.id, rows, busy, needs_review: groups_need_review, on_action }
+                },
                 Load::Loading => rsx! { p { class: "chat-rail-hint", role: "status", "正在读取分组…" } },
                 Load::Failed => rsx! {
                     p { class: "chat-rail-hint", role: "status", "未能从 Core 读取分组。" }
@@ -180,6 +185,85 @@ fn GroupPicker(active: SessionSummary, rows: Vec<SessionGroup>, busy: bool, on_a
                 on_action.call(ChatAction::EditSession(session_id.clone(), SessionEdit::AssignGroup(selected)));
             },
             "移动到分组"
+        }
+    }
+}
+
+#[component]
+fn GroupEditor(
+    session_id: vade_frontend_core::SessionId,
+    rows: Vec<SessionGroup>,
+    busy: bool,
+    needs_review: bool,
+    on_action: EventHandler<ChatAction>,
+) -> Element {
+    let mut create_name = use_signal(String::new);
+    let mut selected = use_signal(String::new);
+    let mut rename_name = use_signal(String::new);
+    let create_text = create_name();
+    let rename_text = rename_name();
+    let target = selected();
+    let duplicate = !create_text.trim().is_empty() && rows.iter().any(|row| row.name == create_text.trim());
+    let can_edit = !busy && !needs_review;
+    let create = SessionGroupName::from_text(&create_text).ok().filter(|_| can_edit && !duplicate);
+    let rename = SessionGroupName::from_text(&rename_text).ok().and_then(|name| rows.iter()
+        .find(|row| row.id.as_str() == target)
+        .map(|row| SessionGroupEdit::rename(row, name)))
+        .filter(|edit| can_edit && edit.can_apply_to(&rows));
+    let has_groups = !rows.is_empty();
+    let selection_rows = rows.clone();
+    let create_session = session_id.clone();
+    let chosen_exists = rows.iter().any(|row| row.id.as_str() == target);
+    rsx! {
+        details { class: "chat-group-tools",
+            summary { "管理分组" }
+            div { class: "chat-session-edit",
+                label { r#for: "chat-group-create-name", "新分组名称" }
+                input { id: "chat-group-create-name", class: "vade-field vade-frost-input", r#type: "text",
+                    maxlength: "128", disabled: !can_edit, value: "{create_text}",
+                    oninput: move |event| create_name.set(event.value())
+                }
+                if duplicate {
+                    p { class: "chat-rail-hint", role: "status", "已有同名分组。" }
+                }
+                button { class: "chat-button chat-group-action vade-frost-chip", r#type: "button",
+                    aria_disabled: create.is_none().to_string(),
+                    onclick: move |_| if let Some(name) = &create {
+                        on_action.call(ChatAction::EditSessionGroup(create_session.clone(), SessionGroupEdit::Create(name.clone())));
+                    }, "新建分组"
+                }
+                label { r#for: "chat-group-rename-choice", "要重命名的分组" }
+                select { id: "chat-group-rename-choice", class: "vade-field vade-frost-input",
+                    value: "{target}", disabled: !can_edit || !has_groups,
+                    onchange: move |event| {
+                        let value = event.value();
+                        let name = selection_rows.iter().find(|row| row.id.as_str() == value)
+                            .map(|row| row.name.clone()).unwrap_or_default();
+                        selected.set(value);
+                        rename_name.set(name);
+                    },
+                    option { value: "", "选择分组" }
+                    for row in rows {
+                        option { key: "{row.id.as_str()}", value: "{row.id.as_str()}", "{row.name}" }
+                    }
+                }
+                label { r#for: "chat-group-rename-name", "分组新名称" }
+                input { id: "chat-group-rename-name", class: "vade-field vade-frost-input", r#type: "text",
+                    maxlength: "128", disabled: !can_edit || !chosen_exists, value: "{rename_text}",
+                    oninput: move |event| rename_name.set(event.value())
+                }
+                button { class: "chat-button chat-group-action vade-frost-chip", r#type: "button",
+                    aria_disabled: rename.is_none().to_string(),
+                    onclick: move |_| if let Some(edit) = &rename {
+                        on_action.call(ChatAction::EditSessionGroup(session_id.clone(), edit.clone()));
+                    }, "保存分组名称"
+                }
+                button { class: "chat-button chat-group-action vade-frost-chip", r#type: "button",
+                    aria_disabled: busy.to_string(),
+                    onclick: move |_| if !busy { on_action.call(ChatAction::ReadSessionGroups); },
+                    "刷新分组"
+                }
+            }
         }
     }
 }

@@ -23,6 +23,8 @@ pub struct Projection {
     expiries: Vec<u64>,
     stop: Option<crate::StopTarget>,
     stop_seq: Option<u64>,
+    queue: Vec<crate::QueuedTurn>,
+    queue_seq: Option<u64>,
 }
 
 impl Default for Projection {
@@ -41,6 +43,8 @@ impl Projection {
             expiries: Vec::new(),
             stop: None,
             stop_seq: None,
+            queue: Vec::new(),
+            queue_seq: None,
         }
     }
 
@@ -65,6 +69,16 @@ impl Projection {
                 .is_some_and(|t| t.writable && !t.closed)
     }
 
+    pub fn queued_turns(&self) -> &[crate::QueuedTurn] { &self.queue }
+    pub fn can_cancel(&self, target: &crate::QueuedCancelTarget) -> bool {
+        self.can_submit() && self.queue.iter().any(|row| row.cancel.as_ref() == Some(target))
+    }
+    pub fn suppress_queue_cancel(&mut self, target: &crate::QueuedCancelTarget) {
+        if let Some(row) = self.queue.iter_mut().find(|row| row.cancel.as_ref() == Some(target)) {
+            row.cancel = None;
+        }
+    }
+
     pub fn begin_attach(&mut self, target: SessionId) -> AttachTicket {
         self.generation = self.generation.wrapping_add(1);
         self.selected = Some(target.clone());
@@ -73,6 +87,8 @@ impl Projection {
         self.expiries.clear();
         self.stop = None;
         self.stop_seq = None;
+        self.queue.clear();
+        self.queue_seq = None;
         AttachTicket {
             generation: self.generation,
             target,
@@ -104,6 +120,8 @@ impl Projection {
                     self.expiries.clear();
                     self.stop = None;
                     self.stop_seq = None;
+                    self.queue.clear();
+                    self.queue_seq = None;
                     if let Some(t) = self.transcript.as_mut() {
                         t.writable = false;
                     }
@@ -125,8 +143,24 @@ impl Projection {
                 }
                 self.stop = None;
                 self.stop_seq = None;
+                self.queue.clear();
+                self.queue_seq = None;
                 self.seq = snapshot.cursor;
                 self.transcript = Some(snapshot.clone());
+                ApplyEvent::Applied
+            }
+            ClientEvent::QueueAvailability { session_id, seq, from_snapshot, rows } => {
+                if !self.current(session_id)
+                    || if *from_snapshot { *seq != self.seq } else { *seq <= self.seq }
+                    || self.queue_seq.is_some_and(|previous| *seq <= previous)
+                    || rows.iter().any(|row| row.cancel.as_ref().is_some_and(|target|
+                        target.session_id() != session_id || target.turn_id() != row.turn_id))
+                { return ApplyEvent::Ignored; }
+                self.queue = rows.clone();
+                if !self.can_submit() {
+                    for row in &mut self.queue { row.cancel = None; }
+                }
+                self.queue_seq = Some(*seq);
                 ApplyEvent::Applied
             }
             ClientEvent::StopAvailability { session_id, seq, from_snapshot, target } => {
@@ -175,7 +209,10 @@ impl Projection {
                         return ApplyEvent::Ignored;
                     }
                     transcript.writable = *writable;
-                    if !writable { self.stop = None; }
+                    if !writable {
+                        self.stop = None;
+                        for row in &mut self.queue { row.cancel = None; }
+                    }
                 }
                 ApplyEvent::Applied
             }

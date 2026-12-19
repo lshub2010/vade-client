@@ -18,13 +18,18 @@ impl BrowserClient {
     fn read_guard(&self) -> PendingRead<'_> {
         PendingRead { shared: &self.shared, id: self.shared.state.borrow().number.checked_add(1) }
     }
-    pub(super) async fn catalog_tasks(&self, cursor: Option<TaskCursor>) -> Result<TaskPage, ClientError> {
+    pub(super) async fn catalog_tasks(&self, cursor: Option<TaskCursor>, filter: TaskFilter) -> Result<TaskPage, ClientError> {
         let _busy = self.exclusive()?;
         let socket = self.online()?;
         let _pending = self.read_guard();
-        let result = self.rpc(&socket, Method::TaskList, crate::secondary::decode::tasks_request(cursor.as_ref()), false).await?;
+        let result = self.rpc(&socket, Method::TaskList, crate::secondary::decode::tasks_request(cursor.as_ref(), filter), false).await?;
         if !current_socket(&self.shared, &socket) || !self.valid_lease() { return Err(ClientError::PairingChanged); }
-        crate::secondary::decode::tasks(&result)
+        let page = crate::secondary::decode::tasks(&result)?;
+        if page.tasks.iter().any(|row| {
+            filter.kind.is_some_and(|kind| row.kind != Some(kind))
+                || filter.state.is_some_and(|state| row.state != state.wire())
+        }) { return Err(ClientError::ProtocolMismatch); }
+        Ok(page)
     }
     pub(super) async fn catalog_modules(&self) -> Result<Vec<ModuleEntry>, ClientError> {
         let _busy = self.exclusive()?;

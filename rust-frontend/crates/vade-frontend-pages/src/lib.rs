@@ -24,6 +24,8 @@ pub struct SecondaryPageProps {
     /// Optional authorized read retry. The component never calls Core, IPC or a URL directly.
     #[props(default)]
     pub on_retry: Option<Callback<()>>,
+    #[props(default)]
+    pub toolbar: Option<Element>,
 }
 
 #[allow(non_snake_case)]
@@ -33,6 +35,7 @@ pub fn SecondaryPage(props: SecondaryPageProps) -> Element {
     let route_id = props.route.id();
     let heading_id = props.external_heading.map(str::to_owned)
         .unwrap_or_else(|| format!("vd-secondary-{route_id}"));
+    let filtered_activity = props.route == SecondaryRoute::Activity && props.snapshot.activity_filtered;
     let is_ready = matches!(&content, CatalogContent::Ready { .. });
     let is_fixture = matches!(
         &content,
@@ -58,12 +61,17 @@ pub fn SecondaryPage(props: SecondaryPageProps) -> Element {
                     }
                 }
             }
+            {props.toolbar}
             match content {
                 CatalogContent::Notice { title, body, tone, busy, retry } => rsx! {
                     StatusPanel { title, body, tone, busy, retry: if retry { props.on_retry } else { None } }
                 },
                 CatalogContent::Ready { rows, .. } if rows.is_empty() => rsx! {
-                    StatusPanel { title: "没有记录", body: copy.empty }
+                    if filtered_activity {
+                        StatusPanel { title: "没有匹配的任务", body: "Core 没有返回符合所选状态与类型的任务。" }
+                    } else {
+                        StatusPanel { title: "没有记录", body: copy.empty }
+                    }
                 },
                 CatalogContent::Ready { rows, .. } => rsx! {
                     RecordList { key: "{route_id}", rows, search_label: copy.search, route_id }

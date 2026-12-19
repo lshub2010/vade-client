@@ -18,6 +18,7 @@ fn render_with_heading(route: SecondaryRoute, snapshot: SecondarySnapshot, disco
             disconnected,
             external_heading,
             on_retry: None,
+            toolbar: None,
         },
     );
     dom.rebuild_in_place();
@@ -107,6 +108,9 @@ fn fixture_marked_and_cancelling_does_not_claim_execution_stopped() {
                     title: "离线示例任务".into(),
                     state: ActivityState::Cancelling,
                     summary: None,
+                    kind: None,
+                    elapsed: None,
+                    ended: None,
                     time: None,
                     session_title: None,
                     duration: None,
@@ -170,4 +174,25 @@ fn records_remain_safe_plain_text_and_skill_proposals_are_distinct() {
         false,
     );
     assert!(html.contains("不可用") && html.contains("另有待审提案"));
+}
+
+
+#[test]
+fn activity_filtered_empty_and_escaped_details() {
+    let s = render(SecondaryRoute::Activity, SecondarySnapshot {
+        activity: Some(PageState::Ready {origin: DataOrigin::Live, rows: vec![] }),
+        activity_filtered: true, ..Default::default()
+    },false);
+    assert!(s.contains("没有匹配的任务") && !s.contains("当前没有任务"));
+    let s = render(SecondaryRoute::Activity, SecondarySnapshot {
+        activity: Some(PageState::Ready {origin: DataOrigin::Live, rows: vec![ActivityRow {
+            id: "fixture".into(), title: "Exact detail".into(), state: ActivityState::Failed,
+            summary: Some("<img src=x>".into()), kind:Some("子代理"), time: Some("2026-12-19 01:00:00 UTC".into()),
+            ended:Some("2026-12-19 01:00:01 UTC".into()), elapsed:None, duration:Some("1 秒".into()),
+            session_title: Some("session-1".into()), failure: Some("DECLINED".into()),steps:vec![],
+        }] }), ..Default::default()
+    },false);
+    assert!(s.contains("失败代码") && s.contains("总用时") && s.contains("结束时间"));
+    assert!(s.contains("子代理") && s.contains("UTC") && s.contains("&#60;img src=x&#62;") && !s.contains("<img"));
+    assert!(!s.contains("读取日志") && !s.contains("取消任务"));
 }

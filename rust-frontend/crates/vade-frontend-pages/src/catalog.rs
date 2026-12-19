@@ -270,12 +270,16 @@ fn activity(item: &ActivityRow) -> ResultRow {
     };
     let mut details = facts(&[
         ("状态", Some(state)),
+        ("类型", item.kind),
+        ("任务 ID", Some(&item.id)),
         ("摘要", item.summary.as_deref()),
         ("提示", note),
         ("会话", item.session_title.as_deref()),
-        ("时间", item.time.as_deref()),
-        ("用时", item.duration.as_deref()),
-        ("失败原因", item.failure.as_deref()),
+        ("登记时间", item.time.as_deref()),
+        ("结束时间", item.ended.as_deref()),
+        ("读取时已用时", item.elapsed.as_deref()),
+        ("总用时", item.duration.as_deref()),
+        ("失败代码", item.failure.as_deref()),
     ]);
     let steps = item
         .steps
@@ -293,7 +297,7 @@ fn activity(item: &ActivityRow) -> ResultRow {
     row(
         &item.id,
         &item.title,
-        join(&[item.session_title.as_deref(), item.time.as_deref()]),
+        join(&[item.kind, item.time.as_deref()]),
         state,
         tone,
         details,

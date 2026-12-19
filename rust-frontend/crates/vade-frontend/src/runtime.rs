@@ -5,7 +5,7 @@ use vade_frontend_chat::{ChatAction, ChatHeaderContent, ChatModel, ChatSessionRa
 use vade_frontend_core::{
     ApplyEvent, ApprovalAccess, BrowserPairingCode, ClientError, ClientEvent, ClientStatus,
     ConnectionPhase, FrontendClient, Message, MessageRole, MessageState, Projection, SessionId,
-    SearchRequest, SessionEdit, SessionGroup, SessionQuery, SessionSearchPage, StopTarget, Submission, TransportKind,
+    SearchRequest, SessionEdit, SessionGroup, SessionGroupEdit, SessionQuery, SessionSearchPage, QueuedCancelTarget, StopTarget, Submission, TransportKind,
 };
 use vade_frontend_pages::SecondaryRoute;
 
@@ -28,6 +28,7 @@ struct WorkspaceState {
     authority_epoch: u64,
     archived_view: bool,
     session_groups: Load<Vec<SessionGroup>>,
+    groups_need_review: bool,
     session_search: Option<(String, Load<SessionSearchPage>)>,
     matched_title: Option<String>,
     busy: bool,
@@ -36,6 +37,7 @@ struct WorkspaceState {
     want_transcript: bool,
     notice: Option<&'static str>,
     stop_requested: Option<StopTarget>,
+    queue_requested: Option<QueuedCancelTarget>,
 }
 
 impl WorkspaceState {
@@ -57,6 +59,7 @@ impl WorkspaceState {
             authority_epoch: 0,
             archived_view: false,
             session_groups: Load::Idle,
+            groups_need_review: false,
             session_search: None,
             matched_title: None,
             busy: false,
@@ -65,6 +68,7 @@ impl WorkspaceState {
             want_transcript: false,
             notice: None,
             stop_requested: None,
+            queue_requested: None,
         }
     }
 
@@ -80,6 +84,7 @@ impl WorkspaceState {
         if (old.phase == ConnectionPhase::Connected) != (status.phase == ConnectionPhase::Connected) {
             self.authority_epoch = self.authority_epoch.wrapping_add(1);
             self.session_groups = Load::Idle;
+            self.groups_need_review = false;
             self.session_search = None;
             if status.phase != ConnectionPhase::Connected {
                 self.busy = false;
@@ -90,6 +95,7 @@ impl WorkspaceState {
             self.scope.generation = self.scope.generation.wrapping_add(1);
             self.chat.approval_notice = false;
             self.stop_requested = None;
+            self.queue_requested = None;
             if let Load::Ready(t) = &mut self.chat.transcript {
                 t.writable = false;
             }
@@ -146,7 +152,14 @@ impl WorkspaceState {
                     }
                 }
             }
-            ClientEvent::TurnFinished { turn_id, state, .. } => {
+            ClientEvent::TurnFinished { session_id, turn_id, state, .. } => {
+                if self.queue_requested.as_ref().is_some_and(|requested|
+                    requested.session_id() == &session_id && requested.turn_id() == turn_id)
+                {
+                    self.queue_requested = None;
+                    self.notice = Some(if state == MessageState::Cancelled { "已取消该排队项。" }
+                        else { "该回合已离开队列，未取消其它回合。" });
+                }
                 for ((id, _), row) in &mut self.partial {
                     if id == &turn_id { row.state = state; }
                 }
@@ -229,6 +242,7 @@ pub fn RuntimeApp() -> Element {
             archived: state.archived_view,
             can_edit: state.chat.active_session.as_ref().is_some_and(|id| state.chat.can_send(id)),
             groups: state.session_groups.clone(),
+            groups_need_review: state.groups_need_review,
             search: state.session_search.clone(),
         };
         (state.chat.clone(), state.busy, state.notice, state.authority_epoch, state.matched_title.clone(), rail_tools)
@@ -298,6 +312,9 @@ pub fn RuntimeApp() -> Element {
             ChatAction::ReadSessionGroups => { spawn(read_session_groups(model, client)); }
             ChatAction::ArchivedView(archived) => { spawn(switch_archived(model, client, archived)); }
             ChatAction::EditSession(id, edit) => { spawn(edit_session(model, client, id, edit)); }
+            ChatAction::EditSessionGroup(id, edit) => {
+                if route() == WorkspaceRoute::Chat { spawn(edit_session_group(model, client, id, edit)); }
+            }
             ChatAction::ReloadTranscript(id) => { spawn(open_session(model, client, id, false)); }
             ChatAction::CreateSession => { spawn(create_session(model, client)); }
             ChatAction::Send(request) => { spawn(send_text(model, drafts, client, request)); }
@@ -306,10 +323,27 @@ pub fn RuntimeApp() -> Element {
             }
         }
     });
+    let (queued_rows, queue_generation) = {
+        let state = model.read();
+        (state.projection.queued_turns().to_vec(), state.scope.generation)
+    };
+    let queue_writable = status.transport == TransportKind::SameOriginBrowser && !chat.approval_notice
+        && chat.active_session.as_ref().is_some_and(|id| chat.can_send(id));
+    let cancel_client = client.clone();
+    let sidebar_extra = rsx! {
+        crate::queued_turns::QueuedTurns {
+            key: "queue-{authority_epoch}-{queue_generation}",
+            rows: queued_rows, busy, can_write: queue_writable,
+            on_cancel: move |target| {
+                if route()==WorkspaceRoute::Chat { spawn(cancel_queued_turn(model, cancel_client.clone(), target)); }
+            }
+        }
+        if let Some(panel) = registry_panel { {panel} }
+    };
     let sidebar_content = rsx! {
         if current == WorkspaceRoute::Chat {
             ChatSessionRail {
-                key: "session-rail-{authority_epoch}", tools: rail_tools, extra: registry_panel,
+                key: "session-rail-{authority_epoch}", tools: rail_tools, extra: Some(sidebar_extra),
                 status, sessions: chat.sessions.clone(), active_session: chat.active_session.clone(),
                 creating: chat.creating, has_more_sessions: chat.has_more_sessions,
                 loading_more: chat.loading_more, on_action: on_chat_action,
@@ -548,16 +582,26 @@ async fn switch_archived(mut model: Signal<WorkspaceState>, client: Rc<dyn Front
 async fn read_session_groups(mut model: Signal<WorkspaceState>, client: Rc<dyn FrontendClient>) {
     if !client.has_session_tools() || !start(model) { return; }
     let epoch = model.peek().authority_epoch;
-    model.write().session_groups = Load::Loading;
+    if !matches!(model.peek().session_groups, Load::Ready(_)) {
+        model.write().session_groups = Load::Loading;
+    }
     let result = client.session_groups().await;
     let mut state = model.write();
     if state.authority_epoch != epoch { return; }
     state.busy = false;
     if client.status().phase != ConnectionPhase::Connected { return; }
-    state.session_groups = match result {
-        Ok(rows) => Load::Ready(rows),
-        Err(_) => Load::Failed,
-    };
+    match result {
+        Ok(rows) => {
+            state.session_groups = Load::Ready(rows);
+            state.groups_need_review = false;
+        }
+        Err(_) if matches!(state.session_groups, Load::Ready(_)) => {
+            // Keep the controls and draft in place; do not accept old catalog rows as a fresh read.
+            state.groups_need_review = true;
+            state.notice = Some("未能刷新分组，请重试刷新。");
+        }
+        Err(_) => state.session_groups = Load::Failed,
+    }
 }
 
 async fn search_sessions(mut model: Signal<WorkspaceState>, client: Rc<dyn FrontendClient>, query: String, more: bool) {
@@ -630,6 +674,38 @@ async fn edit_session(mut model: Signal<WorkspaceState>, client: Rc<dyn Frontend
     }
 }
 
+async fn edit_session_group(mut model: Signal<WorkspaceState>, client: Rc<dyn FrontendClient>, id: SessionId, edit: SessionGroupEdit) {
+    let authorized = {
+        let state = model.peek();
+        !state.groups_need_review && state.chat.can_send(&id) && state.projection.can_submit()
+            && state.scope.selected.as_ref() == Some(&id) && client.has_session_tools()
+            && matches!(&state.session_groups, Load::Ready(rows) if edit.can_apply_to(rows))
+    };
+    if !authorized || !start(model) { return; }
+    let (epoch, generation) = { let state = model.peek(); (state.authority_epoch, state.scope.generation) };
+    let is_create = matches!(edit, SessionGroupEdit::Create(_));
+    let result = client.edit_session_group(id.clone(), edit).await;
+    let mut state = model.write();
+    if state.authority_epoch != epoch { return; }
+    state.busy = false;
+    if !state.selection_is(&id, generation) || client.status().phase != ConnectionPhase::Connected { return; }
+    match result {
+        Ok(rows) => {
+            state.session_groups = Load::Ready(rows);
+            state.notice = Some(if is_create { "Core 已确认新建分组。" } else { "Core 已确认分组名称。" });
+        }
+        Err(ClientError::OutcomeUnknown | ClientError::Timeout | ClientError::CoreUnavailable) => {
+            state.groups_need_review = true;
+            state.notice = Some("还不能确认分组修改。请先刷新分组核对，不要重复提交。");
+        }
+        Err(ClientError::NotFound) => {
+            state.groups_need_review = true;
+            state.notice = Some("当前分组列表已经变化，请先刷新分组。");
+        }
+        Err(error) => state.notice = Some(error_message(error)),
+    }
+}
+
 async fn open_session(mut model: Signal<WorkspaceState>, client: Rc<dyn FrontendClient>, id: SessionId, refresh: bool) {
     if !model.peek().chat.status.capabilities.list_sessions || !start(model) { return; }
     let (ticket, generation) = {
@@ -641,6 +717,7 @@ async fn open_session(mut model: Signal<WorkspaceState>, client: Rc<dyn Frontend
         if !refresh { state.chat.transcript = Load::Loading; }
         state.chat.approval_notice = false;
         state.stop_requested = None;
+        state.queue_requested = None;
         state.partial.clear();
         let ticket = state.projection.begin_attach(id.clone());
         (ticket, state.scope.generation)
@@ -674,6 +751,39 @@ async fn create_session(mut model: Signal<WorkspaceState>, client: Rc<dyn Fronte
         model.write().matched_title = None;
         open_session(model, client, created.session_id, false).await;
     }
+}
+
+async fn cancel_queued_turn(mut model: Signal<WorkspaceState>, client: Rc<dyn FrontendClient>, target: QueuedCancelTarget) {
+    let authorized = {
+        let state = model.peek();
+        state.scope.selected.as_ref()==Some(target.session_id()) && !state.chat.approval_notice
+            && state.projection.can_cancel(&target) && state.queue_requested.as_ref()!=Some(&target)
+    };
+    if !authorized || !start(model) { return; }
+    let (epoch,generation) = {
+        let mut state = model.write();
+        state.queue_requested = Some(target.clone());
+        (state.authority_epoch,state.scope.generation)
+    };
+    let result = client.cancel_queued_turn(target.clone()).await;
+    let mut state = model.write();
+    if state.authority_epoch!=epoch || !state.selection_is(target.session_id(),generation) { return; }
+    state.busy=false;
+    if state.queue_requested.as_ref()!=Some(&target) { return; } // already has the matching stream outcome
+    if result != Err(ClientError::Busy) {
+        state.projection.suppress_queue_cancel(&target);
+    }
+    state.notice = Some(match result {
+        Ok(()) => "Core 已接受取消请求，等待队列更新。",
+        Err(ClientError::Busy) => {
+            state.queue_requested = None;
+            "Core 正在处理另一项操作，未发出取消请求。"
+        }
+        Err(ClientError::NotFound | ClientError::InvalidArgument) => "该排队项已变化，未取消其它回合。",
+        Err(ClientError::OutcomeUnknown | ClientError::CoreUnavailable | ClientError::Timeout) =>
+            "未收到取消确认，请先刷新会话核对。",
+        Err(err) => error_message(err),
+    });
 }
 
 async fn stop_current_generation(mut model: Signal<WorkspaceState>, client: Rc<dyn FrontendClient>, target: StopTarget) {

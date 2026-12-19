@@ -144,6 +144,7 @@ pub fn ChatSessionRail(
             if tools.enabled {
                 SessionManagement {
                     archived: tools.archived, active, can_edit: tools.can_edit, groups: tools.groups,
+                    groups_need_review: tools.groups_need_review,
                     busy: tools.busy, on_action,
                 }
             }

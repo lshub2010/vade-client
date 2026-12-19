@@ -92,7 +92,8 @@ body {
     radial-gradient(ellipse at 94% 84%, var(--vade-sky-shadow), transparent 50%);
 }
 button, input, textarea, select { font: inherit; }
-button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible {
+button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible,
+#vade-queued-turns-title:focus {
   outline: 2px solid var(--vade-accent); outline-offset: 2px;
 }
 .vade-skip { position: fixed; inset: .5rem auto auto .5rem; z-index: 50; transform: translateY(-180%);

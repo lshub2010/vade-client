@@ -2,6 +2,7 @@
 mod session_tools;
 mod catalog;
 mod stop;
+mod queue;
 mod model_views;
 
 use futures_channel::oneshot;
@@ -68,6 +69,7 @@ struct Active {
     writable: bool,
     notices: HashMap<String, wire::Notice>,
     stop: stop::StopTracker,
+    queue: crate::queued_turns::decode::QueueTracker,
 }
 struct Opening {
     id: SessionId,
@@ -515,7 +517,7 @@ impl BrowserClient {
         let previous = {
             let mut s = self.shared.state.borrow_mut();
             let old = s.active.take();
-            s.events.retain(|event| !matches!(event, ClientEvent::StopAvailability { .. }));
+            s.events.retain(|event| !matches!(event, ClientEvent::StopAvailability { .. } | ClientEvent::QueueAvailability { .. }));
             s.opening = wanted.clone().map(|id| Opening {
                 id,
                 frames: Vec::new(),
@@ -567,16 +569,20 @@ impl BrowserClient {
             {
                 let mut s = self.shared.state.borrow_mut();
                 let stop = stop::StopTracker::from_queue(s.number, &response["snapshot"]["queue"]);
+                let queue = crate::queued_turns::decode::QueueTracker::from_snapshot(
+                    s.number, t.cursor, &t.session_id, &response["snapshot"]);
                 s.active = Some(Active {
                     id: t.session_id.clone(),
                     cursor: t.cursor,
                     writable: t.writable,
                     notices: attached.notices,
                     stop,
+                    queue,
                 });
                 s.report(ConnectionPhase::Connected, None);
                 s.emit(ClientEvent::Snapshot(t.clone()));
                 s.publish_stop(true);
+                s.publish_queue(true);
                 s.notice_event();
             }
             if let Some(opening) = opening {
@@ -702,6 +708,9 @@ impl FrontendClient for BrowserClient {
     fn submit_text(&self, submission: Submission) -> ClientFuture<'_, SendReceipt> {
         Box::pin(self.send(submission))
     }
+    fn cancel_queued_turn(&self, target: QueuedCancelTarget) -> ClientFuture<'_, ()> {
+        Box::pin(self.cancel_current_queued(target))
+    }
     fn stop_generation(&self, target: StopTarget) -> ClientFuture<'_, ()> {
         Box::pin(self.interrupt_current(target))
     }
@@ -709,14 +718,17 @@ impl FrontendClient for BrowserClient {
     fn session_groups(&self) -> ClientFuture<'_, Vec<SessionGroup>> {
         Box::pin(self.read_session_groups())
     }
+    fn edit_session_group(&self, id: SessionId, edit: SessionGroupEdit) -> ClientFuture<'_, Vec<SessionGroup>> {
+        Box::pin(self.change_group(id, edit))
+    }
     fn search_sessions(&self, request: SearchRequest) -> ClientFuture<'_, SessionSearchPage> {
         Box::pin(self.find_sessions(request))
     }
     fn edit_session(&self, id: SessionId, edit: SessionEdit) -> ClientFuture<'_, ()> {
         Box::pin(self.change_session(id, edit))
     }
-    fn read_tasks(&self, cursor: Option<TaskCursor>) -> ClientFuture<'_, TaskPage> {
-        Box::pin(self.catalog_tasks(cursor))
+    fn read_filtered_tasks(&self, cursor: Option<TaskCursor>, filter: TaskFilter) -> ClientFuture<'_, TaskPage> {
+        Box::pin(self.catalog_tasks(cursor, filter))
     }
     fn read_modules(&self) -> ClientFuture<'_, Vec<ModuleEntry>> {
         Box::pin(self.catalog_modules())
@@ -1028,7 +1040,9 @@ fn process_event(shared: &Shared, socket: &WebSocket, raw: Value) {
     };
     active.cursor = frame.seq;
     let stop_changed = active.stop.observe(&frame);
+    let queue_changed = active.queue.observe(&frame);
     if stop_changed { s.publish_stop(false); }
+    if queue_changed { s.publish_queue(false); }
     let Some(active) = s.active.as_mut() else { return; };
     match frame.kind {
         "session.closed" => {

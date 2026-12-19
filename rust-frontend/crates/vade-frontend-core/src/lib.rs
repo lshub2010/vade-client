@@ -8,9 +8,11 @@ mod model_views;
 pub use model_views::{BudgetState, ModelCatalog, ModelChoice, SessionModelChange, ModelSource, ModelSummary, ModelUsage, SessionBudget, SessionUsage, UsageDay};
 mod model;
 mod projection;
+mod queued_turns;
+pub use queued_turns::{QueuedCancelTarget, QueuedTurn};
 mod session_tools;
 mod secondary;
-pub use secondary::{TaskPage, TaskRow, TaskCursor, ModuleEntry, ModulePageRef, PassivePage};
+pub use secondary::{TaskPage, TaskRow, TaskCursor, TaskFilter, TaskKindFilter, TaskStateFilter, ModuleEntry, ModulePageRef, PassivePage};
 #[cfg(feature = "web")]
 mod wire;
 
@@ -18,7 +20,7 @@ mod wire;
 pub use browser::BrowserClient;
 pub use model::*;
 pub use projection::{ApplyEvent, AttachTicket, Projection};
-pub use session_tools::{SearchRequest, SessionEdit, SessionGroup, SessionGroupId, SessionSearchHit, SessionSearchPage, SessionTitle};
+pub use session_tools::{SearchRequest, SessionEdit, SessionGroup, SessionGroupEdit, SessionGroupId, SessionGroupName, SessionSearchHit, SessionSearchPage, SessionTitle};
 
 use std::{future::Future, pin::Pin};
 
@@ -30,6 +32,9 @@ pub trait FrontendClient {
     fn drain_events(&self) -> Vec<ClientEvent>;
     fn pair_browser(&self, code: BrowserPairingCode) -> ClientFuture<'_, ClientStatus>;
     fn reconnect_browser(&self) -> ClientFuture<'_, ClientStatus> {
+        Box::pin(async { Err(ClientError::Unsupported) })
+    }
+    fn cancel_queued_turn(&self, _: QueuedCancelTarget) -> ClientFuture<'_, ()> {
         Box::pin(async { Err(ClientError::Unsupported) })
     }
     fn disconnect(&self) -> ClientFuture<'_, ClientStatus>;
@@ -44,13 +49,19 @@ pub trait FrontendClient {
     fn session_groups(&self) -> ClientFuture<'_, Vec<SessionGroup>> {
         Box::pin(async { Err(ClientError::Unsupported) })
     }
+    fn edit_session_group(&self, _: SessionId, _: SessionGroupEdit) -> ClientFuture<'_, Vec<SessionGroup>> {
+        Box::pin(async { Err(ClientError::Unsupported) })
+    }
     fn search_sessions(&self, _: SearchRequest) -> ClientFuture<'_, SessionSearchPage> {
         Box::pin(async { Err(ClientError::Unsupported) })
     }
     fn edit_session(&self, _: SessionId, _: SessionEdit) -> ClientFuture<'_, ()> {
         Box::pin(async { Err(ClientError::Unsupported) })
     }
-    fn read_tasks(&self, _: Option<TaskCursor>) -> ClientFuture<'_, TaskPage> {
+    fn read_tasks(&self, cursor: Option<TaskCursor>) -> ClientFuture<'_, TaskPage> {
+        self.read_filtered_tasks(cursor, TaskFilter::default())
+    }
+    fn read_filtered_tasks(&self, _: Option<TaskCursor>, _: TaskFilter) -> ClientFuture<'_, TaskPage> {
         Box::pin(async { Err(ClientError::Unsupported) })
     }
     fn read_modules(&self) -> ClientFuture<'_, Vec<ModuleEntry>> {

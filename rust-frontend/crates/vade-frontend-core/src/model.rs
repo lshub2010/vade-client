@@ -301,6 +301,12 @@ pub enum ClientEvent {
     Status(ClientStatus),
     SessionListChanged,
     Snapshot(Transcript),
+    QueueAvailability {
+        session_id: SessionId,
+        seq: u64,
+        from_snapshot: bool,
+        rows: Vec<crate::QueuedTurn>,
+    },
     StopAvailability {
         session_id: SessionId,
         seq: u64,

@@ -29,6 +29,43 @@ pub struct SessionGroup {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionGroupName(String);
+impl SessionGroupName {
+    pub fn from_text(value: &str) -> Result<Self, ClientError> {
+        let value = value.trim();
+        if value.is_empty() || value.chars().take(65).count() > 64 || value.chars().any(char::is_control) {
+            return Err(ClientError::InvalidArgument);
+        }
+        Ok(Self(value.to_owned()))
+    }
+    pub fn as_str(&self) -> &str { &self.0 }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SessionGroupEdit {
+    Create(SessionGroupName),
+    Rename { group: SessionGroupId, old_name: String, name: SessionGroupName },
+}
+impl SessionGroupEdit {
+    pub fn rename(row: &SessionGroup, name: SessionGroupName) -> Self {
+        Self::Rename { group: row.id.clone(), old_name: row.name.clone(), name }
+    }
+
+    /// This is just a visibility witness; the transport must fetch it on the current connection again.
+    pub fn can_apply_to(&self, rows: &[SessionGroup]) -> bool {
+        match self {
+            Self::Create(name) => !rows.iter().any(|row| row.name == name.as_str()),
+            Self::Rename { group, old_name, name } => name.as_str() != old_name
+                && rows.iter().any(|row| &row.id == group && &row.name == old_name),
+        }
+    }
+
+    pub(crate) fn name(&self) -> &SessionGroupName {
+        match self { Self::Create(name) | Self::Rename { name, .. } => name }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionTitle(String);
 impl SessionTitle {
     /// The pinned Core requires a nonblank title after trimming.

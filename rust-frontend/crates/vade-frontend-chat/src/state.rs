@@ -75,6 +75,7 @@ pub enum ChatAction {
     ReadSessionGroups,
     ArchivedView(bool),
     EditSession(SessionId, vade_frontend_core::SessionEdit),
+    EditSessionGroup(SessionId, vade_frontend_core::SessionGroupEdit),
     CreateSession,
     ReloadTranscript(SessionId),
     Send(ChatSubmission),

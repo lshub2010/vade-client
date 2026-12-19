@@ -12,6 +12,8 @@ const PAGE_CAP: usize = 50;
 pub(crate) enum Method {
     SessionList,
     SessionGroups,
+    SessionGroupCreate,
+    SessionGroupUpdate,
     SessionSearch,
     SessionRename,
     SessionPin,
@@ -27,6 +29,7 @@ pub(crate) enum Method {
     SessionUsageGet,
     Attach,
     Interrupt,
+    QueueCancel,
     Submit,
 }
 impl Method {
@@ -34,6 +37,8 @@ impl Method {
         match self {
             Self::SessionList => "session/list",
             Self::SessionGroups => "session/group.list",
+            Self::SessionGroupCreate => "session/group.create",
+            Self::SessionGroupUpdate => "session/group.update",
             Self::SessionSearch => "session/search",
             Self::SessionRename => "session/rename",
             Self::SessionPin => "session/pin",
@@ -49,6 +54,7 @@ impl Method {
             Self::SessionUsageGet => "session/usage.get",
             Self::Attach => "ui/attach",
             Self::Interrupt => "ui/interrupt",
+            Self::QueueCancel => "ui/queue.cancel",
             Self::Submit => "ui/submit",
         }
     }
@@ -121,6 +127,31 @@ pub(crate) fn session_groups(value: &Value) -> Result<Vec<SessionGroup>, ClientE
         let name = row["name"].as_str().filter(|name| !name.trim().is_empty() && name.len() <= 400).ok_or(BAD)?;
         Ok(SessionGroup { id, name: name.to_owned(), session_count: unsigned(&row["session_count"])? })
     }).collect()
+}
+
+pub(crate) fn group_edit(edit: &SessionGroupEdit, proof: &str) -> (Method, Value) {
+    match edit {
+        SessionGroupEdit::Create(name) =>
+            (Method::SessionGroupCreate, json!({"name": name.as_str(), "csrf": proof})),
+        SessionGroupEdit::Rename { group, name, .. } =>
+            (Method::SessionGroupUpdate, json!({"group_id": group.as_str(), "name": name.as_str(), "csrf": proof})),
+    }
+}
+
+pub(crate) fn group_edit_ack(value: &Value, edit: &SessionGroupEdit, before: &[SessionGroup]) -> Result<SessionGroupId, ClientError> {
+    let row = &value["group"];
+    let id = group_id(&row["group_id"])?.ok_or(BAD)?;
+    if row["name"].as_str() != Some(edit.name().as_str())
+        || row["sort_order"].as_u64().is_none() || row["created_at"].as_u64().is_none() {
+        return Err(BAD);
+    }
+    match edit {
+        SessionGroupEdit::Create(_) if id.as_str().len() == 32
+            && id.as_str().bytes().all(|c| c.is_ascii_digit() || matches!(c, b'a'..=b'f'))
+            && !before.iter().any(|row| row.id == id) => Ok(id),
+        SessionGroupEdit::Rename { group, .. } if &id == group => Ok(id),
+        _ => Err(BAD),
+    }
 }
 
 pub(crate) fn search_request(request: &SearchRequest) -> Value {
@@ -562,6 +593,34 @@ mod tests {
         }
         assert_eq!(display_content(&json!({"content":"[文件: a.txt]"})), ("[文件: a.txt]".into(), Vec::new()));
         assert_eq!(display_content(&json!({"parts":[{"type":"file"}],"content":"[文件: a.txt]"})), (String::new(), Vec::new()));
+    }
+
+    #[test]
+    fn group_names_and_receipts_are_exact_and_never_generic() {
+        assert!(SessionGroupName::from_text(" ").is_err());
+        assert!(SessionGroupName::from_text(&"群".repeat(65)).is_err());
+        assert!(SessionGroupName::from_text("坏\n群").is_err());
+        let name = SessionGroupName::from_text("  设计组  ").unwrap();
+        assert_eq!(name.as_str(), "设计组");
+        let existing = SessionGroup {
+            id: SessionGroupId::new("existing").unwrap(), name: "旧名".to_owned(), session_count: 2,
+        };
+        let new_id = "11111111111141118111111111111111";
+        let create = SessionGroupEdit::Create(name.clone());
+        let (method, params) = group_edit(&create, "only-fixture");
+        assert_eq!(method.wire(), "session/group.create");
+        assert_eq!(params, json!({"name":"设计组","csrf":"only-fixture"}));
+        let ack = |id| json!({"group":{"group_id":id,"name":"设计组","created_at":42,"sort_order":0}});
+        assert_eq!(group_edit_ack(&ack(new_id), &create, std::slice::from_ref(&existing)).unwrap().as_str(), new_id);
+        assert!(group_edit_ack(&ack("arbitrary"), &create, &[]).is_err());
+        let rename = SessionGroupEdit::rename(&existing, name);
+        assert!(!rename.can_apply_to(&[]));
+        assert!(rename.can_apply_to(std::slice::from_ref(&existing)));
+        let (method, params) = group_edit(&rename, "only-fixture");
+        assert_eq!(method.wire(), "session/group.update");
+        assert_eq!(params, json!({"group_id":"existing","name":"设计组","csrf":"only-fixture"}));
+        assert!(group_edit_ack(&ack(new_id), &rename, &[]).is_err());
+        assert_eq!(group_edit_ack(&ack("existing"), &rename, &[]).unwrap(), existing.id);
     }
 
     #[test]
