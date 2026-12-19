@@ -7,10 +7,18 @@ use wasm_bindgen_futures::JsFuture;
 extern "C" {
     #[wasm_bindgen(js_name = rotateFixtureBrowserCookie)]
     fn rotate_fixture_browser_cookie();
+    #[wasm_bindgen(js_name = showFixtureStopTurn)]
+    fn show_fixture_stop_turn();
+    #[wasm_bindgen(js_name = finishFixtureStopTurn)]
+    fn finish_fixture_stop_turn();
     #[wasm_bindgen(js_name = holdNextFixtureTaskRead)]
     fn hold_next_task_read();
     #[wasm_bindgen(js_name = releaseHeldFixtureTaskRead)]
     fn release_held_task_read();
+    #[wasm_bindgen(js_name = modelUnavailableOnNextCatalog)]
+    fn model_unavailable_on_next_catalog();
+    #[wasm_bindgen(js_name = corruptNextModelReceipt)]
+    fn corrupt_next_model_receipt();
     #[wasm_bindgen(js_name = hideFixturePage)]
     fn hide_fixture_page();
 }
@@ -74,6 +82,8 @@ pub async fn run_fixture() -> Result<(), JsValue> {
         "wrong search projection")?;
     check(client.edit_session(id.clone(), SessionEdit::Pin(true)).await == Err(ClientError::ReadOnlySession),
         "catalog row pretended to authorize metadata write")?;
+    check(client.set_session_model(id.clone(), SessionModelChange::clear()).await == Err(ClientError::ReadOnlySession),
+        "a session-list row cannot authorize a model write")?;
     let thread = client.open_session(id.clone()).await.map_err(map)?;
     let foreign = SessionId::new("other").map_err(map)?;
     check(client.edit_session(foreign, SessionEdit::Archive(true)).await == Err(ClientError::ReadOnlySession),
@@ -93,11 +103,51 @@ pub async fn run_fixture() -> Result<(), JsValue> {
     check(deltas == ["pre", "post"], "notifying snapshot/stream order or session scope violated")?;
     check(events.iter().any(|e| matches!(e, ClientEvent::ApprovalNotices { expires_at_ms, .. }
         if expires_at_ms.len() == 1)), "missing read-only approval notice")?;
-    let sent = client.submit_text(Submission::new(id, "once", "真实测试").map_err(map)?).await.map_err(map)?;
+    let sent = client.submit_text(Submission::new(id.clone(), "once", "真实测试").map_err(map)?).await.map_err(map)?;
     check(sent.turn_id == "sent" && sent.queue_position == 1, "receipt did not come from fixture")?;
+    // A successful submit or text delta never creates an interrupt offer.
+    check(!client.drain_events().iter().any(|e|matches!(e,ClientEvent::StopAvailability{target:Some(_),..})),
+          "a submit acknowledgement or text delta created stop authority")?;
+    show_fixture_stop_turn();
+    let _ = JsFuture::from(js_sys::Promise::resolve(&JsValue::UNDEFINED)).await;
+    let witnessed = client.drain_events().into_iter().find_map(|e|match e {
+        ClientEvent::StopAvailability {target:Some(t),..}=>Some(t), _=>None,
+    }).ok_or_else(||JsValue::from_str("missing authoritative turn.started witness"))?;
+    check(witnessed.session_id().as_str()=="one" && witnessed.turn_id()=="running-a","incorrect targeted turn")?;
+    client.stop_generation(witnessed.clone()).await.map_err(map)?;
+    check(client.stop_generation(witnessed.clone()).await==Err(ClientError::NotFound),"duplicate explicit request was not suppressed")?;
+    finish_fixture_stop_turn();
+    let _ = JsFuture::from(js_sys::Promise::resolve(&JsValue::UNDEFINED)).await;
+    check(client.stop_generation(witnessed).await==Err(ClientError::NotFound),"stale A was permitted to stop current B")?;
+    let catalog = client.list_models().await.map_err(map)?;
+    check(SessionModelChange::select(&catalog, "sample/offline") == Err(ClientError::NotFound),
+        "offline catalog entry offered an override")?;
+    let change = SessionModelChange::select(&catalog, "sample/second").map_err(map)?;
+    model_unavailable_on_next_catalog();
+    check(client.set_session_model(id.clone(), change.clone()).await == Err(ClientError::NotFound),
+        "stale model picker skipped the live catalog recheck")?;
+    check(client.set_session_model(SessionId::new("other").map_err(map)?, change.clone()).await == Err(ClientError::ReadOnlySession),
+        "a different session received an override")?;
+    let chosen = client.set_session_model(id.clone(), change.clone()).await.map_err(map)?;
+    check(chosen.model_id.as_deref() == Some("sample/second") && chosen.source == ModelSource::Session,
+        "the confirmed model was not read back")?;
+    let cleared = client.set_session_model(id.clone(), SessionModelChange::clear()).await.map_err(map)?;
+    check(cleared.model_id.as_deref() == Some("sample/default") && cleared.source == ModelSource::Global,
+        "clearing did not show the actual server default")?;
+    corrupt_next_model_receipt();
+    check(client.set_session_model(id.clone(), change.clone()).await == Err(ClientError::OutcomeUnknown),
+        "wrong next-turn receipt treated as success")?;
+    let readonly = SessionId::new("readonly").map_err(map)?;
+    check(!client.open_session(readonly.clone()).await.map_err(map)?.writable,
+        "closed fixture acquired write permission")?;
+    check(client.session_model(readonly.clone()).await.map_err(map)?.source == ModelSource::Global,
+        "read-only viewer could not read its model")?;
+    check(client.set_session_model(readonly, change).await == Err(ClientError::ReadOnlySession),
+        "closed/read-only session emitted a model mutation")?;
+    client.open_session(id.clone()).await.map_err(map)?;
     rotate_fixture_browser_cookie();
-    check(client.list_sessions(SessionQuery::default()).await == Err(ClientError::PairingChanged),
-        "replaced lease did not disable further requests")?;
+    check(client.set_session_model(id, SessionModelChange::clear()).await == Err(ClientError::PairingChanged),
+        "replaced lease did not disable the model write")?;
     client.disconnect().await.map_err(map)?;
     let client = BrowserClient::new();
     client.pair_browser(BrowserPairingCode::new("fixture-fresh").map_err(map)?).await.map_err(map)?;

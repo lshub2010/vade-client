@@ -5,7 +5,7 @@ use vade_frontend_chat::{ChatAction, ChatHeaderContent, ChatModel, ChatSessionRa
 use vade_frontend_core::{
     ApplyEvent, ApprovalAccess, BrowserPairingCode, ClientError, ClientEvent, ClientStatus,
     ConnectionPhase, FrontendClient, Message, MessageRole, MessageState, Projection, SessionId,
-    SearchRequest, SessionEdit, SessionGroup, SessionQuery, SessionSearchPage, Submission, TransportKind,
+    SearchRequest, SessionEdit, SessionGroup, SessionQuery, SessionSearchPage, StopTarget, Submission, TransportKind,
 };
 use vade_frontend_pages::SecondaryRoute;
 
@@ -35,6 +35,7 @@ struct WorkspaceState {
     want_catalog: bool,
     want_transcript: bool,
     notice: Option<&'static str>,
+    stop_requested: Option<StopTarget>,
 }
 
 impl WorkspaceState {
@@ -63,6 +64,7 @@ impl WorkspaceState {
             want_catalog: false,
             want_transcript: false,
             notice: None,
+            stop_requested: None,
         }
     }
 
@@ -87,6 +89,7 @@ impl WorkspaceState {
         if old.phase == ConnectionPhase::Connected && status.phase != ConnectionPhase::Connected {
             self.scope.generation = self.scope.generation.wrapping_add(1);
             self.chat.approval_notice = false;
+            self.stop_requested = None;
             if let Load::Ready(t) = &mut self.chat.transcript {
                 t.writable = false;
             }
@@ -252,12 +255,19 @@ pub fn RuntimeApp() -> Element {
     let registry_panel = (status.phase == ConnectionPhase::Connected).then(|| {
         let session_generation = model.peek().scope.generation;
         let selected = chat.active_session.clone();
+        let can_edit_model = !busy && status.transport == TransportKind::SameOriginBrowser
+            && selected.as_ref().is_some_and(|id| chat.can_send(id));
         rsx! { ModelsAndUsage {
             key: "{authority_epoch}/{session_generation}",
             client: ModelViewClient::new(client.clone()),
-            session: selected, generation: session_generation, connected: true,
+            session: selected, generation: session_generation, connected: true, can_edit: can_edit_model,
         } }
     });
+    let visible_stop = {
+        let state = model.read();
+        state.projection.stop_target().filter(|target| !state.chat.approval_notice
+            && state.stop_requested.as_ref()!=Some(target)).cloned()
+    };
     let on_chat_action = EventHandler::new(move |action| {
         let client = action_client.clone();
         match action {
@@ -291,6 +301,9 @@ pub fn RuntimeApp() -> Element {
             ChatAction::ReloadTranscript(id) => { spawn(open_session(model, client, id, false)); }
             ChatAction::CreateSession => { spawn(create_session(model, client)); }
             ChatAction::Send(request) => { spawn(send_text(model, drafts, client, request)); }
+            ChatAction::Stop(target) => {
+                if route()==WorkspaceRoute::Chat { spawn(stop_current_generation(model, client, target)); }
+            }
         }
     });
     let sidebar_content = rsx! {
@@ -317,7 +330,7 @@ pub fn RuntimeApp() -> Element {
                 if let Some(text) = notice {
                     p { class: "vade-inline-notice vade-frost-chip", role: "status", "{text}" }
                 }
-                ChatWorkspace { model: chat, drafts, on_action: on_chat_action }
+                ChatWorkspace { model: chat, drafts, stop: visible_stop, stop_busy: busy, on_action: on_chat_action }
             } else if current == WorkspaceRoute::Profile {
                 {connection_panel}
                 crate::appearance::AppearanceCard { appearance }
@@ -627,6 +640,7 @@ async fn open_session(mut model: Signal<WorkspaceState>, client: Rc<dyn Frontend
         state.chat.active_session = Some(id.clone());
         if !refresh { state.chat.transcript = Load::Loading; }
         state.chat.approval_notice = false;
+        state.stop_requested = None;
         state.partial.clear();
         let ticket = state.projection.begin_attach(id.clone());
         (ticket, state.scope.generation)
@@ -660,6 +674,35 @@ async fn create_session(mut model: Signal<WorkspaceState>, client: Rc<dyn Fronte
         model.write().matched_title = None;
         open_session(model, client, created.session_id, false).await;
     }
+}
+
+async fn stop_current_generation(mut model: Signal<WorkspaceState>, client: Rc<dyn FrontendClient>, target: StopTarget) {
+    let authorized = {
+        let state = model.peek();
+        state.scope.selected.as_ref()==Some(target.session_id()) && !state.chat.approval_notice
+            && state.projection.stop_target()==Some(&target) && state.stop_requested.as_ref()!=Some(&target)
+    };
+    if !authorized || !start(model) { return; }
+    let (epoch,generation) = {
+        let mut state = model.write();
+        state.stop_requested=Some(target.clone());
+        (state.authority_epoch,state.scope.generation)
+    };
+    let result = client.stop_generation(target.clone()).await;
+    let mut state = model.write();
+    if state.authority_epoch!=epoch || !state.selection_is(target.session_id(),generation) { return; }
+    state.busy=false;
+    state.notice = Some(match result {
+        Ok(()) => "Core 已接受停止请求，等待会话更新。",
+        Err(ClientError::Busy) => {
+            state.stop_requested=None;
+            "Core 正在处理另一项操作，未发送停止请求。"
+        }
+        Err(ClientError::NotFound) => "这次生成已经变化，未停止其它回复。",
+        Err(ClientError::OutcomeUnknown | ClientError::CoreUnavailable | ClientError::Timeout) =>
+            "未收到停止确认，请先刷新会话核对。",
+        Err(err) => error_message(err),
+    });
 }
 
 async fn send_text(mut model: Signal<WorkspaceState>, mut drafts: Signal<DraftBook>, client: Rc<dyn FrontendClient>, request: ChatSubmission) {

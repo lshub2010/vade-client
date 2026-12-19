@@ -78,6 +78,7 @@ pub enum ChatAction {
     CreateSession,
     ReloadTranscript(SessionId),
     Send(ChatSubmission),
+    Stop(vade_frontend_core::StopTarget),
 }
 
 #[derive(Clone, PartialEq, Eq)]

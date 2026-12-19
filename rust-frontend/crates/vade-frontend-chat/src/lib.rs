@@ -183,6 +183,8 @@ pub fn ChatHeaderContent(model: ChatModel, #[props(default)] matched_title: Opti
 pub fn ChatWorkspace(
     model: ChatModel,
     drafts: Signal<DraftBook>,
+    #[props(default)] stop: Option<vade_frontend_core::StopTarget>,
+    #[props(default)] stop_busy: bool,
     on_action: EventHandler<ChatAction>,
 ) -> Element {
     let list_can_refresh = model.can_list();
@@ -264,6 +266,8 @@ pub fn ChatWorkspace(
                     Composer {
                         key: "{session_id}",
                         session_id: session_id.clone(),
+                        stop: stop.clone().filter(|target| target.session_id()==session_id && model.can_send(session_id)),
+                        stop_busy,
                         writable: model.can_send(session_id),
                         can_reload: list_can_refresh && !transcript_busy,
                         blocked_reason: composer_blocked_reason(&model, session_id),
@@ -499,6 +503,8 @@ fn ChatIcon(path_data: &'static str) -> Element {
 #[component]
 fn Composer(
     session_id: SessionId,
+    #[props(default)] stop: Option<vade_frontend_core::StopTarget>,
+    #[props(default)] stop_busy: bool,
     writable: bool,
     can_reload: bool,
     blocked_reason: Option<&'static str>,
@@ -567,6 +573,13 @@ fn Composer(
                             aria_controls: "chat-message-input", aria_expanded: is_expanded.to_string(),
                             onclick: move |_| expanded.set(!is_expanded),
                             ChatIcon { path_data: expand_icon }
+                        }
+                    }
+                    if let Some(target) = stop {
+                        button { class: "chat-button chat-stop vade-frost-chip", r#type: "button",
+                            aria_label: "停止生成", title: "停止生成", disabled: stop_busy,
+                            onclick: move |_| on_action.call(ChatAction::Stop(target.clone())),
+                            ChatIcon { path_data: "M8 8h8v8H8z" }
                         }
                     }
                     button { class: "chat-button chat-primary chat-send vade-frost-chip", r#type: "button",

@@ -21,6 +21,8 @@ pub struct Projection {
     transcript: Option<Transcript>,
     seq: u64,
     expiries: Vec<u64>,
+    stop: Option<crate::StopTarget>,
+    stop_seq: Option<u64>,
 }
 
 impl Default for Projection {
@@ -37,6 +39,8 @@ impl Projection {
             transcript: None,
             seq: 0,
             expiries: Vec::new(),
+            stop: None,
+            stop_seq: None,
         }
     }
 
@@ -48,6 +52,9 @@ impl Projection {
     }
     pub fn approval_expiries(&self) -> &[u64] {
         &self.expiries
+    }
+    pub fn stop_target(&self) -> Option<&crate::StopTarget> {
+        if self.can_submit() { self.stop.as_ref() } else { None }
     }
     pub fn can_submit(&self) -> bool {
         self.status.phase == ConnectionPhase::Connected
@@ -64,6 +71,8 @@ impl Projection {
         self.transcript = None;
         self.seq = 0;
         self.expiries.clear();
+        self.stop = None;
+        self.stop_seq = None;
         AttachTicket {
             generation: self.generation,
             target,
@@ -93,6 +102,8 @@ impl Projection {
                 if was_connected && status.phase != ConnectionPhase::Connected {
                     self.generation = self.generation.wrapping_add(1);
                     self.expiries.clear();
+                    self.stop = None;
+                    self.stop_seq = None;
                     if let Some(t) = self.transcript.as_mut() {
                         t.writable = false;
                     }
@@ -112,8 +123,21 @@ impl Projection {
                 {
                     return ApplyEvent::Ignored;
                 }
+                self.stop = None;
+                self.stop_seq = None;
                 self.seq = snapshot.cursor;
                 self.transcript = Some(snapshot.clone());
+                ApplyEvent::Applied
+            }
+            ClientEvent::StopAvailability { session_id, seq, from_snapshot, target } => {
+                if !self.current(session_id)
+                    || if *from_snapshot { *seq != self.seq } else { *seq <= self.seq }
+                    || self.stop_seq.is_some_and(|previous| *seq <= previous)
+                    || target.as_ref().is_some_and(|t| t.session_id()!=session_id)
+                { return ApplyEvent::Ignored; }
+                // Do not consume the seq here: a terminal event and its stop revocation may share it.
+                self.stop = target.clone();
+                self.stop_seq = Some(*seq);
                 ApplyEvent::Applied
             }
             ClientEvent::TextDelta {
@@ -124,6 +148,10 @@ impl Projection {
             } => {
                 if !self.current(session_id) || *seq <= self.seq {
                     return ApplyEvent::Ignored;
+                }
+                if let ClientEvent::TurnFinished { turn_id, .. } = event
+                    && self.stop.as_ref().is_some_and(|t| t.turn_id()==turn_id) {
+                    self.stop = None;
                 }
                 self.seq = *seq;
                 ApplyEvent::Applied
@@ -147,6 +175,7 @@ impl Projection {
                         return ApplyEvent::Ignored;
                     }
                     transcript.writable = *writable;
+                    if !writable { self.stop = None; }
                 }
                 ApplyEvent::Applied
             }

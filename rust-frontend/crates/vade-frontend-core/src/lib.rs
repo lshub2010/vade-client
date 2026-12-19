@@ -5,7 +5,7 @@
 #[cfg(all(target_arch = "wasm32", feature = "web"))]
 mod browser;
 mod model_views;
-pub use model_views::{BudgetState, ModelCatalog, ModelChoice, ModelSource, ModelSummary, ModelUsage, SessionBudget, SessionUsage, UsageDay};
+pub use model_views::{BudgetState, ModelCatalog, ModelChoice, SessionModelChange, ModelSource, ModelSummary, ModelUsage, SessionBudget, SessionUsage, UsageDay};
 mod model;
 mod projection;
 mod session_tools;
@@ -37,6 +37,9 @@ pub trait FrontendClient {
     fn open_session(&self, session: SessionId) -> ClientFuture<'_, Transcript>;
     fn create_session(&self) -> ClientFuture<'_, Transcript>;
     fn submit_text(&self, submission: Submission) -> ClientFuture<'_, SendReceipt>;
+    fn stop_generation(&self, _: StopTarget) -> ClientFuture<'_, ()> {
+        Box::pin(async { Err(ClientError::Unsupported) })
+    }
     fn has_session_tools(&self) -> bool { false }
     fn session_groups(&self) -> ClientFuture<'_, Vec<SessionGroup>> {
         Box::pin(async { Err(ClientError::Unsupported) })
@@ -57,6 +60,9 @@ pub trait FrontendClient {
         Box::pin(async { Err(ClientError::Unsupported) })
     }
     fn session_model(&self, _: SessionId) -> ClientFuture<'_, ModelChoice> {
+        Box::pin(async { Err(ClientError::Unsupported) })
+    }
+    fn set_session_model(&self, _: SessionId, _: SessionModelChange) -> ClientFuture<'_, ModelChoice> {
         Box::pin(async { Err(ClientError::Unsupported) })
     }
     fn session_usage(&self, _: SessionId) -> ClientFuture<'_, SessionUsage> {

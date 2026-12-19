@@ -23,8 +23,10 @@ pub(crate) enum Method {
     ModuleState,
     ModelList,
     SessionModelGet,
+    SessionModelSet,
     SessionUsageGet,
     Attach,
+    Interrupt,
     Submit,
 }
 impl Method {
@@ -43,8 +45,10 @@ impl Method {
             Self::ModuleState => "ui/state.get",
             Self::ModelList => "model/list",
             Self::SessionModelGet => "session/model.get",
+            Self::SessionModelSet => "session/model.set",
             Self::SessionUsageGet => "session/usage.get",
             Self::Attach => "ui/attach",
+            Self::Interrupt => "ui/interrupt",
             Self::Submit => "ui/submit",
         }
     }

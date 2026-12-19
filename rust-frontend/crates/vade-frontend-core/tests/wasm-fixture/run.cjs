@@ -6,11 +6,30 @@ if (!modulePath) throw new Error("Pass wasm-bindgen's --target nodejs output .js
 const calls = {http: [], ws: [], pairings: 0};
 const origins = new URL("http://127.0.0.1:17767");
 let cookie = "";
+let latestSocket;
+global.showFixtureStopTurn = () => {
+  const e = (seq,type,payload,owner="one") => latestSocket.frame({jsonrpc:"2.0",method:"event",params:{session_id:owner,seq,type,payload}});
+  e(8,"turn.approval_resolved",{turn_id:"t",request_id:"p",decision:"deny",state:"running"});
+  e(9,"turn.started",{turn_id:"foreign",state:"running"},"other");
+  e(10,"queue.updated",{session_id:"one",running:null,running_state:null,pending:[{turn_id:"queued",state:"queued"}]});
+  e(11,"turn.started",{turn_id:"running-a", state:"running"});
+}
+global.finishFixtureStopTurn = () => {
+  const e = (seq,type,payload) => latestSocket.frame({jsonrpc:"2.0",method:"event",params:{session_id:"one",seq,type,payload}});
+  e(12,"turn.interrupted",{turn_id:"running-a",state:"interrupted"});
+  e(13,"turn.started",{turn_id:"running-b",state:"running"});
+};
 let holdNextTask = false, releaseHeldTask, hidePage = false;
 global.hideFixturePage = () => { hidePage = true; };
 global.holdNextFixtureTaskRead = () => { holdNextTask = true; };
 global.releaseHeldFixtureTaskRead = () => { assert.equal(typeof releaseHeldTask, "function"); releaseHeldTask(); releaseHeldTask=undefined; };
-let proof = "";
+let proof = "", modelOverride = null, modelUnavailable = false, badModelReceipt = false;
+const modelFrames = [];
+global.modelUnavailableOnNextCatalog = () => { modelUnavailable = true; };
+global.corruptNextModelReceipt = () => { badModelReceipt = true; };
+const fixtureModel = (id, available) => ({id, provider:"sample", display_name:id.split("/")[1],
+  input_modalities:["text"], max_image_bytes:null, max_image_px:null, max_images_per_turn:null,
+  context_window:null, supports_tools:null, priority:0, available});
 global.HTMLDocument = class {
   get cookie() { return cookie; }
 };
@@ -65,6 +84,7 @@ global.WebSocket = class {
   readyState = 0;
   bufferedAmount = 0;
   constructor(url) {
+    latestSocket=this;
     assert.equal(url, "wss://core-fixture.test/ws");
     queueMicrotask(() => { this.readyState = 1; this.onopen?.({}); });
   }
@@ -134,7 +154,40 @@ global.WebSocket = class {
       const correct = calls.ws.filter(v=>v==="session/group.assign").length === 1 ? "group-one" : null;
       assert.deepEqual(req.params,{session_id:"one",group_id:correct,csrf:proof});
       queueMicrotask(() => response({ok:true,group_id:correct}));
+    } else if (req.method === "model/list") {
+      assert.deepEqual(req.params, {});
+      modelFrames.push("catalog");
+      const secondAvailable = !modelUnavailable;
+      modelUnavailable = false;
+      queueMicrotask(() => response({revision:4,not_modified:false,models:[
+        fixtureModel("sample/default",true), fixtureModel("sample/second",secondAvailable), fixtureModel("sample/offline",false)
+      ],default:{model_id:"sample/default",source:"global",resolved:true}}));
+    } else if (req.method === "session/model.set") {
+      const expected = modelFrames.filter(v => v === "set").length === 1 ? null : "sample/second";
+      assert.deepEqual(req.params, {session_id:"one",model_id:expected,csrf:proof});
+      modelFrames.push("set");
+      modelOverride = expected;
+      const effective_at = badModelReceipt ? "now" : "next_turn";
+      badModelReceipt = false;
+      queueMicrotask(() => response({model_id:modelOverride || "sample/default",source:modelOverride ? "session" : "global", effective_at}));
+    } else if (req.method === "session/model.get") {
+      const id = req.params.session_id;
+      assert.ok(["one","readonly"].includes(id));
+      assert.deepEqual(req.params,{session_id:id});
+      modelFrames.push(id === "one" ? "verify" : "readonly");
+      const chosen = id === "one" ? modelOverride : null;
+      queueMicrotask(() => response({model_id:chosen || "sample/default",source:chosen ? "session" : "global",resolved:true}));
+    } else if (req.method === "ui/detach") {
+      const expected = calls.ws.filter(v=>v==="ui/detach").length === 1 ? "one" : "readonly";
+      assert.deepEqual(req.params,{session_id:expected});
+      assert.equal(req.id,undefined);
     } else if (req.method === "ui/attach") {
+      if(req.params.session_id === "readonly") {
+        assert.deepEqual(req.params,{session_id:"readonly",text_outbox_v1:true});
+        queueMicrotask(() => response({session_id:"readonly",from_seq:0,text_outbox_v1:false,
+          snapshot:{from_seq:0,session:{id:"readonly",state:"closed"},turns:[],messages:[]}}));
+        return;
+      }
       assert.deepEqual(req.params, {session_id: "one", text_outbox_v1: true});
       queueMicrotask(() => {
         this.event(6, {turn_id: "t", kind: "text", text: "pre"});
@@ -147,6 +200,9 @@ global.WebSocket = class {
         this.event(7, {turn_id: "t", kind: "text", text: "wrong"}, "other");
         this.event(7, {turn_id: "t", kind: "text", text: "post"});
       });
+    } else if (req.method === "ui/interrupt") {
+      assert.deepEqual(req.params,{session_id:"one",turn_id:"running-a",csrf:proof});
+      queueMicrotask(()=>response({ok:true}));
     } else if (req.method === "ui/submit") {
       assert.deepEqual(req.params, {client_msg_id: "once", content: [{text: "真实测试", type: "text"}],
         csrf: proof, session_id: "one", text_outbox_v1: true});
@@ -163,6 +219,8 @@ global.window.location = new URL("https://core-fixture.test");
 fixture.run_fixture().then(() => {
   assert.equal(calls.http.filter(([method]) => method === "DELETE").length, 1);
   assert.equal(calls.ws.filter(method => method === "ui/submit").length, 1);
+  assert.equal(calls.ws.filter(method => method === "ui/interrupt").length, 1);
+  assert.equal(calls.ws.includes("ui/queue.cancel"), false);
   for (const method of ["session/rename", "session/pin", "session/archive"]) {
     assert.equal(calls.ws.filter(wire => wire === method).length, 1);
   }
@@ -171,5 +229,8 @@ fixture.run_fixture().then(() => {
   assert.equal(calls.ws.filter(method => method === "ui/page.get").length, 1);
   assert.equal(calls.ws.filter(method => method === "ui/state.get").length, 1);
   assert.equal(calls.ws.includes("ui/tool.call"), false);
+  assert.deepEqual(modelFrames, ["catalog","catalog","catalog","set","verify","set","verify","catalog","set","readonly"]);
+  assert.equal(calls.ws.includes("model/discover"), false);
+
   console.log("PASS: actual Rust Wasm through deterministic browser/API fixture, not a real Core or browser profile");
 }).catch(error => { console.error(error); process.exitCode = 1; });

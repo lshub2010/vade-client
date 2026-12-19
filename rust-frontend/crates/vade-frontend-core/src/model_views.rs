@@ -33,6 +33,30 @@ pub struct ModelCatalog {
     pub default_model: ModelChoice,
 }
 
+/// Set a model that a catalog reports available, or explicitly clear the session override.
+/// The browser revalidates a selection against a fresh server catalog before issuing the write.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionModelChange(Option<String>);
+
+impl SessionModelChange {
+    pub fn select(catalog: &ModelCatalog, model_id: &str) -> Result<Self, crate::ClientError> {
+        let (provider, name) = model_id.split_once('/').ok_or(crate::ClientError::InvalidArgument)?;
+        if provider.trim().is_empty() || name.trim().is_empty() || model_id.len() > 512
+            || model_id.ends_with('/') || model_id.chars().any(char::is_control) {
+            return Err(crate::ClientError::InvalidArgument);
+        }
+        if !catalog.models.iter().any(|entry| entry.id == model_id && entry.available) {
+            return Err(crate::ClientError::NotFound);
+        }
+        Ok(Self(Some(model_id.to_string())))
+    }
+
+    pub const fn clear() -> Self { Self(None) }
+
+    #[cfg(feature = "web")]
+    pub(crate) fn model_id(&self) -> Option<&str> { self.0.as_deref() }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BudgetState { Off, Ok, Warn, Exceeded }
 
@@ -107,18 +131,48 @@ pub(crate) mod decode {
     fn uint(val: &Value) -> Result<u64, ClientError> { val.as_u64().ok_or(BAD) }
     fn boolean(val: &Value) -> Result<bool, ClientError> { val.as_bool().ok_or(BAD) }
 
+    fn model_source(val: &Value) -> Result<ModelSource, ClientError> {
+        match val.as_str() {
+            Some("session") => Ok(ModelSource::Session),
+            Some("global") => Ok(ModelSource::Global),
+            Some("priority") => Ok(ModelSource::Priority),
+            Some("none") => Ok(ModelSource::None),
+            _ => Err(BAD),
+        }
+    }
+
     pub(crate) fn choice(val: &Value) -> Result<ModelChoice, ClientError> {
         let model_id = nullable(val, "model_id", |v| bounded(v, 512))?;
-        let source = match val["source"].as_str() {
-            Some("session") => ModelSource::Session,
-            Some("global") => ModelSource::Global,
-            Some("priority") => ModelSource::Priority,
-            Some("none") => ModelSource::None,
-            _ => return Err(BAD),
-        };
+        let source = model_source(&val["source"])?;
         let resolved = boolean(&val["resolved"])?;
         if resolved && model_id.is_none() { return Err(BAD); }
         Ok(ModelChoice { model_id, source, resolved })
+    }
+
+
+    pub(crate) fn model_set_request(session: &SessionId, change: &SessionModelChange, proof: &str) -> Value {
+        serde_json::json!({"session_id":session.as_str(),"model_id":change.model_id(),"csrf":proof})
+    }
+
+    pub(crate) fn confirms(change: &SessionModelChange, model_id: Option<&str>, source: ModelSource) -> bool {
+        match change.model_id() {
+            Some(want) => source == ModelSource::Session && model_id == Some(want),
+            None => match source {
+                ModelSource::Session => false,
+                ModelSource::None => model_id.is_none(),
+                ModelSource::Global | ModelSource::Priority => model_id.is_some(),
+            },
+        }
+    }
+
+    pub(crate) fn model_set_ack(val: &Value, change: &SessionModelChange) -> Result<(), ClientError> {
+        let model_id = nullable(val, "model_id", |v| bounded(v, 512))?;
+        if val["effective_at"].as_str() != Some("next_turn")
+            || !confirms(change, model_id.as_deref(), model_source(&val["source"])?)
+        {
+            return Err(BAD);
+        }
+        Ok(())
     }
 
     pub(crate) fn catalog(val: &Value) -> Result<ModelCatalog, ClientError> {
@@ -232,6 +286,34 @@ pub(crate) mod decode {
             assert_eq!(catalog(&json!({"revision":8,"not_modified":true,"models":null})), Err(BAD));
             assert!(!choice(&json!({"model_id":"module/offline","source":"session","resolved":false})).unwrap().resolved);
             assert!(choice(&json!({"model_id":null,"source":"none","resolved":true})).is_err());
+        }
+
+        #[test]
+        fn model_change_rejects_offline_and_requires_a_scoped_next_turn_receipt() {
+            let mut catalog = ModelCatalog {
+                revision: 1,
+                default_model: ModelChoice { model_id: None, source: ModelSource::None, resolved: false },
+                models: vec![ModelSummary {
+                    id: "fixture/target".into(), provider: "fixture".into(), display_name: "Test".into(),
+                    input_modalities: None, max_image_bytes: None, max_image_px: None,
+                    max_images_per_turn: None, context_window: None, supports_tools: None,
+                    priority: 0, available: false,
+                }],
+            };
+            assert_eq!(SessionModelChange::select(&catalog, "fixture/target"), Err(ClientError::NotFound));
+            assert_eq!(SessionModelChange::select(&catalog, "fixture/"), Err(ClientError::InvalidArgument));
+            catalog.models[0].available = true;
+            let change = SessionModelChange::select(&catalog, "fixture/target").unwrap();
+            let clear = SessionModelChange::clear();
+            let session = SessionId::new("session-a").unwrap();
+            assert_eq!(model_set_request(&session, &clear, "fixture-proof"),
+                json!({"session_id":"session-a","model_id":null,"csrf":"fixture-proof"}));
+            assert_eq!(model_set_ack(&json!({"model_id":"fixture/target","source":"session","effective_at":"next_turn"}), &change), Ok(()));
+            assert_eq!(model_set_ack(&json!({"model_id":"fixture/other","source":"session","effective_at":"next_turn"}), &change), Err(BAD));
+            assert_eq!(model_set_ack(&json!({"model_id":"fixture/target","source":"session","effective_at":"current_turn"}), &change), Err(BAD));
+            assert_eq!(model_set_ack(&json!({"model_id":"fixture/default","source":"global","effective_at":"next_turn"}), &clear), Ok(()));
+            assert_eq!(model_set_ack(&json!({"model_id":null,"source":"session","effective_at":"next_turn"}), &clear), Err(BAD));
+            assert_eq!(model_set_ack(&json!({"source":"none","effective_at":"next_turn"}), &clear), Err(BAD));
         }
 
         fn ledger() -> Value {

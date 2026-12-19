@@ -1,6 +1,7 @@
 //! Real browser transport for the exact deployed HTTPS Core data origin. No native backend here.
 mod session_tools;
 mod catalog;
+mod stop;
 mod model_views;
 
 use futures_channel::oneshot;
@@ -66,6 +67,7 @@ struct Active {
     cursor: u64,
     writable: bool,
     notices: HashMap<String, wire::Notice>,
+    stop: stop::StopTracker,
 }
 struct Opening {
     id: SessionId,
@@ -513,6 +515,7 @@ impl BrowserClient {
         let previous = {
             let mut s = self.shared.state.borrow_mut();
             let old = s.active.take();
+            s.events.retain(|event| !matches!(event, ClientEvent::StopAvailability { .. }));
             s.opening = wanted.clone().map(|id| Opening {
                 id,
                 frames: Vec::new(),
@@ -563,14 +566,17 @@ impl BrowserClient {
             let t = attached.transcript;
             {
                 let mut s = self.shared.state.borrow_mut();
+                let stop = stop::StopTracker::from_queue(s.number, &response["snapshot"]["queue"]);
                 s.active = Some(Active {
                     id: t.session_id.clone(),
                     cursor: t.cursor,
                     writable: t.writable,
                     notices: attached.notices,
+                    stop,
                 });
                 s.report(ConnectionPhase::Connected, None);
                 s.emit(ClientEvent::Snapshot(t.clone()));
+                s.publish_stop(true);
                 s.notice_event();
             }
             if let Some(opening) = opening {
@@ -696,6 +702,9 @@ impl FrontendClient for BrowserClient {
     fn submit_text(&self, submission: Submission) -> ClientFuture<'_, SendReceipt> {
         Box::pin(self.send(submission))
     }
+    fn stop_generation(&self, target: StopTarget) -> ClientFuture<'_, ()> {
+        Box::pin(self.interrupt_current(target))
+    }
     fn has_session_tools(&self) -> bool { self.status().phase == ConnectionPhase::Connected }
     fn session_groups(&self) -> ClientFuture<'_, Vec<SessionGroup>> {
         Box::pin(self.read_session_groups())
@@ -714,6 +723,9 @@ impl FrontendClient for BrowserClient {
     }
     fn list_models(&self) -> ClientFuture<'_, ModelCatalog> { Box::pin(self.read_model_catalog()) }
     fn session_model(&self, session: SessionId) -> ClientFuture<'_, ModelChoice> { Box::pin(self.read_session_model(session)) }
+    fn set_session_model(&self, session: SessionId, change: SessionModelChange) -> ClientFuture<'_, ModelChoice> {
+        Box::pin(self.change_session_model(session, change))
+    }
     fn session_usage(&self, session: SessionId) -> ClientFuture<'_, SessionUsage> { Box::pin(self.read_session_usage(session)) }
 
     fn read_module_page(&self, page: ModulePageRef) -> ClientFuture<'_, PassivePage> {
@@ -1015,6 +1027,9 @@ fn process_event(shared: &Shared, socket: &WebSocket, raw: Value) {
         return;
     };
     active.cursor = frame.seq;
+    let stop_changed = active.stop.observe(&frame);
+    if stop_changed { s.publish_stop(false); }
+    let Some(active) = s.active.as_mut() else { return; };
     match frame.kind {
         "session.closed" => {
             active.writable = false;

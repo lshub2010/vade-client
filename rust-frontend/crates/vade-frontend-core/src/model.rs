@@ -243,11 +243,30 @@ pub struct SendReceipt {
     pub queue_position: u32,
 }
 
+/// Evidence of a particular running turn and the attachment that witnessed it.
+/// A decoded text delta or successful send receipt cannot construct it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StopTarget {
+    pub(crate) session_id: SessionId,
+    pub(crate) turn_id: String,
+    pub(crate) attachment: u32,
+}
+impl StopTarget {
+    pub fn session_id(&self) -> &SessionId { &self.session_id }
+    pub fn turn_id(&self) -> &str { &self.turn_id }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClientEvent {
     Status(ClientStatus),
     SessionListChanged,
     Snapshot(Transcript),
+    StopAvailability {
+        session_id: SessionId,
+        seq: u64,
+        from_snapshot: bool,
+        target: Option<StopTarget>,
+    },
     TextDelta {
         session_id: SessionId,
         turn_id: String,

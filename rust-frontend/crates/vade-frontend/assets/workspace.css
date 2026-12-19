@@ -281,7 +281,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
   color: var(--vade-accent); --vade-frost-base: var(--vade-accent-fill);
   background: var(--vade-frost-paint, var(--vade-accent-fill)); font-weight: 620; }
 .vade-button:active { border-color: var(--vade-accent); }
-.vade-button:disabled { opacity: .65; cursor: not-allowed; }
+.vade-button:disabled,
+.vade-button[aria-disabled="true"] { opacity: .65; cursor: not-allowed; }
 @media (max-width: 45rem) {
   :root { --vade-header-block: 3.875rem; --vade-header-spill: 2.5rem; --vade-header-inset: .8rem; }
   .vade-shell { grid-template-columns: minmax(0, 1fr); }
