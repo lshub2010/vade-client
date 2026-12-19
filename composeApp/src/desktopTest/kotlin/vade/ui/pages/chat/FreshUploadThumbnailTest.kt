@@ -7,6 +7,7 @@ import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import vade.ui.app.storedImage
 import vade.ui.chat.AttachmentState
 import vade.ui.chat.AttachmentView
 import vade.ui.chat.ContentPart
@@ -44,6 +45,16 @@ class FreshUploadThumbnailTest {
         assertEquals(original, samePickedObject)
         assertEquals(original.hashCode(), samePickedObject.hashCode())
         assertNotEquals(original, differentPickedObjectWithIdenticalData)
+    }
+
+    @Test
+    fun confirmedImageAsFileKeepsExplicitSaveButNeverStartsAnAutomaticThumbnailRead() {
+        val file = ContentPart.File(id, selected.name, selected.sizeBytes, selected.mime)
+        val downgraded = chip.copy(part = file, asFile = true)
+        assertNotNull(file.storedImage()) // The existing explicit save route is still eligible.
+        assertNull(freshUploadReceipt(downgraded))
+        assertNull(freshUploadReceipt(downgraded.copy(asFile = false))) // The actual part is authoritative.
+        assertNotNull(freshUploadReceipt(chip)) // A genuine, current image still qualifies.
     }
 
     @Test

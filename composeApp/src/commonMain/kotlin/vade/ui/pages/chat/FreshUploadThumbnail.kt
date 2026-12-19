@@ -41,7 +41,10 @@ internal fun freshUploadReceipt(chip: StagedAttachment): FreshUploadReceipt? {
     val selected = chip.pending ?: return null
     val width = selected.width?.takeIf { it in 1..2048 } ?: return null
     val height = selected.height?.takeIf { it in 1..2048 } ?: return null
-    val image = chip.part.storedImage() ?: return null
+    // A user-confirmed file stays a file card. MIME and picker dimensions
+    // alone never authorize automatically reading a thumbnail for that card.
+    val part = chip.part as? ContentPart.Image ?: return null
+    val image = part.storedImage() ?: return null
     if (image.fileId != chip.attachment.fileId || image.mime != chip.attachment.mime ||
         image.mime != selected.mime || image.size != selected.sizeBytes) return null
     return FreshUploadReceipt(uploadId, chip.part, image, width, height, selected)
