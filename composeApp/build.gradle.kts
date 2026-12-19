@@ -100,6 +100,7 @@ val vadeVersion = (project.findProperty("vadeVersion") as? String)?.trim().orEmp
 val generateVadeBuildConfig = tasks.register("generateVadeBuildConfig") {
     val outDir = layout.buildDirectory.dir("generated/vadeBuildConfig")
     val version = vadeVersion
+    inputs.property("vadeVersion", version) // A version bump must invalidate a previously generated about page.
     outputs.dir(outDir)
     doLast {
         val buildTime = DateTimeFormatter
