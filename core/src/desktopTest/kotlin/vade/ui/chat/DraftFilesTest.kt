@@ -27,9 +27,13 @@ class DraftFilesTest {
     }
     private fun chat(drafts: DraftStore = owner(), remote: Gateway = Gateway(), id: String = "a") =
         ChatState(id, drafts = drafts, turns = remote, wireDispatcher = Dispatchers.Unconfined,
-            uploader = AttachmentUploader { _, _, _ -> blob })
+            uploader = AttachmentUploader { picked, _, _ ->
+                if (picked.width != null) normalizedJpeg.verifyUpload(picked)
+                blob
+            })
 
-    private val image = PendingAttachment("photo.jpg", "image/jpeg", 294, 32, 32)
+    private val normalizedJpeg = VerifiedImageFixture("gray32x32.jpg", "photo.jpg", "image/jpeg", 294, 32, 32)
+    private val image = normalizedJpeg.pick
     private val doc = PendingAttachment("/private/local/report.pdf", "application/pdf", 211)
 
     @Test
@@ -43,6 +47,7 @@ class DraftFilesTest {
         first.dispose()
         val record = assertNotNull(sealed.read(DraftStore.filesKey("a")))
         assertTrue(record.contains(blob))
+        assertFalse(record.contains(assertNotNull(image.imageSha256)), "restored draft metadata is not an upload grant")
         assertTrue(listOf("private", "local", "progress", "uploadId", "image/jpeg").none(record::contains))
         val second = chat(remote = remote)
         try {

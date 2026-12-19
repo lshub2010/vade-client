@@ -20,8 +20,10 @@ import vade.ui.protocol.responseFrame
 import vade.ui.protocol.testClient
 import kotlin.test.*
 
+private val normalizedPng = VerifiedImageFixture("gray16x20.png", "photo.png", "image/png", 96, 16, 20)
+
 class VisionReviewTest {
-    private val image = PendingAttachment("photo.png", "image/png", 96, 16, 20)
+    private val image = normalizedPng.pick
 
     private class Fixture(val client: VadeClient, val wire: FakeTransport) : ChatTurnGateway by InMemoryTurnGateway() {
         override val synthetic = false
@@ -31,6 +33,7 @@ class VisionReviewTest {
         var rejectVision = false
         val chat = ChatState("s", turns = this, drafts = DraftStore(), wireDispatcher = Dispatchers.Unconfined,
             uploader = AttachmentUploader { picked, _, _ ->
+                if (picked.width != null) normalizedPng.verifyUpload(picked)
                 transfers += picked
                 "blb_" + transfers.size.toString().padStart(26, 'a')
             })
@@ -128,7 +131,7 @@ class VisionReviewTest {
         assertFalse(chat.resolveVision(previous, true))
         chat.recheckImagesAfterModelChange()
         check(id, "test/image")
-        assertIs<ContentPart.Image>(chat.staged.single().part)
+        assertEquals(image.imageSha256, assertIs<ContentPart.Image>(chat.staged.single().part).sha256)
         assertNull(chat.visionReview)
         assertSame(image, transfers.single())
         assertTrue(sent.isEmpty())
