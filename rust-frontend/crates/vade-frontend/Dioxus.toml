@@ -1,0 +1,6 @@
+[application]
+name = "Vade"
+default_platform = "web"
+
+[web.app]
+title = "Vade"

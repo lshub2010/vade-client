@@ -1,0 +1,13 @@
+[package]
+name = "vade-frontend-chat"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+dioxus = { version = "=0.7.10", default-features = false, features = ["minimal", "asset", "document"] }
+vade-frontend-core = { path = "../vade-frontend-core" }
+
+[dev-dependencies]
+dioxus-ssr = "=0.7.10"

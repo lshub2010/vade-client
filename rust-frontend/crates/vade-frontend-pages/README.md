@@ -1,0 +1,5 @@
+# Secondary Dioxus pages
+
+Shared Rust RSX for Activity, Capabilities, Memory, Modules, Skills and Profile. `SecondaryPage { route: SecondaryRoute::Activity }` displays an honest unavailable state. Supply a `SecondarySnapshot` from already-authorized application reads, and an optional read retry callback. `disconnected: true` is the fallback only for routes without their own read state; clear invalidated snapshots in the application on disconnect or lost access. The page does not perform calls, grant authority, retain secrets, or execute output.
+
+Record summaries use the renderer’s semantic HTML disclosure control and keep native Enter/Space behavior. Search is local to the loaded records; the counter is not a total server-side count. All detail text remains plain text. Data-origin `Fixture` must be used for tests and previews and is always labeled visibly. The active view uses scoped CSS with `--vade-*` host tokens, system typography and reduced-motion behavior. See `tests/render.rs` for offline actual RSX-to-HTML checks; run `cargo test -p vade-frontend-pages` from the host workspace.
