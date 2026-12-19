@@ -44,17 +44,11 @@ jobs:
         run: |
           set -euo pipefail
           tag="v$(sed -n 's/^vadeVersion=//p' gradle.properties | tr -d '\r')"
-          [[ "$tag" =~ ^v[0-9]+[.][0-9]+[.][0-9]+-beta([.][0-9]+)?$ ]]
+          test "$tag" = v0.8.0-beta.1
+          python3 tools/numbered_release_gate.py dispatch
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test -s "docs/release/$tag.md"
           python3 -c 'from tools.client_release import check_release_sources; check_release_sources()'
-          if [[ "$PHASE" == publish ]]; then
-            test "$GITHUB_REF_TYPE" = tag
-            test "$GITHUB_REF_NAME" = "$tag"
-            [[ "$CANDIDATE" =~ ^[1-9][0-9]*$ && "$REVIEWED" =~ ^[0-9a-f]{64}$ ]]
-          else
-            [[ "$PHASE" == candidate && -z "$CANDIDATE" && -z "$REVIEWED" ]]
-          fi
 
   android:
     needs: version
@@ -160,6 +154,8 @@ jobs:
           python3 tools/check-android-noise-apk.py --mode noise "$apk" \
             --readelf "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" \
             | tee androidApp/build/reports/android-ci/apk.txt
+          "$ANDROID_HOME/build-tools/37.0.0/aapt" dump badging "$apk" > "$RUNNER_TEMP/vade-beta-apk-badging"
+          python3 tools/numbered_release_gate.py apk < "$RUNNER_TEMP/vade-beta-apk-badging"
           "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --verbose "$apk" \
             | tee androidApp/build/reports/android-ci/signature.txt
 
@@ -390,9 +386,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CANDIDATE" |
-            jq -e '.repository.full_name == env.GITHUB_REPOSITORY and .path == ".github/workflows/release.yml"
-              and .event == "workflow_dispatch" and .conclusion == "success" and .head_sha == env.GITHUB_SHA'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CANDIDATE" | python3 tools/numbered_release_gate.py run
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
@@ -409,4 +403,4 @@ jobs:
           notes="$RUNNER_TEMP/release-notes.md"
           cp "docs/release/$GITHUB_REF_NAME.md" "$notes"
           printf '\nClient: %s  \nCore: %s  \nManifest SHA-256: %s\n' "$GITHUB_SHA" "$(git rev-parse HEAD:contracts/vade)" "$REVIEWED" >> "$notes"
-          gh release create "$GITHUB_REF_NAME" --verify-tag --prerelease --title "Vade Client $GITHUB_REF_NAME" --notes-file "$notes" out/*
+          gh release create "$GITHUB_REF_NAME" --verify-tag --prerelease --latest=false --title "Vade Client $GITHUB_REF_NAME" --notes-file "$notes" out/*

@@ -30,7 +30,7 @@ android {
         applicationId = "io.github.lshub2010.vade"
         minSdk = 24
         targetSdk = 36
-        versionCode = 9
+        versionCode = 10
         versionName = vadeVersion
     }
 

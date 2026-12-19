@@ -17,8 +17,8 @@
 
 ## 发布状态
 
-- **最新已发布的预发行版：[`v0.2.0-beta.1`](https://github.com/lshub2010/vade-client/releases/tag/v0.2.0-beta.1)。** 安装该版时请使用与之配套的 Core。
-- **当前检出的是尚未发布的候选。** [`gradle.properties`](gradle.properties) 设置 `vadeVersion=0.8.0-beta`，拟用标签为 `v0.8.0-beta`。本地构建不代表已经发布。
+- [公开版本与下载](https://github.com/lshub2010/vade-client/releases)：请使用与所安装版本配套的 Core。
+- 当前源码对应 **`v0.8.0-beta.1`**（[发布说明与已知限制](docs/release/v0.8.0-beta.1.md)）。仅构建成功不代表已经发布。
 - 下方是 `0.0.5-alpha` 的历史下载，旧 APK 使用 [debug 签名](#debug-签名说明)。
 
 ## 三端状态

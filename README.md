@@ -17,8 +17,8 @@ This repository is the **client**: one Compose Multiplatform UI shared by Androi
 
 ## Release status
 
-- **Latest published prerelease: [`v0.2.0-beta.1`](https://github.com/lshub2010/vade-client/releases/tag/v0.2.0-beta.1).** Use its matching Core when installing that version.
-- **This checkout is an unreleased candidate.** [`gradle.properties`](gradle.properties) sets `vadeVersion=0.8.0-beta`; the intended tag is `v0.8.0-beta`. A local build is not a published release.
+- [Published downloads](https://github.com/lshub2010/vade-client/releases): use the matching Core for the exact release you install.
+- This checkout targets **`v0.8.0-beta.1`** ([release notes and known limitations](docs/release/v0.8.0-beta.1.md)). A successful build alone is not a published release.
 - The `0.0.5-alpha` downloads below are historical; the old APK is [debug-signed](#debug-signed-apk).
 
 ## Platform status

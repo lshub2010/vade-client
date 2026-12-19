@@ -65,10 +65,10 @@ jobs:
           # A local test stamp only. Never edit, publish or install over the checkout.
           (
             cd "$stage"
-            "$py" "$GITHUB_WORKSPACE/contracts/vade/tools/stamp_sdk_version.py" v0.8.0-beta '==0.8.*'
+            "$py" "$GITHUB_WORKSPACE/contracts/vade/tools/stamp_sdk_version.py" v0.8.0-beta.1 '==0.8.*'
             "$py" -m build --wheel --no-isolation --outdir "$stage/dist" sdk/python
           )
-          wheel="$stage/dist/vade_sdk-0.8.0+b00-py3-none-any.whl"
+          wheel="$stage/dist/vade_sdk-0.8.0+b01-py3-none-any.whl"
           test -s "$wheel"
           echo "VADE_TEST_SDK_WHEEL=$wheel" >> "$GITHUB_ENV"
 
