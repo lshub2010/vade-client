@@ -21,6 +21,7 @@ pub struct Projection {
     transcript: Option<Transcript>,
     seq: u64,
     expiries: Vec<u64>,
+    approval_endings: u16,
     stop: Option<crate::StopTarget>,
     stop_seq: Option<u64>,
     queue: Vec<crate::QueuedTurn>,
@@ -41,6 +42,7 @@ impl Projection {
             transcript: None,
             seq: 0,
             expiries: Vec::new(),
+            approval_endings: 0,
             stop: None,
             stop_seq: None,
             queue: Vec::new(),
@@ -56,6 +58,20 @@ impl Projection {
     }
     pub fn approval_expiries(&self) -> &[u64] {
         &self.expiries
+    }
+    pub fn approval_summary(&self, now_ms: u64) -> crate::ApprovalNoticeSummary {
+        if self.status.phase != ConnectionPhase::Connected
+            || self.status.capabilities.approvals != crate::ApprovalAccess::NoticesOnly
+            || self.transcript.as_ref().is_none_or(|transcript| transcript.closed)
+        {
+            return crate::ApprovalNoticeSummary::default();
+        }
+        let pending = self.expiries.iter().filter(|&&deadline| deadline > now_ms).count();
+        crate::ApprovalNoticeSummary {
+            pending,
+            deadline_passed_without_result: self.expiries.len() - pending,
+            ended_observed: self.approval_endings,
+        }
     }
     pub fn stop_target(&self) -> Option<&crate::StopTarget> {
         if self.can_submit() { self.stop.as_ref() } else { None }
@@ -85,6 +101,7 @@ impl Projection {
         self.transcript = None;
         self.seq = 0;
         self.expiries.clear();
+        self.approval_endings = 0;
         self.stop = None;
         self.stop_seq = None;
         self.queue.clear();
@@ -118,6 +135,7 @@ impl Projection {
                 if was_connected && status.phase != ConnectionPhase::Connected {
                     self.generation = self.generation.wrapping_add(1);
                     self.expiries.clear();
+                    self.approval_endings = 0;
                     self.stop = None;
                     self.stop_seq = None;
                     self.queue.clear();
@@ -133,9 +151,23 @@ impl Projection {
             }
             ClientEvent::SessionListChanged => ApplyEvent::Ignored,
             _ if self.status.phase != ConnectionPhase::Connected => ApplyEvent::Ignored,
+            ClientEvent::SessionClosed { session_id, seq } => {
+                if !self.current(session_id) || *seq <= self.seq { return ApplyEvent::Ignored; }
+                if let Some(transcript) = &mut self.transcript {
+                    transcript.writable = false;
+                    transcript.closed = true;
+                }
+                self.seq = *seq;
+                self.expiries.clear();
+                self.approval_endings = 0;
+                self.stop = None;
+                self.queue.clear();
+                ApplyEvent::Applied
+            }
             ClientEvent::Snapshot(snapshot) => {
                 if self.selected.as_ref() != Some(&snapshot.session_id)
                     || self.transcript.is_none()
+                    || self.transcript.as_ref().is_some_and(|old| old.closed && !snapshot.closed)
                     || snapshot.cursor < self.seq
                     || (snapshot.closed && snapshot.writable)
                 {
@@ -145,6 +177,8 @@ impl Projection {
                 self.stop_seq = None;
                 self.queue.clear();
                 self.queue_seq = None;
+                self.expiries.clear();
+                self.approval_endings = 0;
                 self.seq = snapshot.cursor;
                 self.transcript = Some(snapshot.clone());
                 ApplyEvent::Applied
@@ -193,11 +227,13 @@ impl Projection {
             ClientEvent::ApprovalNotices {
                 session_id,
                 expires_at_ms,
+                ended_observed,
             } => {
                 if !self.current(session_id) {
                     return ApplyEvent::Ignored;
                 }
                 self.expiries = expires_at_ms.iter().copied().take(256).collect();
+                self.approval_endings = (*ended_observed).min(256);
                 ApplyEvent::Applied
             }
             ClientEvent::Writability {
@@ -226,5 +262,43 @@ impl Projection {
                 .transcript
                 .as_ref()
                 .is_some_and(|t| &t.session_id == session)
+    }
+}
+
+#[cfg(test)]
+mod approval_summary_tests {
+    use super::*;
+    use crate::{ApprovalAccess, Capabilities, TransportKind};
+
+    #[test]
+    fn status_is_attachment_scoped_and_elapsed_is_not_a_decision() {
+        let status = ClientStatus {
+            phase: ConnectionPhase::Connected,
+            transport: TransportKind::SameOriginBrowser,
+            capabilities: Capabilities {
+                list_sessions: true, submit_text: true, pair_browser: false,
+                approvals: ApprovalAccess::NoticesOnly,
+            },
+            reason: None,
+        };
+        let id = SessionId::new("active").unwrap();
+        let other = SessionId::new("other").unwrap();
+        let mut projection = Projection::new(status);
+        let ticket = projection.begin_attach(id.clone());
+        assert_eq!(projection.commit_attach(&ticket, Transcript {
+            session_id: id.clone(), messages: vec![], closed: false, writable: true, cursor: 1,
+        }), ApplyEvent::Applied);
+        let notice = |session_id, expires_at_ms, ended_observed| ClientEvent::ApprovalNotices {
+            session_id, expires_at_ms, ended_observed,
+        };
+        assert_eq!(projection.apply_event(&notice(other.clone(), vec![300], 42)), ApplyEvent::Ignored);
+        assert_eq!(projection.apply_event(&notice(id, vec![99, 200], 1)), ApplyEvent::Applied);
+        let summary = projection.approval_summary(100);
+        assert_eq!(summary.pending, 1);
+        assert_eq!(summary.deadline_passed_without_result, 1);
+        assert_eq!(summary.ended_observed, 1);
+        assert!(projection.can_submit()); // Display counts never change attachment writability.
+        projection.begin_attach(other);
+        assert_eq!(projection.approval_summary(100), Default::default());
     }
 }

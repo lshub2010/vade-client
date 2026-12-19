@@ -16,9 +16,23 @@ The seven navigation destinations cover chat/sessions, activity, capabilities, m
 
 Web pairing is only attempted when Vade is served on the expected top-level Core HTTPS data origin. Suitable policy and same-origin static hosting must be configured by the operator. A local HTTP fixture is a visual preview and correctly cannot pair. The adapter has typed session listing, create/open, transcript, streamed plain text, and explicit text submission via a verified writable attachment. An explicitly clicked stop targets only the exact running turn named by a current writable attachment and Core queue events. Queued turns, partial text and submit receipts do not authorize a stop. The UI waits for authoritative state changes after a stop receipt. Its approval UI shows notices only. Never resend uncertain writes automatically. See [the contract](crates/vade-frontend-core/README.md).
 
-The native desktop shell intentionally shows that a fresh Rust native Core transport is not yet available. It does not reuse browser credentials or the previous Compose sidecar. Activity and modules/capabilities use scoped authenticated read APIs on the Web, while memory and skills require their separate admin identity. No terminal execution, approval decision, or attachment upload is exposed here.
+The native desktop shell intentionally shows that a fresh Rust native Core transport is not yet available. It does not reuse browser credentials or the previous Compose sidecar. Activity and modules/capabilities use scoped authenticated read APIs on the Web, while memory and skills require their separate admin identity. See [official admin handoff](#official-admin-handoff-web-only). No terminal execution, approval decision, or attachment upload is exposed here.
 
 No live Core or external device is required to review the visual design. Offline tests and a browser smoke test cannot establish account, HTTPS, or platform interoperability.
+
+## Official admin handoff (Web only)
+
+Memory and Skills have an optional, explicit link to the **existing official Core admin browser**, not an embedded reader. For a deployment with the official Core admin SPA already available on its own HTTPS listener and a browser-trusted certificate, the operator can build the data-plane Web client with:
+
+```sh
+VADE_ADMIN_HTTPS_ORIGIN=https://admin.example.invalid:8444 dx build --platform web --features web
+```
+
+Replace the example with that deployment's verified admin origin. The build value is a **public address, not a secret**. An HTTPS scheme, host and optional port are accepted; credentials, paths, queries and fragments are not. A literal trailing slash is optional. The admin and data planes must use different hostnames, not merely different ports, because browser cookies are not scoped to ports. Do not proxy `/admin` onto the chat origin or alter Core's TLS, Host, origin, or source restrictions to make the button work.
+
+On the top-level HTTPS data-plane Web page, clicking the link opens the official `/#/memory` or `/#/skills` destination in a new browser tab. No admin request is made before clicking. Core may redirect to its own login; after login, use the official navigation to select the requested page if needed. The independent browser admin session is still read-only and governed by Core. This frontend never receives its password, browser admin cookie, device token or any admin records. Unset/invalid builds, HTTP previews, frames and the Rust desktop preview do not offer the link; ask the Core operator for the verified address. No port or hostname is guessed.
+
+The isolation and routes come from Core at `d182c0d`: `core/vade/admin/{app,server}.py`, `core/vade/transport/server.py` and `admin-ui/src/app/{App.tsx,router.ts}`.
 
 ## Progressive glass workspace
 

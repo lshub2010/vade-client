@@ -5469,6 +5469,7 @@ dependencies = [
  "dioxus-ssr",
  "gloo-timers",
  "js-sys",
+ "url",
  "vade-frontend-chat",
  "vade-frontend-core",
  "vade-frontend-pages",

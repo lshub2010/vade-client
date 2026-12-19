@@ -5,6 +5,8 @@ use wasm_bindgen_futures::JsFuture;
 
 #[wasm_bindgen]
 extern "C" {
+    #[wasm_bindgen(js_name = queueFixtureCloseable)]
+    fn queue_fixture_closeable();
     #[wasm_bindgen(js_name = rotateFixtureBrowserCookie)]
     fn rotate_fixture_browser_cookie();
     #[wasm_bindgen(js_name = showFixtureQueue)]
@@ -240,6 +242,7 @@ pub async fn run_fixture() -> Result<(), JsValue> {
         ], "passive attachment metadata not limited to the authorized ordered history")?;
     check(client.session_model(readonly.clone()).await.map_err(map)?.source == ModelSource::Global,
         "read-only viewer could not read its model")?;
+    check(client.session_close_target(&readonly).is_none(), "read-only attachment offered session close")?;
     check(client.set_session_model(readonly, change).await == Err(ClientError::ReadOnlySession),
         "closed/read-only session emitted a model mutation")?;
     client.open_session(id.clone()).await.map_err(map)?;
@@ -253,6 +256,31 @@ pub async fn run_fixture() -> Result<(), JsValue> {
     client.disconnect().await.map_err(map)?;
     let client = BrowserClient::new();
     client.pair_browser(BrowserPairingCode::new("fixture-fresh").map_err(map)?).await.map_err(map)?;
+    let closeable = SessionId::new("closeable").map_err(map)?;
+    client.open_session(closeable.clone()).await.map_err(map)?;
+    let stale = client.session_close_target(&closeable).ok_or_else(||JsValue::from_str("idle snapshot did not witness close"))?;
+    queue_fixture_closeable();
+    let _ = JsFuture::from(js_sys::Promise::resolve(&JsValue::UNDEFINED)).await;
+    check(client.close_session(stale).await == Err(ClientError::NotFound), "now-queued session sent close")?;
+    client.open_session(closeable.clone()).await.map_err(map)?;
+    let first = client.session_close_target(&closeable).ok_or_else(||JsValue::from_str("missing fresh idle target"))?;
+    check(client.close_session(first.clone()).await == Err(ClientError::InvalidArgument), "Core active guard did not deny close")?;
+    check(client.close_session(first).await == Err(ClientError::NotFound), "same close attempted again without review")?;
+    client.open_session(closeable.clone()).await.map_err(map)?;
+    let confirmed = client.session_close_target(&closeable).ok_or_else(||JsValue::from_str("missing reviewed target"))?;
+    let closed = client.close_session(confirmed.clone()).await.map_err(map)?;
+    check(closed.closed && !closed.writable && closed.messages.len() == 1 && closed.messages[0].text == "close history",
+        "closed readback was not retained or attributed correctly")?;
+    check(client.session_close_target(&closeable).is_none() && client.close_session(confirmed).await == Err(ClientError::NotFound),
+        "closed session still offered write")?;
+    let uncertain = SessionId::new("close-not-sure").map_err(map)?;
+    client.open_session(uncertain.clone()).await.map_err(map)?;
+    let unclear = client.session_close_target(&uncertain).ok_or_else(||JsValue::from_str("missing uncertain fixture target"))?;
+    check(client.close_session(unclear.clone()).await == Err(ClientError::OutcomeUnknown),
+        "malformed close receipt looked confirmed")?;
+    check(client.session_close_target(&uncertain).is_none() && client.close_session(unclear).await == Err(ClientError::NotFound),
+        "unknown close could be retried without an explicit reattach")?;
+    check(client.open_session(uncertain).await.map_err(map)?.writable, "explicit review did not restore the genuinely open session")?;
     check(client.disconnect().await.map_err(map)?.phase == ConnectionPhase::Disconnected,
         "matched lease did not revoke correctly")?;
     Ok(())

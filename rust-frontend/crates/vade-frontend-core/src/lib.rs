@@ -4,11 +4,15 @@
 
 #[cfg(all(target_arch = "wasm32", feature = "web"))]
 mod browser;
+mod stored_image;
+pub use stored_image::StoredImageTarget;
 mod model_views;
 pub use model_views::{BudgetState, ModelCatalog, ModelChoice, SessionModelChange, ModelSource, ModelSummary, ModelUsage, SessionBudget, SessionUsage, UsageDay};
 mod model;
 mod projection;
 mod queued_turns;
+mod session_close;
+pub use session_close::SessionCloseTarget;
 pub use queued_turns::{QueuedCancelTarget, QueuedTurn};
 mod session_tools;
 mod secondary;
@@ -42,6 +46,16 @@ pub trait FrontendClient {
     fn open_session(&self, session: SessionId) -> ClientFuture<'_, Transcript>;
     fn create_session(&self) -> ClientFuture<'_, Transcript>;
     fn submit_text(&self, submission: Submission) -> ClientFuture<'_, SendReceipt>;
+    fn session_close_target(&self, _: &SessionId) -> Option<SessionCloseTarget> { None }
+    fn close_session(&self, _: SessionCloseTarget) -> ClientFuture<'_, Transcript> {
+        Box::pin(async { Err(ClientError::Unsupported) })
+    }
+    fn prepare_stored_image(&self, _: StoredImageTarget) -> ClientFuture<'_, ()> {
+        Box::pin(async { Err(ClientError::Unsupported) })
+    }
+    fn save_stored_image(&self, _: &StoredImageTarget) -> Result<(), ClientError> {
+        Err(ClientError::Unsupported)
+    }
     fn stop_generation(&self, _: StopTarget) -> ClientFuture<'_, ()> {
         Box::pin(async { Err(ClientError::Unsupported) })
     }

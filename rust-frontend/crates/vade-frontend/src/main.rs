@@ -3,7 +3,9 @@
 mod shell;
 mod runtime;
 mod queued_turns;
+mod session_close;
 mod read_pages;
+mod admin_handoff;
 mod appearance;
 mod model_views;
 #[cfg(not(target_arch = "wasm32"))]

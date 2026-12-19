@@ -5,7 +5,7 @@ use vade_frontend_chat::{ChatAction, ChatHeaderContent, ChatModel, ChatSessionRa
 use vade_frontend_core::{
     ApplyEvent, ApprovalAccess, BrowserPairingCode, ClientError, ClientEvent, ClientStatus,
     ConnectionPhase, FrontendClient, Message, MessageRole, MessageState, Projection, SessionId,
-    SearchRequest, SessionEdit, SessionGroup, SessionGroupEdit, SessionQuery, SessionSearchPage, QueuedCancelTarget, StopTarget, Submission, TransportKind,
+    SearchRequest, SessionEdit, SessionGroup, SessionGroupEdit, SessionQuery, SessionSearchPage, SessionCloseTarget, QueuedCancelTarget, StopTarget, Submission, TransportKind,
 };
 use vade_frontend_pages::SecondaryRoute;
 
@@ -38,6 +38,7 @@ struct WorkspaceState {
     notice: Option<&'static str>,
     stop_requested: Option<StopTarget>,
     queue_requested: Option<QueuedCancelTarget>,
+    close_review: Option<SessionId>,
 }
 
 impl WorkspaceState {
@@ -69,6 +70,7 @@ impl WorkspaceState {
             notice: None,
             stop_requested: None,
             queue_requested: None,
+            close_review: None,
         }
     }
 
@@ -197,6 +199,8 @@ pub fn RuntimeApp() -> Element {
     let client = use_hook(client_for_platform);
     let mut model = use_signal(|| WorkspaceState::new(client.status()));
     let drafts = use_signal(DraftBook::default);
+    #[allow(unused_mut)]
+    let mut approval_clock = use_signal(clock_ms);
     #[cfg(target_arch = "wasm32")]
     let code = use_signal(String::new);
 
@@ -214,6 +218,11 @@ pub fn RuntimeApp() -> Element {
                         let mut state = model.write();
                         for event in events { state.consume(event); }
                     }
+                    let now = clock_ms();
+                    let previous = *approval_clock.peek();
+                    let deadline_changed = model.peek().projection.approval_expiries()
+                        .iter().any(|&deadline| previous < deadline && deadline <= now);
+                    if deadline_changed { approval_clock.set(now); }
                     let next = {
                         let state = model.peek();
                         if state.busy { None }
@@ -247,6 +256,8 @@ pub fn RuntimeApp() -> Element {
         };
         (state.chat.clone(), state.busy, state.notice, state.authority_epoch, state.matched_title.clone(), rail_tools)
     };
+    let _approval_clock_tick = approval_clock();
+    let approval_summary = model.peek().projection.approval_summary(clock_ms());
     let status = chat.status;
     let route_handler = move |target| route.set(target);
     let action_client = client.clone();
@@ -330,7 +341,28 @@ pub fn RuntimeApp() -> Element {
     let queue_writable = status.transport == TransportKind::SameOriginBrowser && !chat.approval_notice
         && chat.active_session.as_ref().is_some_and(|id| chat.can_send(id));
     let cancel_client = client.clone();
-    let sidebar_extra = rsx! {
+    let close_client = client.clone();
+    let review_client = client.clone();
+    let close_id = chat.active_session.clone();
+    let close_review = close_id.as_ref().is_some_and(|id| model.peek().close_review.as_ref() == Some(id));
+    let close_closed = close_id.as_ref().is_some_and(|id| matches!(&chat.transcript, Load::Ready(t)
+        if &t.session_id == id && t.closed));
+    let close_offer = close_id.as_ref().filter(|id| !close_review && !chat.approval_notice
+        && chat.status.transport == TransportKind::SameOriginBrowser && chat.can_send(id))
+        .and_then(|id| client.session_close_target(id));
+    let close_panel = rsx! {
+        crate::session_close::SessionClose {
+            key: "session-close-{authority_epoch}-{queue_generation}",
+            offer: close_offer, drafts, busy, closed: close_closed, needs_review: close_review,
+            on_close: move |target| if route()==WorkspaceRoute::Chat {
+                spawn(close_current_session(model, drafts, close_client.clone(), target));
+            },
+            on_review: move |_| if route()==WorkspaceRoute::Chat {
+                if let Some(id) = close_id.clone() { spawn(open_session(model, review_client.clone(), id, false)); }
+            }
+        }
+    };
+    let queue_panel = rsx! {
         crate::queued_turns::QueuedTurns {
             key: "queue-{authority_epoch}-{queue_generation}",
             rows: queued_rows, busy, can_write: queue_writable,
@@ -338,6 +370,10 @@ pub fn RuntimeApp() -> Element {
                 if route()==WorkspaceRoute::Chat { spawn(cancel_queued_turn(model, cancel_client.clone(), target)); }
             }
         }
+    };
+    let sidebar_extra = rsx! {
+        {close_panel}
+        {queue_panel}
         if let Some(panel) = registry_panel { {panel} }
     };
     let sidebar_content = rsx! {
@@ -364,7 +400,11 @@ pub fn RuntimeApp() -> Element {
                 if let Some(text) = notice {
                     p { class: "vade-inline-notice vade-frost-chip", role: "status", "{text}" }
                 }
-                ChatWorkspace { model: chat, drafts, stop: visible_stop, stop_busy: busy, on_action: on_chat_action }
+                ChatWorkspace { model: chat, drafts, stop: visible_stop, stop_busy: busy,
+                    stored_image_reader: (status.phase == ConnectionPhase::Connected
+                        && status.transport == TransportKind::SameOriginBrowser)
+                        .then(|| vade_frontend_chat::StoredImageReader::new(client.clone())),
+                    approval_summary, on_action: on_chat_action }
             } else if current == WorkspaceRoute::Profile {
                 {connection_panel}
                 crate::appearance::AppearanceCard { appearance }
@@ -729,7 +769,10 @@ async fn open_session(mut model: Signal<WorkspaceState>, client: Rc<dyn Frontend
     state.change_status(status);
     if !state.selection_is(&id, generation) { return; }
     match result {
-        Ok(data) if state.projection.commit_attach(&ticket, data.clone()) == ApplyEvent::Applied => state.current_transcript(),
+        Ok(data) if state.projection.commit_attach(&ticket, data.clone()) == ApplyEvent::Applied => {
+            if !refresh && state.close_review.as_ref() == Some(&id) { state.close_review = None; }
+            state.current_transcript();
+        }
         Ok(_) => state.chat.transcript = Load::Failed,
         Err(error) => { state.chat.transcript = Load::Failed; state.notice = Some(error_message(error)); }
     }
@@ -750,6 +793,45 @@ async fn create_session(mut model: Signal<WorkspaceState>, client: Rc<dyn Fronte
         model.write().want_catalog = true;
         model.write().matched_title = None;
         open_session(model, client, created.session_id, false).await;
+    }
+}
+
+async fn close_current_session(
+    mut model: Signal<WorkspaceState>, drafts: Signal<DraftBook>, client: Rc<dyn FrontendClient>, target: SessionCloseTarget,
+) {
+    let id = target.session_id().clone();
+    let authorized = {
+        let state = model.peek();
+        state.scope.selected.as_ref() == Some(&id) && state.close_review.as_ref() != Some(&id)
+            && !state.chat.approval_notice && state.projection.can_submit() && state.chat.can_send(&id)
+            && crate::session_close::empty_confirmable_draft(&drafts.peek(), &id)
+            && client.session_close_target(&id).as_ref() == Some(&target)
+    };
+    if !authorized || !start(model) { return; }
+    let (epoch,generation) = { let state = model.peek(); (state.authority_epoch,state.scope.generation) };
+    let result = client.close_session(target).await;
+    let mut state = model.write();
+    if state.authority_epoch != epoch { return; }
+    state.busy = false;
+    if !state.selection_is(&id, generation) { return; }
+    match result {
+        Ok(transcript) if transcript.session_id == id && transcript.closed && !transcript.writable => {
+            state.consume(ClientEvent::Snapshot(transcript));
+            state.want_catalog = true;
+            state.close_review = None;
+            state.notice = Some("会话已结束，历史仍可查看。");
+        }
+        Err(ClientError::Busy) => {
+            state.notice = Some("Core 正在处理另一项操作，未发出结束请求。");
+        }
+        Err(ClientError::InvalidArgument) => {
+            state.close_review = Some(id);
+            state.notice = Some("Core 拒绝结束会话，可能仍有回合未完成。请先刷新核对。");
+        }
+        _ => {
+            state.close_review = Some(id);
+            state.notice = Some("还不能确认会话是否已结束。请先刷新核对，不要重复提交。");
+        }
     }
 }
 

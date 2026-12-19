@@ -7,6 +7,12 @@ const calls = {http: [], ws: [], pairings: 0};
 const origins = new URL("http://127.0.0.1:17767");
 let cookie = "";
 let latestSocket;
+const closeFrames = [];
+let closedFixture = false, closeNumber = 0;
+global.queueFixtureCloseable = () => {
+  latestSocket.frame({jsonrpc:"2.0",method:"event",params:{session_id:"closeable",seq:51,type:"queue.updated",payload:{
+    session_id:"closeable",running:null,running_state:null,pending:[{turn_id:"queued-close",state:"queued"}]}}});
+};
 global.showFixtureStopTurn = () => {
   const e = (seq,type,payload,owner="one") => latestSocket.frame({jsonrpc:"2.0",method:"event",params:{session_id:owner,seq,type,payload}});
   e(8,"turn.approval_resolved",{turn_id:"t",request_id:"p",decision:"deny",state:"running"});
@@ -224,10 +230,41 @@ global.WebSocket = class {
       const chosen = id === "one" ? modelOverride : null;
       queueMicrotask(() => response({model_id:chosen || "sample/default",source:chosen ? "session" : "global",resolved:true}));
     } else if (req.method === "ui/detach") {
-      const expected = calls.ws.filter(v=>v==="ui/detach").length === 1 ? "one" : "readonly";
+      const expected = ["one","readonly","closeable"][calls.ws.filter(v=>v==="ui/detach").length-1];
       assert.deepEqual(req.params,{session_id:expected});
       assert.equal(req.id,undefined);
+    } else if (req.method === "session/close") {
+      const owner=req.params.session_id;
+      assert.deepEqual(req.params,{session_id:owner,csrf:proof});
+      closeFrames.push("write:"+owner);
+      if(owner==="close-not-sure") {
+        queueMicrotask(()=>response({ok:true,state:"open"}));
+      } else {
+        assert.equal(owner,"closeable");
+        if(++closeNumber===1) {
+          queueMicrotask(()=>this.frame({jsonrpc:"2.0",id:req.id,error:{code:"INVALID_ARGUMENT",data:{reason:"turn_active"}}}));
+        } else {
+          closedFixture=true;
+          queueMicrotask(()=>{
+            this.frame({jsonrpc:"2.0",method:"event",params:{session_id:owner,seq:52,type:"session.updated",
+              payload:{session_id:owner,state:"closed"}}});
+            response({ok:true,state:"closed"});
+          });
+        }
+      }
     } else if (req.method === "ui/attach") {
+      if(["closeable","close-not-sure"].includes(req.params.session_id)) {
+        const owner=req.params.session_id;
+        const closed=owner==="closeable" && closedFixture;
+        const cursor=closed ? 52 : 50;
+        closeFrames.push("read:"+owner+":"+(closed?"closed":"open"));
+        assert.deepEqual(req.params,{session_id:owner,text_outbox_v1:true});
+        queueMicrotask(()=>response({session_id:owner,from_seq:cursor,text_outbox_v1:!closed,
+          snapshot:{from_seq:cursor,session:{id:owner,state:closed?"closed":"open"},turns:[],
+            queue:{running:null,pending:[]},pending_truncated:false,pending_inputs:[],pending_approvals:[],
+            messages:[{id:"close-message",session_id:owner,role:"assistant",content:"close history"}]}}));
+        return;
+      }
       if(req.params.session_id === "readonly") {
         assert.deepEqual(req.params,{session_id:"readonly",text_outbox_v1:true});
         queueMicrotask(() => response({session_id:"readonly",from_seq:0,text_outbox_v1:false,
@@ -296,6 +333,8 @@ fixture.run_fixture().then(() => {
   assert.equal(calls.ws.includes("ui/tool.call"), false);
   assert.deepEqual(modelFrames, ["catalog","catalog","catalog","set","verify","set","verify","catalog","set","readonly"]);
   assert.equal(calls.ws.includes("model/discover"), false);
+  assert.deepEqual(closeFrames, ["read:closeable:open","read:closeable:open","write:closeable","read:closeable:open",
+    "write:closeable","read:closeable:closed","read:close-not-sure:open","write:close-not-sure","read:close-not-sure:open"]);
 
   console.log("PASS: actual Rust Wasm through deterministic browser/API fixture, not a real Core or browser profile");
 }).catch(error => { console.error(error); process.exitCode = 1; });

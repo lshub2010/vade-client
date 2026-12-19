@@ -179,6 +179,7 @@ pub enum MessageState {
 pub enum TranscriptPart {
     Text(String),
     Attachment(AttachmentMetadata),
+    StoredImage(AttachmentMetadata, crate::StoredImageTarget),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -296,10 +297,19 @@ impl StopTarget {
     pub fn turn_id(&self) -> &str { &self.turn_id }
 }
 
+/// Argument-free observations for the currently attached session only.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ApprovalNoticeSummary {
+    pub pending: usize,
+    pub deadline_passed_without_result: usize,
+    pub ended_observed: u16,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClientEvent {
     Status(ClientStatus),
     SessionListChanged,
+    SessionClosed { session_id: SessionId, seq: u64 },
     Snapshot(Transcript),
     QueueAvailability {
         session_id: SessionId,
@@ -329,6 +339,7 @@ pub enum ClientEvent {
     ApprovalNotices {
         session_id: SessionId,
         expires_at_ms: Vec<u64>,
+        ended_observed: u16,
     },
     Writability {
         session_id: SessionId,

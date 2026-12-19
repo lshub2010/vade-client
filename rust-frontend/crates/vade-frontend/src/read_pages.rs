@@ -116,15 +116,6 @@ fn loading(route: SecondaryRoute) -> SecondarySnapshot {
     }
     s
 }
-fn admin(route: SecondaryRoute) -> Option<SecondarySnapshot> {
-    let mut s=SecondarySnapshot::default();
-    match route {
-        SecondaryRoute::Memory => s.memory=Some(PageState::Restricted(Restriction::SignIn)),
-        SecondaryRoute::Skills => s.skills=Some(PageState::Restricted(Restriction::SignIn)),
-        _ => return None,
-    }
-    Some(s)
-}
 async fn when_quiet<T,F: std::future::Future<Output=Result<T,ClientError>>>(mut read: impl FnMut()->F) -> Result<T,ClientError> {
     // A chat refresh may already own the single request slot. Retry Busy (not sent)
     // briefly; do not retry failures or permissions, and never retry a write.
@@ -159,8 +150,8 @@ async fn fetch(client: &dyn FrontendClient, route: SecondaryRoute, cursor: Optio
 
 #[component]
 pub(crate) fn LiveSecondaryPage(route: SecondaryRoute, status: ClientStatus, client: ReadClient) -> Element {
-    if let Some(s)=admin(route) {
-        return rsx!{SecondaryPage { route, external_heading: Some("vade-page-title"), snapshot: s }};
+    if let Some(destination) = crate::admin_handoff::AdminDestination::from_section(route) {
+        return rsx!{crate::admin_handoff::AdminHandoff { destination }};
     }
     if status.phase != ConnectionPhase::Connected {
         return rsx!{SecondaryPage {route, external_heading: Some("vade-page-title"), disconnected: status.phase != ConnectionPhase::Unavailable}};
@@ -337,7 +328,7 @@ mod tests {
     #[test] fn only_real_auth_outcomes_are_used() {
         assert!(matches!(failure::<ActivityRow>(ClientError::PermissionDenied),PageState::Restricted(Restriction::Forbidden)));
         assert!(matches!(failure::<ModuleRow>(ClientError::Unsupported),PageState::Unavailable));
-        assert!(matches!(admin(SecondaryRoute::Memory).unwrap().memory,Some(PageState::Restricted(Restriction::SignIn))));
-        assert!(admin(SecondaryRoute::Activity).is_none());
+        assert!(crate::admin_handoff::AdminDestination::from_section(SecondaryRoute::Memory).is_some());
+        assert!(crate::admin_handoff::AdminDestination::from_section(SecondaryRoute::Activity).is_none());
     }
 }

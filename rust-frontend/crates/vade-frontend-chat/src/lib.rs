@@ -2,6 +2,8 @@
 #![forbid(unsafe_code)]
 
 mod state;
+mod stored_image;
+pub use stored_image::StoredImageReader;
 mod session_tools;
 pub use session_tools::SessionRailTools;
 use session_tools::{SearchResults, SessionManagement};
@@ -186,6 +188,8 @@ pub fn ChatWorkspace(
     drafts: Signal<DraftBook>,
     #[props(default)] stop: Option<vade_frontend_core::StopTarget>,
     #[props(default)] stop_busy: bool,
+    #[props(default)] stored_image_reader: Option<StoredImageReader>,
+    #[props(default)] approval_summary: vade_frontend_core::ApprovalNoticeSummary,
     on_action: EventHandler<ChatAction>,
 ) -> Element {
     let list_can_refresh = model.can_list();
@@ -209,9 +213,13 @@ pub fn ChatWorkspace(
                                 key: "{session_id}",
                                 messages: transcript.messages.clone(),
                                 closed: transcript.closed,
+                                stored_image_reader: stored_image_reader.clone(),
                                 approval_notice: model.approval_notice
                                     && model.status.phase == ConnectionPhase::Connected
                                     && model.status.capabilities.approvals == ApprovalAccess::NoticesOnly,
+                                approval_summary: if model.status.phase == ConnectionPhase::Connected
+                                    && model.status.capabilities.approvals == ApprovalAccess::NoticesOnly
+                                    && !transcript.closed { approval_summary } else { Default::default() },
                             }
                         } else if matches!(model.transcript, Load::Failed) {
                             EmptyPane {
@@ -400,16 +408,33 @@ fn EmptyPane(
 }
 
 #[component]
-fn TranscriptPane(messages: Vec<Message>, closed: bool, approval_notice: bool) -> Element {
+fn TranscriptPane(
+    messages: Vec<Message>,
+    closed: bool,
+    approval_notice: bool,
+    approval_summary: vade_frontend_core::ApprovalNoticeSummary,
+    stored_image_reader: Option<StoredImageReader>,
+) -> Element {
     let mut last_marker: Signal<Option<Rc<MountedData>>> = use_signal(|| None);
     let show_jump = messages.len() > 3;
     let empty_detail = if closed { "这个会话已关闭。" } else { "会话已打开，发出的消息会显示在这里。" };
     rsx! {
         div { class: "chat-transcript-wrap",
-            if approval_notice {
+            if !closed && (approval_notice || approval_summary != vade_frontend_core::ApprovalNoticeSummary::default()) {
                 div { class: "chat-notice vade-frost-card", role: "status",
-                    strong { "需要确认" }
-                    "请在受信任的 Core 界面查看并处理，这里仅显示通知。"
+                    if approval_summary.pending > 0 {
+                        strong { "{approval_summary.pending} 项等待审批" }
+                        p { "请在已授权的设备上处理，网页只显示状态。" }
+                    } else if approval_notice && approval_summary.deadline_passed_without_result == 0 {
+                        strong { "需要确认" }
+                        p { "请在已授权的设备上处理，网页只显示状态。" }
+                    }
+                    if approval_summary.deadline_passed_without_result > 0 {
+                        p { "{approval_summary.deadline_passed_without_result} 项已到显示期限，尚未收到 Core 的结果。" }
+                    }
+                    if approval_summary.ended_observed > 0 {
+                        p { "本次打开会话后收到至少 {approval_summary.ended_observed} 条结束通知。" }
+                    }
                 }
             }
             div { class: "chat-transcript", tabindex: "0", role: "region", aria_label: "消息记录",
@@ -420,7 +445,7 @@ fn TranscriptPane(messages: Vec<Message>, closed: bool, approval_notice: bool) -
                 } else {
                     ol { class: "chat-message-list",
                         for message in messages {
-                            MessageRow { key: "{message.id}", message }
+                            MessageRow { key: "{message.id}", message, stored_image_reader: stored_image_reader.clone() }
                         }
                     }
                     div { aria_hidden: "true", onmounted: move |element| last_marker.set(Some(element.data())) }
@@ -445,7 +470,7 @@ fn TranscriptPane(messages: Vec<Message>, closed: bool, approval_notice: bool) -
 }
 
 #[component]
-fn MessageRow(message: Message) -> Element {
+fn MessageRow(message: Message, stored_image_reader: Option<StoredImageReader>) -> Element {
     let (role, role_kind, mark) = match message.role {
         MessageRole::User => ("你", "user", "你"),
         MessageRole::Assistant => ("Vade", "assistant", "V"),
@@ -482,6 +507,15 @@ fn MessageRow(message: Message) -> Element {
                             match part {
                                 TranscriptPart::Text(text) => rsx! {
                                     p { class: if role_kind == "user" { "chat-message-text vade-frost-chip" } else { "chat-message-text" }, "{text}" }
+                                },
+                                TranscriptPart::StoredImage(attachment, target) => rsx! {
+                                    div { class: "chat-attachment vade-frost-card", role: "group", aria_label: "图片附件",
+                                        strong { class: "chat-attachment-name", "{attachment.name}" }
+                                        span { class: "chat-attachment-meta", "{attachment.kind.label()} · {attachment.size_label()}" }
+                                        if let Some(reader) = stored_image_reader.clone() {
+                                            stored_image::StoredImageControls { target, reader }
+                                        }
+                                    }
                                 },
                                 TranscriptPart::Attachment(attachment) => rsx! {
                                     div { class: "chat-attachment vade-frost-card", role: "group", aria_label: "附件",
@@ -652,9 +686,12 @@ mod render_tests {
     use vade_frontend_core::{Capabilities, ClientError, TransportKind, Transcript};
 
     #[component]
-    fn RenderFixture(model: ChatModel) -> Element {
+    fn RenderFixture(
+        model: ChatModel,
+        #[props(default)] approval_summary: vade_frontend_core::ApprovalNoticeSummary,
+    ) -> Element {
         let drafts = use_signal(DraftBook::default);
-        rsx! { ChatHeaderContent { model: model.clone() } ChatWorkspace { model, drafts, on_action: move |_| () } }
+        rsx! { ChatHeaderContent { model: model.clone() } ChatWorkspace { model, drafts, approval_summary, on_action: move |_| () } }
     }
 
     fn render(model: ChatModel) -> String {
@@ -800,6 +837,18 @@ mod render_tests {
         assert!(!html.contains(">批准<"));
         model.status.capabilities.approvals = ApprovalAccess::Unavailable;
         assert!(!render(model).contains("需要确认"));
+    }
+
+    #[test]
+    fn approval_summary_never_labels_local_expiry_as_a_verdict() {
+        let model = connected_model();
+        let approval_summary = vade_frontend_core::ApprovalNoticeSummary {
+            pending: 2, deadline_passed_without_result: 1, ended_observed: 1,
+        };
+        let html = dioxus_ssr::render_element(rsx! { RenderFixture { model, approval_summary } });
+        assert!(html.contains("2 项等待审批") && html.contains("尚未收到 Core 的结果"));
+        assert!(html.contains("1 条结束通知"));
+        for text in ["已批准", "已拒绝", ">批准<", ">拒绝<"] { assert!(!html.contains(text)); }
     }
 
     #[test]

@@ -18,6 +18,7 @@ pub(crate) enum Method {
     SessionRename,
     SessionPin,
     SessionArchive,
+    SessionClose,
     SessionAssign,
     TaskList,
     ModuleList,
@@ -43,6 +44,7 @@ impl Method {
             Self::SessionRename => "session/rename",
             Self::SessionPin => "session/pin",
             Self::SessionArchive => "session/archive",
+            Self::SessionClose => "session/close",
             Self::SessionAssign => "session/group.assign",
             Self::TaskList => "task/list",
             Self::ModuleList => "ui/modules",
@@ -284,14 +286,20 @@ fn display_content(row: &Value) -> (String, Vec<TranscriptPart>) {
     };
     let display_parts: Vec<_> = parts.iter().take(20).filter_map(|part| match part["type"].as_str()? {
         "text" => part["text"].as_str().filter(|s| !s.is_empty()).map(|text| TranscriptPart::Text(text.into())),
-        "image" | "file" => display_attachment(part).map(TranscriptPart::Attachment),
+        "image" | "file" => display_attachment(part).map(|metadata| {
+            if let Some(target) = crate::stored_image::target(part, &metadata) {
+                TranscriptPart::StoredImage(metadata, target)
+            } else {
+                TranscriptPart::Attachment(metadata)
+            }
+        }),
         _ => None,
     }).collect();
     let text = display_parts.iter().filter_map(|part| match part {
         TranscriptPart::Text(text) => Some(text.as_str()),
         _ => None,
     }).collect::<Vec<_>>().join("\n");
-    if display_parts.iter().any(|part| matches!(part, TranscriptPart::Attachment(_))) {
+    if display_parts.iter().any(|part| matches!(part, TranscriptPart::Attachment(_) | TranscriptPart::StoredImage(..))) {
         (text, display_parts)
     } else if !text.is_empty() {
         (text, Vec::new())

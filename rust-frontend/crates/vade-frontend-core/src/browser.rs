@@ -2,7 +2,9 @@
 mod session_tools;
 mod catalog;
 mod stop;
+mod stored_read;
 mod queue;
+mod session_close;
 mod model_views;
 
 use futures_channel::oneshot;
@@ -39,6 +41,7 @@ struct Shared {
     origin: Option<String>,
     state: RefCell<State>,
     busy: Cell<bool>,
+    stored_read_busy: Cell<bool>,
 }
 struct State {
     status: ClientStatus,
@@ -68,8 +71,12 @@ struct Active {
     cursor: u64,
     writable: bool,
     notices: HashMap<String, wire::Notice>,
+    image_targets: Vec<StoredImageTarget>,
+    prepared_image: Option<stored_read::PreparedImage>,
+    approval_endings: u16,
     stop: stop::StopTracker,
     queue: crate::queued_turns::decode::QueueTracker,
+    close: crate::session_close::decode::CloseTracker,
 }
 struct Opening {
     id: SessionId,
@@ -127,6 +134,7 @@ impl BrowserClient {
                 window,
                 origin,
                 busy: Cell::new(false),
+                stored_read_busy: Cell::new(false),
                 state: RefCell::new(State {
                     status,
                     proof: None,
@@ -512,6 +520,10 @@ impl BrowserClient {
     }
 
     async fn attach(&self, wanted: Option<SessionId>) -> Result<Transcript, ClientError> {
+        self.attach_expected(wanted, false).await
+    }
+
+    async fn attach_expected(&self, wanted: Option<SessionId>, verify_closed: bool) -> Result<Transcript, ClientError> {
         let _busy = self.exclusive()?;
         let socket = self.online()?;
         let previous = {
@@ -553,6 +565,10 @@ impl BrowserClient {
                         error
                     }
                 })?;
+            if verify_closed && !(attached.transcript.closed && !attached.transcript.writable
+                && response["text_outbox_v1"].as_bool() == Some(false)
+                && response["from_seq"].as_u64() == Some(attached.transcript.cursor))
+            { return Err(ClientError::OutcomeUnknown); }
             let opening = self.shared.state.borrow_mut().opening.take();
             if opening.as_ref().is_some_and(|o| o.overflow) {
                 retire(&self.shared, ClientError::ProtocolMismatch, false);
@@ -571,13 +587,21 @@ impl BrowserClient {
                 let stop = stop::StopTracker::from_queue(s.number, &response["snapshot"]["queue"]);
                 let queue = crate::queued_turns::decode::QueueTracker::from_snapshot(
                     s.number, t.cursor, &t.session_id, &response["snapshot"]);
+                let close = crate::session_close::decode::CloseTracker::from_snapshot(
+                    s.number, t.cursor, &response["snapshot"]);
                 s.active = Some(Active {
                     id: t.session_id.clone(),
                     cursor: t.cursor,
                     writable: t.writable,
                     notices: attached.notices,
+                    image_targets: t.messages.iter().flat_map(|message| &message.display_parts).filter_map(|part| {
+                        if let TranscriptPart::StoredImage(_, key) = part { Some(key.clone()) } else { None }
+                    }).collect(),
+                    prepared_image: None,
+                    approval_endings: 0,
                     stop,
                     queue,
+                    close,
                 });
                 s.report(ConnectionPhase::Connected, None);
                 s.emit(ClientEvent::Snapshot(t.clone()));
@@ -603,14 +627,12 @@ impl BrowserClient {
         let _busy = self.exclusive()?;
         let socket = self.online()?;
         let params = {
-            let s = self.shared.state.borrow();
-            if !s
-                .active
-                .as_ref()
-                .is_some_and(|x| x.writable && &x.id == input.session_id())
-            {
+            let mut s = self.shared.state.borrow_mut();
+            let Some(active) = s.active.as_mut().filter(|a| a.writable && &a.id == input.session_id()) else {
                 return Err(ClientError::ReadOnlySession);
-            }
+            };
+            // A successful submit can reach Core before the next queue event.
+            active.close.revoke_idle();
             wire::submit_request(
                 &input,
                 s.proof.as_deref().ok_or(ClientError::PairingRequired)?,
@@ -708,8 +730,20 @@ impl FrontendClient for BrowserClient {
     fn submit_text(&self, submission: Submission) -> ClientFuture<'_, SendReceipt> {
         Box::pin(self.send(submission))
     }
+    fn prepare_stored_image(&self, target: StoredImageTarget) -> ClientFuture<'_, ()> {
+        Box::pin(self.read_stored_image(target))
+    }
+    fn save_stored_image(&self, target: &StoredImageTarget) -> Result<(), ClientError> {
+        self.request_stored_image_save(target)
+    }
     fn cancel_queued_turn(&self, target: QueuedCancelTarget) -> ClientFuture<'_, ()> {
         Box::pin(self.cancel_current_queued(target))
+    }
+    fn session_close_target(&self, session: &SessionId) -> Option<SessionCloseTarget> {
+        self.idle_close_target(session)
+    }
+    fn close_session(&self, target: SessionCloseTarget) -> ClientFuture<'_, Transcript> {
+        Box::pin(self.close_idle_session(target))
     }
     fn stop_generation(&self, target: StopTarget) -> ClientFuture<'_, ()> {
         Box::pin(self.interrupt_current(target))
@@ -778,14 +812,11 @@ impl State {
     }
     fn notice_event(&mut self) {
         if let Some(active) = self.active.as_ref() {
-            let expires_at_ms = active
-                .notices
-                .values()
-                .filter_map(|n| (n.expires > now_ms()).then_some(n.expires))
-                .collect();
+            let expires_at_ms = active.notices.values().map(|n| n.expires).collect();
             self.emit(ClientEvent::ApprovalNotices {
                 session_id: active.id.clone(),
                 expires_at_ms,
+                ended_observed: active.approval_endings,
             });
         }
     }
@@ -923,6 +954,7 @@ fn retire(shared: &Shared, reason: ClientError, clear_lease: bool) {
         s.emit(ClientEvent::ApprovalNotices {
             session_id: active.id,
             expires_at_ms: Vec::new(),
+            ended_observed: 0,
         });
     }
     let phase = if shared.origin.is_some() {
@@ -1039,15 +1071,27 @@ fn process_event(shared: &Shared, socket: &WebSocket, raw: Value) {
         return;
     };
     active.cursor = frame.seq;
+    active.close.observe(&frame);
     let stop_changed = active.stop.observe(&frame);
     let queue_changed = active.queue.observe(&frame);
     if stop_changed { s.publish_stop(false); }
     if queue_changed { s.publish_queue(false); }
     let Some(active) = s.active.as_mut() else { return; };
     match frame.kind {
+        "session.updated" if frame.payload["session_id"].as_str() == Some(frame.owner.as_str())
+            && frame.payload["state"] == "closed" => {
+            active.writable = false;
+            active.close.revoke_idle();
+            active.notices.clear();
+            active.approval_endings = 0;
+            s.emit(ClientEvent::SessionClosed { session_id: frame.owner, seq: frame.seq });
+            s.notice_event();
+            s.report(ConnectionPhase::Connected, None);
+        }
         "session.closed" => {
             active.writable = false;
             active.notices.clear();
+            active.approval_endings = 0;
             s.emit(ClientEvent::Writability {
                 session_id: frame.owner,
                 writable: false,
@@ -1073,6 +1117,9 @@ fn process_event(shared: &Shared, socket: &WebSocket, raw: Value) {
                     .is_some_and(|n| frame.payload["turn_id"].as_str() == Some(n.turn_id.as_str()))
             {
                 active.notices.remove(&id);
+                // A matching end event closes the notice, not necessarily the turn.
+                // The wire event does not provide a persistent, first-wins audit history.
+                active.approval_endings = active.approval_endings.saturating_add(1).min(256);
                 s.notice_event();
             }
         }
