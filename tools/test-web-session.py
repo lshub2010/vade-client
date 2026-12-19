@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 
 from PIL import Image
 from playwright.sync_api import sync_playwright
+from web_blob_trace import BlobTrace
 
 
 @contextmanager
@@ -73,9 +74,17 @@ def fixture(directory: Path, *, models=False, usage=False, draft=False):
 
 
 def exercise(ctx, origin, receive, *, activity=False, draft=False, ime=False, models=False, usage=False):
-    history, transfers, errors = [], [], []
+    trace = BlobTrace(origin)
+    _exercise(ctx, origin, receive, trace, activity=activity, draft=draft, ime=ime, models=models, usage=usage)
+    trace.finish(upload=not (activity or usage or ime))
+    assert json.loads(receive("PROBES", "blob-probes")) == {"valid": trace.probes, "invalid": 0}
+    print(f"PASS: {trace.probes} scoped anonymous discovery response(s), {len(trace.writes)} exact upload writes")
 
-    def observe(reply):
+
+def _exercise(ctx, origin, receive, trace, *, activity, draft, ime, models, usage):
+    history, transfers, errors = [], trace.writes, []
+
+    def observe(tab, reply):
         path = urlsplit(reply.url).path
         if path == "/ui/session":
             request = reply.request
@@ -84,12 +93,12 @@ def exercise(ctx, origin, receive, *, activity=False, draft=False, ime=False, mo
             has_proof = request.header_value("x-vade-csrf") is not None
             history.append((request.method, reply.status, token_opt_in, has_proof))
         elif path.startswith("/ui/blob"):
-            transfers.append((reply.request.method, reply.status))
+            trace.observe(tab, reply)
 
     def page():
         tab = ctx.new_page()
         tab.on("pageerror", lambda e: errors.append(type(e).__name__))
-        tab.on("response", observe)
+        tab.on("response", lambda reply: observe(tab, reply))
         response = tab.goto(origin + "/", wait_until="domcontentloaded", timeout=90_000)
         assert response.status == 200 and response.security_details() is not None
         tab.locator('html[data-ready="true"][data-screen="pairing"]').wait_for(timeout=90_000)
@@ -101,6 +110,7 @@ def exercise(ctx, origin, receive, *, activity=False, draft=False, ime=False, mo
     # independent from composable internals and exercise the visible controls.
     def pair(tab):
         before = len(history)
+        trace.pairing(tab)
         tab.mouse.click(889, 470)
         tab.wait_for_timeout(500)
         tab.keyboard.type(receive("ONCE", "pair"), delay=75)
@@ -109,6 +119,11 @@ def exercise(ctx, origin, receive, *, activity=False, draft=False, ime=False, mo
         tab.locator('html[data-screen="workspace"]').wait_for(timeout=25_000)
         assert history[before:] == [("POST", 200, False, False)], history
         tab.wait_for_timeout(1500)
+        # The probe is asynchronous. Wait for its scoped response; never repeat a pairing or upload.
+        deadline = monotonic() + 8
+        while trace.probes < trace.expected and not trace.invalid and monotonic() < deadline:
+            tab.wait_for_timeout(100)
+        trace.paired()
 
     def manage(tab):
         tab.mouse.click(36, 746)

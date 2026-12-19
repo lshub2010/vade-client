@@ -18,6 +18,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from starlette.staticfiles import StaticFiles
 import uvicorn
+from web_blob_trace import valid_wire_probe
 
 
 def make_tls(directory: Path):
@@ -215,7 +216,12 @@ async def main(root: Path, distribution: Path, directory: Path, *, models=False,
             app.session.set_executor(offline)
         files = StaticFiles(directory=distribution, html=True)
 
+        probe_counts = {"valid": 0, "invalid": 0}
+
         async def combined(scope, receive, send):
+            if scope["type"] == "http" and scope["method"] == "OPTIONS" and scope["path"].startswith("/ui/blob"):
+                good = valid_wire_probe(scope, "https://" + endpoint)
+                probe_counts["valid" if good else "invalid"] += 1
             if scope["type"] == "http" and not scope["path"].startswith(("/ui/", "/ws", "/healthz")):
                 return await files(scope, receive, send)
             return await core(scope, receive, send)
@@ -234,6 +240,8 @@ async def main(root: Path, distribution: Path, directory: Path, *, models=False,
                 await asyncio.sleep(.03)
             print("READY", endpoint, flush=True)
             while line := await asyncio.to_thread(sys.stdin.readline):
+                if line.strip() == "blob-probes":
+                    print("PROBES", json.dumps(probe_counts), flush=True)
                 if line.strip() == "pair":
                     # Private pipe only. Never put a one-time code in URLs, logs or argv.
                     print("ONCE", app.pairing.create(Purpose.BROWSER), flush=True)
