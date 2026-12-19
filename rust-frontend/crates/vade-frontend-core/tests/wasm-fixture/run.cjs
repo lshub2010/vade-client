@@ -185,7 +185,14 @@ global.WebSocket = class {
       if(req.params.session_id === "readonly") {
         assert.deepEqual(req.params,{session_id:"readonly",text_outbox_v1:true});
         queueMicrotask(() => response({session_id:"readonly",from_seq:0,text_outbox_v1:false,
-          snapshot:{from_seq:0,session:{id:"readonly",state:"closed"},turns:[],messages:[]}}));
+          snapshot:{from_seq:0,session:{id:"readonly",state:"closed"},turns:[],messages:[
+            {id:"existing",session_id:"readonly",role:"user",parts:[
+              {type:"text",text:"before"},
+              {type:"image",file_id:"blb_0123456789abcdefghijklmnop",mime:"image/png",
+                name:"<literal>.png",size:1536,url:"https://never-fetched.invalid/history"},
+              {type:"text",text:"after"}]},
+            {id:"other",session_id:"foreign",role:"assistant",content:"not visible"}
+          ]}}));
         return;
       }
       assert.deepEqual(req.params, {session_id: "one", text_outbox_v1: true});

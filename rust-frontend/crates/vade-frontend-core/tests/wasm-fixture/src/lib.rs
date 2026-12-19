@@ -138,8 +138,17 @@ pub async fn run_fixture() -> Result<(), JsValue> {
     check(client.set_session_model(id.clone(), change.clone()).await == Err(ClientError::OutcomeUnknown),
         "wrong next-turn receipt treated as success")?;
     let readonly = SessionId::new("readonly").map_err(map)?;
-    check(!client.open_session(readonly.clone()).await.map_err(map)?.writable,
-        "closed fixture acquired write permission")?;
+    let read_thread = client.open_session(readonly.clone()).await.map_err(map)?;
+    check(!read_thread.writable, "closed fixture acquired write permission")?;
+    check(read_thread.messages.len() == 1
+        && read_thread.messages[0].text == "before\nafter"
+        && read_thread.messages[0].display_parts == [
+            TranscriptPart::Text("before".into()),
+            TranscriptPart::Attachment(AttachmentMetadata {
+                kind: AttachmentKind::Image, name: "<literal>.png".into(), size: 1536,
+            }),
+            TranscriptPart::Text("after".into()),
+        ], "passive attachment metadata not limited to the authorized ordered history")?;
     check(client.session_model(readonly.clone()).await.map_err(map)?.source == ModelSource::Global,
         "read-only viewer could not read its model")?;
     check(client.set_session_model(readonly, change).await == Err(ClientError::ReadOnlySession),

@@ -174,12 +174,52 @@ pub enum MessageState {
     Cancelled,
 }
 
+/// Passive presentation, bound to one authenticated transcript snapshot. No blob locator.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TranscriptPart {
+    Text(String),
+    Attachment(AttachmentMetadata),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AttachmentKind { Image, Document, Archive, Text, File }
+
+impl AttachmentKind {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Image => "图片", Self::Document => "文档", Self::Archive => "压缩包",
+            Self::Text => "文本", Self::File => "文件",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AttachmentMetadata {
+    pub kind: AttachmentKind,
+    pub name: String,
+    pub size: u64,
+}
+
+impl AttachmentMetadata {
+    pub fn size_label(&self) -> String {
+        const MIB: u64 = 1_048_576;
+        const KIB: u64 = 1024;
+        match self.size {
+            n if n >= MIB => format!("{:.1} MiB", n as f64 / MIB as f64),
+            n if n >= KIB => format!("{:.1} KiB", n as f64 / KIB as f64),
+            n => format!("{n} B"),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Message {
     pub id: String,
     pub role: MessageRole,
     pub text: String,
     pub state: MessageState,
+    /// Ordered when Core sends structured displayable parts; streaming/fallback rows use text.
+    pub display_parts: Vec<TranscriptPart>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -462,3 +462,12 @@
 .chat-session-edit > .chat-button { justify-self: start; }
 .chat-search-hit { align-items: baseline; }
 .chat-search-snippet { flex: 1 1 100%; color: var(--chat-muted); font-size: .75rem; overflow-wrap: anywhere; }
+
+/* Attachment history is passive text, not a download target or link. */
+.chat-attachment {
+  display: grid; justify-items: start; gap: .2rem; inline-size: fit-content; max-inline-size: 100%;
+  padding: .5rem .85rem; border: 1px solid var(--chat-line); border-radius: var(--vade-radius-md, .75rem);
+  background: var(--vade-frost-paint, var(--chat-raised, var(--chat-rail))); color: var(--chat-ink);
+}
+.chat-attachment-name { overflow-wrap: anywhere; unicode-bidi: plaintext; font-weight: 620; }
+.chat-attachment-meta { font-size: .8125rem; color: var(--chat-muted); }

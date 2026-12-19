@@ -9,7 +9,7 @@ use session_tools::{SearchResults, SessionManagement};
 use dioxus::{events::MountedData, prelude::*};
 use std::rc::Rc;
 use vade_frontend_core::{
-    ApprovalAccess, ClientStatus, ConnectionPhase, Message, MessageRole, MessageState,
+    ApprovalAccess, ClientStatus, ConnectionPhase, Message, MessageRole, MessageState, TranscriptPart,
     SessionId, SessionSummary, TransportKind,
 };
 
@@ -476,7 +476,21 @@ fn MessageRow(message: Message) -> Element {
                             span { class: "chat-message-state", "{status}" }
                         }
                     }
-                    if show_text {
+                    if !message.display_parts.is_empty() {
+                        for part in message.display_parts {
+                            match part {
+                                TranscriptPart::Text(text) => rsx! {
+                                    p { class: if role_kind == "user" { "chat-message-text vade-frost-chip" } else { "chat-message-text" }, "{text}" }
+                                },
+                                TranscriptPart::Attachment(attachment) => rsx! {
+                                    div { class: "chat-attachment vade-frost-card", role: "group", aria_label: "附件",
+                                        strong { class: "chat-attachment-name", "{attachment.name}" }
+                                        span { class: "chat-attachment-meta", "{attachment.kind.label()} · {attachment.size_label()}" }
+                                    }
+                                },
+                            }
+                        }
+                    } else if show_text {
                         p { class: if role_kind == "user" { "chat-message-text vade-frost-chip" } else { "chat-message-text" },
                             "{message.text}"
                         }
@@ -667,6 +681,7 @@ mod render_tests {
                 role: MessageRole::Assistant,
                 text: "<sample data-demo=yes>".into(),
                 state: MessageState::Completed,
+                display_parts: Vec::new(),
             }],
             closed: false,
             writable: true,
@@ -798,6 +813,7 @@ mod render_tests {
                 role: MessageRole::User,
                 text: "示例草稿".into(),
                 state: MessageState::Completed,
+                display_parts: Vec::new(),
             });
         }
         let html = render(running);
@@ -805,6 +821,30 @@ mod render_tests {
         assert!(html.contains("data-role=\"assistant\""));
         assert!(html.contains("data-role=\"user\""));
         assert!(html.contains("chat-stream-label"));
+    }
+
+    #[test]
+    fn attachment_history_is_ordered_literal_text_and_never_a_fetch_target() {
+        use vade_frontend_core::{AttachmentKind, AttachmentMetadata};
+        let mut model = connected_model();
+        if let Load::Ready(transcript) = &mut model.transcript {
+            transcript.messages[0].display_parts = vec![
+                TranscriptPart::Text("第一段".into()),
+                TranscriptPart::Attachment(AttachmentMetadata { kind: AttachmentKind::Image,
+                    name: "<img onerror=alert(1)>.png".into(), size: 1536 }),
+                TranscriptPart::Text("第二段".into()),
+            ];
+        }
+        let html = render(model);
+        let card = html.find("class=\"chat-attachment vade-frost-card\"").unwrap();
+        assert!(html.find("第一段").unwrap() < card && card < html.find("第二段").unwrap());
+        let decoded = html.replace("&#60;", "<").replace("&#62;", ">").replace("&lt;", "<").replace("&gt;", ">");
+        assert!(decoded.contains("<img onerror=alert(1)>.png"));
+        assert!(html.contains("图片 · 1.5 KiB"));
+        assert!(!html.contains("<img "));
+        assert!(!html.contains("src="));
+        assert!(!html.contains("download="));
+        assert!(!html.contains("https://"));
     }
 
     #[test]

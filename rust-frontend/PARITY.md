@@ -7,7 +7,7 @@ These rows describe this client, not the mere presence of an RPC in the schema.
 | Area | Same-origin Web | Rust desktop |
 | --- | --- | --- |
 | Core connection | Exact secure, top-level Core origin and the existing paired browser lease. HTTP previews do not pair. | Native transport unavailable; see [requirements](NATIVE-CONNECTION.md). No imported browser or native credentials. |
-| Conversation | List, create/open, plain-text transcript and stream, explicit text send, isolated drafts and an uncertain-send guard. Explicit Stop only when Core reports the exact running turn on the current verified writable attachment; an acknowledgement does not claim the turn has ended. | Workspace shell only; no simulated messages or live transport. |
+| Conversation | List, create/open, transcript with passive file/image history labels, plain-text stream, explicit text send, isolated drafts and an uncertain-send guard. Explicit Stop only when Core reports the exact running turn on the current verified writable attachment; an acknowledgement does not claim the turn has ended. | Workspace shell only; no simulated messages or live transport. |
 | Search & organization | Core title/body search, snippets and pagination; local filter covers loaded titles. Archived and non-archived listing, and rename/pin/archive/unarchive/assign to an existing group on a verified currently writable attachment. | Unavailable without native transport. |
 | Models & usage | Server catalog, effective selection, reported usage and budget. Explicitly available per-session model choice and clearing the override require a verified current writable attachment and browser proof; confirmed changes apply at the next turn. | Unavailable without native transport. |
 | Activity | Authenticated task/list paging and refresh. | Unavailable without native transport. |
@@ -23,6 +23,6 @@ These rows describe this client, not the mere presence of an RPC in the schema.
 - **Additional turn controls and asks:** ui/queue.cancel, turn/regenerate, message/edit_resubmit and turn/input are not wired. Explicit Stop never substitutes for an approval decision or an input response.
 - **Additional session/group writes:** session close/delete and group creation/rename/deletion and styling are not wired; archive is reversible metadata, not close or delete.
 - **Global model settings and discovery:** session/model.set only affects the explicitly selected session and never runs from a read-only attachment. No global model change, provider credentials, or model/discover upstream calls.
-- **Attachments:** upload remains unavailable until Core can bind the final write to this exact live attachment. Text transport does not stand in for the blob grants. No implicit file or thumbnail fetching.
+- **Attachment upload and send:** unavailable until Core can bind the final write to the exact live attachment. No fallback to immediate file submission. Already-authorized transcript history shows only attachment category, name and size. No attachment links, bytes, downloads or thumbnails are fetched.
 
 Verification uses isolated Rust and browser/protocol fixtures, not production pairing or user content. A stock Wasm build does not establish live Core or physical Windows interoperability.

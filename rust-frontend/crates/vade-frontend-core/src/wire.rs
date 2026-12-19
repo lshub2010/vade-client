@@ -215,6 +215,63 @@ pub(crate) struct Attached {
     pub(crate) notices: HashMap<String, Notice>,
 }
 
+fn display_attachment(part: &Value) -> Option<AttachmentMetadata> {
+    let id = part["file_id"].as_str()?.strip_prefix("blb_")?;
+    // Check the Core part shape but never retain the locator for rendering.
+    if id.len() != 26 || !id.bytes().all(|c| c.is_ascii_digit() || c.is_ascii_lowercase()) {
+        return None;
+    }
+    let mime = part["mime"].as_str()?;
+    let (family, subtype) = mime.split_once('/')?;
+    if mime.len() > 255 || [family, subtype].into_iter().any(|component| {
+        component.is_empty() || !component.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'+' | b'_' | b'-'))
+    }) { return None; }
+    let kind = match (part["type"].as_str()?, mime) {
+        ("image" | "file", "image/jpeg" | "image/png" | "image/webp") => AttachmentKind::Image,
+        ("file", "application/pdf" | "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            | "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            | "application/vnd.openxmlformats-officedocument.presentationml.presentation") => AttachmentKind::Document,
+        ("file", "application/zip" | "application/x-zip-compressed") => AttachmentKind::Archive,
+        ("file", _) if family == "text" => AttachmentKind::Text,
+        ("file", _) => AttachmentKind::File,
+        _ => return None,
+    };
+    let name = part["name"].as_str()?;
+    if name.len() > 1020 || name.trim().is_empty() || name.chars().take(256).count() > 255
+        || name.chars().any(|c| c.is_control() || matches!(c, '/' | '\\' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+    {
+        return None;
+    }
+    let size = part["size"].as_u64().filter(|size| *size > 0)?;
+    Some(AttachmentMetadata { kind, name: name.into(), size })
+}
+
+fn display_content(row: &Value) -> (String, Vec<TranscriptPart>) {
+    let Some(parts) = row["parts"].as_array() else {
+        // Legacy snapshots and C-05 text de-duplication both project text here.
+        return (row["content"].as_str().unwrap_or_default().into(), Vec::new());
+    };
+    let display_parts: Vec<_> = parts.iter().take(20).filter_map(|part| match part["type"].as_str()? {
+        "text" => part["text"].as_str().filter(|s| !s.is_empty()).map(|text| TranscriptPart::Text(text.into())),
+        "image" | "file" => display_attachment(part).map(TranscriptPart::Attachment),
+        _ => None,
+    }).collect();
+    let text = display_parts.iter().filter_map(|part| match part {
+        TranscriptPart::Text(text) => Some(text.as_str()),
+        _ => None,
+    }).collect::<Vec<_>>().join("\n");
+    if display_parts.iter().any(|part| matches!(part, TranscriptPart::Attachment(_))) {
+        (text, display_parts)
+    } else if !text.is_empty() {
+        (text, Vec::new())
+    } else if parts.iter().any(|part| matches!(part["type"].as_str(), Some("image" | "file"))) {
+        // Do not recreate a file card from a text projection when its metadata is malformed.
+        (String::new(), Vec::new())
+    } else {
+        (row["content"].as_str().unwrap_or_default().into(), Vec::new())
+    }
+}
+
 pub(crate) fn attachment(
     answer: &Value,
     wanted: Option<&SessionId>,
@@ -261,21 +318,7 @@ pub(crate) fn attachment(
                 "system" => MessageRole::System,
                 _ => return None,
             };
-            let text = row["parts"]
-                .as_array()
-                .map(|p| {
-                    p.iter()
-                        .filter_map(|p| match p["type"].as_str()? {
-                            "text" => p["text"].as_str(),
-                            "image" => Some("[图片]"),
-                            "file" => Some("[文件]"),
-                            _ => None,
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                })
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| row["content"].as_str().unwrap_or_default().into());
+            let (text, display_parts) = display_content(row);
             let state = if row["partial"].as_bool() == Some(true) {
                 MessageState::Interrupted
             } else {
@@ -286,6 +329,7 @@ pub(crate) fn attachment(
                 role,
                 text,
                 state,
+                display_parts,
             })
         })
         .collect();
@@ -474,6 +518,52 @@ mod tests {
                 {"session_id":id,"id":"m","role":"assistant","content":"fixture"},
                 {"session_id":"different","id":"n","role":"user","content":"discard"}]}})
     }
+    #[test]
+    fn attachment_history_follows_exact_snapshot_without_acquiring_a_write_grant() {
+        let id = SessionId::new("mine").unwrap();
+        let mut frame = snapshot("mine", 3, false);
+        let valid = |kind, mime, name, size| json!({
+            "type":kind, "file_id":"blb_0123456789abcdefghijklmnop",
+            "mime":mime, "name":name, "size":size, "url":"https://ignored.example/",
+        });
+        frame["snapshot"]["messages"][0]["parts"] = json!([
+            {"type":"text","text":"开始"},
+            valid("image", "image/png", "<标签>.png", 1024),
+            {"type":"text","text":"继续"},
+            valid("file", "application/pdf", "规格.pdf", 1200),
+            valid("file", "text/plain", "../private", 200),
+            valid("image", "image/svg+xml", "bad.svg", 200),
+            valid("file", "text/plain", "empty.txt", 0),
+            {"type":"file","file_id":"foreign","mime":"text/plain","name":"other.txt","size":1},
+        ]);
+        frame["snapshot"]["messages"][1]["parts"] = json!([valid("file", "text/plain", "outside.txt", 512)]);
+        let received = attachment(&frame, Some(&id), 0).unwrap().transcript;
+        assert!(!received.writable);
+        assert_eq!(received.messages.len(), 1);
+        assert_eq!(received.messages[0].text, "开始\n继续");
+        assert_eq!(received.messages[0].display_parts, vec![
+            TranscriptPart::Text("开始".into()),
+            TranscriptPart::Attachment(AttachmentMetadata { kind: AttachmentKind::Image, name: "<标签>.png".into(), size: 1024 }),
+            TranscriptPart::Text("继续".into()),
+            TranscriptPart::Attachment(AttachmentMetadata { kind: AttachmentKind::Document, name: "规格.pdf".into(), size: 1200 }),
+        ]);
+        let other = SessionId::new("other").unwrap();
+        assert!(matches!(attachment(&frame, Some(&other), 0), Err(ClientError::ProtocolMismatch)));
+    }
+
+    #[test]
+    fn attachment_projection_is_bounded_and_does_not_infer_file_cards_from_text() {
+        let mut item = json!({"type":"file","file_id":"blb_0123456789abcdefghijklmnop","mime":"text/plain","name":"file.txt","size":1});
+        let parts = vec![item.clone(); 30];
+        assert_eq!(display_content(&json!({"parts":parts})).1.len(), 20);
+        for bad in ["", "..\\file.txt", "name\u{202e}.txt", "name\u{0000}.txt"] {
+            item["name"] = bad.into();
+            assert!(display_attachment(&item).is_none());
+        }
+        assert_eq!(display_content(&json!({"content":"[文件: a.txt]"})), ("[文件: a.txt]".into(), Vec::new()));
+        assert_eq!(display_content(&json!({"parts":[{"type":"file"}],"content":"[文件: a.txt]"})), (String::new(), Vec::new()));
+    }
+
     #[test]
     fn exact_write_grant_cannot_move_between_sessions() {
         let a = SessionId::new("a").unwrap();

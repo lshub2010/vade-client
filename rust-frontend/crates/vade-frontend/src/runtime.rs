@@ -139,7 +139,7 @@ impl WorkspaceState {
                 if self.partial.len() < 256 || self.partial.contains_key(&key) {
                     let message = self.partial.entry(key).or_insert_with(|| Message {
                         id: format!("stream-{turn_id}-{part_index}"), role: MessageRole::Assistant,
-                        text: String::new(), state: MessageState::Running,
+                        text: String::new(), state: MessageState::Running, display_parts: Vec::new(),
                     });
                     if message.text.len().saturating_add(text.len()) <= 256_000 {
                         message.text.push_str(&text);
