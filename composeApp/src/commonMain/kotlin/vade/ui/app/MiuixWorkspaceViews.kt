@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
@@ -20,6 +21,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -27,8 +29,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
-import top.yukonga.miuix.kmp.basic.Card
-import top.yukonga.miuix.kmp.basic.CardDefaults
+import top.yukonga.miuix.kmp.basic.Surface
 import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
@@ -60,12 +61,12 @@ internal fun MiuixSessionList(
             }
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(10.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 for (group in groups) {
                     item(key = "group-${group.id}") {
-                        Text(group.title, modifier = Modifier.padding(horizontal = 6.dp, vertical = 7.dp),
+                        Text(group.title, modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
                             style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                     }
                     items(group.sessions, key = { "session-${it.id}" }) { session ->
@@ -95,26 +96,25 @@ internal fun MiuixSessionList(
 @Composable
 private fun MiuixSessionRow(session: SessionItem, current: Boolean, onOpen: (SessionItem) -> Unit) {
     val palette = MiuixTheme.colorScheme
-    Card(
+    // Unlike Card's nested clickable Column, Surface keeps focus, click and the outer hit target together.
+    Surface(
         onClick = { onOpen(session) },
-        showIndication = true,
-        cornerRadius = 9.dp,
-        insideMargin = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-        colors = CardDefaults.defaultColors(
-            color = if (current) palette.secondaryVariant else palette.surface,
-            contentColor = if (current) palette.onSecondaryVariant else palette.onSurface,
-        ),
-        modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).semantics { selected = current },
+        shape = RoundedCornerShape(9.dp),
+        color = if (current) palette.windowDimming.copy(alpha = .09f) else Color.Transparent,
+        contentColor = palette.onBackground,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).miuixKeyboardFocusRing().semantics { selected = current },
     ) {
-        Text(session.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MiuixTheme.textStyles.body1)
-        val summary = buildList {
-            if (session.closed) add("已结束")
-            if (session.pinned) add("已置顶")
-            if (session.unreadCount > 0) add("${session.unreadCount} 条未读")
-            if (session.updatedLabel.isNotBlank()) add(session.updatedLabel)
+        Column(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
+            Text(session.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MiuixTheme.textStyles.body1)
+            val summary = buildList {
+                if (session.closed) add("已结束")
+                if (session.pinned) add("已置顶")
+                if (session.unreadCount > 0) add("${session.unreadCount} 条未读")
+                if (session.updatedLabel.isNotBlank()) add(session.updatedLabel)
+            }
+            if (summary.isNotEmpty()) Text(summary.joinToString(" · "), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                style = MiuixTheme.textStyles.footnote1)
         }
-        if (summary.isNotEmpty()) Text(summary.joinToString(" · "), maxLines = 1, overflow = TextOverflow.Ellipsis,
-            style = MiuixTheme.textStyles.footnote1)
     }
 }
 

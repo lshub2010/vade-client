@@ -395,6 +395,7 @@ fun VadeApp(
             // 预览阶段先于子节点收到按键，所以即使某个子节点后来拿了焦点，Esc 仍然
             // 先落到返回栈（旧壳 `handleShellKeys` 的同一条规则）。
             val rootFocus = remember { FocusRequester() }
+            val miuixKeyboard = if (miuix) remember { mutableStateOf(true) } else null
 
             BoxWithConstraints(Modifier.fillMaxSize()) {
                 val dockColumns = desktopDockSupportsColumns(maxWidth, maxHeight)
@@ -519,6 +520,7 @@ fun VadeApp(
                 }
                 CompositionLocalProvider(
                     LocalWorkspaceImageSource provides imageSource,
+                    LocalMiuixKeyboardFocus provides miuixKeyboard,
                     LocalSessionControls provides controls.takeUnless { miuix },
                     LocalWorkspaceNotices provides notices,
                     LocalRouteSafety provides routeSafety,
@@ -568,6 +570,7 @@ fun VadeApp(
                     Box(
                         Modifier
                             .fillMaxSize()
+                            .then(if (miuixKeyboard == null) Modifier else Modifier.observeMiuixFocusInput(miuixKeyboard))
                             .onPreviewKeyEvent { event ->
                                 if (event.type != KeyEventType.KeyDown) {
                                     return@onPreviewKeyEvent false
@@ -735,6 +738,8 @@ fun VadeApp(
                                                 )
                                             }
                                         }
+                                    } else if (miuix && !layout.showsRail) {
+                                        { MiuixDestinationDisclosure(state.selectedTab) { state.selectTab(it, layout) } }
                                     } else {
                                         null
                                     },
@@ -1186,11 +1191,7 @@ private fun AppContent(
     when {
         // 两个列表只有会话 tab 才并排；其它 tab 是整页（双栏断点下也铺满内容列）。
         layout.twoPane && state.selectedTab == 0 -> Row(Modifier.fillMaxSize()) {
-            Column(Modifier.width(layout.listWidth).fillMaxHeight()) {
-                if (LocalMiuixWorkspace.current) {
-                    MiuixWorkspaceDestinations(state.selectedTab, { state.selectTab(it, layout) })
-                }
-                Box(Modifier.weight(1f).fillMaxWidth()) {
+            Box(Modifier.width(layout.listWidth).fillMaxHeight()) {
                 ListPane(
                     layout = layout,
                     state = state,
@@ -1210,7 +1211,6 @@ private fun AppContent(
                     systemDark = systemDark,
                     onScrollOffsetChange = onListScroll,
                 )
-                }
             }
             Box(Modifier.width(1.dp).fillMaxHeight().background(colors.divider))
             Box(Modifier.weight(1f).fillMaxHeight()) {

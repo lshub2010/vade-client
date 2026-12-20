@@ -26,7 +26,6 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -40,8 +39,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.NavigationBar
-import top.yukonga.miuix.kmp.basic.NavigationBarItem
 import top.yukonga.miuix.kmp.theme.LocalContentColor
 import vade.ui.ds.components.GlassBottomBar
 import vade.ui.ds.components.bottomRowHeight
@@ -119,11 +116,16 @@ fun AppShell(
     if (LocalMiuixWorkspace.current) {
         Column(Modifier.fillMaxSize()) {
             topBar()
-            Box(Modifier.weight(1f).fillMaxWidth()) { content(PaddingValues(0.dp)) }
-            if (!hideBottomBar && (!layout.twoPane || selectedTab != 0)) {
-                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    MiuixWorkspaceDestinations(selectedTab, onSelectTab, Modifier.widthIn(max = 420.dp))
+            Row(Modifier.weight(1f).fillMaxWidth()) {
+                if (layout.showsRail) {
+                    Box(
+                        Modifier.width(layout.railWidth).fillMaxHeight().padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        MiuixFloatingDestinations(selectedTab, onSelectTab)
+                    }
                 }
+                Box(Modifier.weight(1f).fillMaxHeight()) { content(PaddingValues(0.dp)) }
             }
         }
         return
@@ -329,20 +331,6 @@ private fun VadeNavRail(
                     }
                 }
             }
-        }
-    }
-}
-
-/** One navigation group in the session column when wide, bottom destinations otherwise. */
-@Composable
-internal fun MiuixWorkspaceDestinations(selectedTab: Int, onSelectTab: (Int) -> Unit, modifier: Modifier = Modifier) {
-    NavigationBar(modifier = modifier.fillMaxWidth()) {
-        for (index in VadeAppTabs.indices) {
-            val tab = VadeAppTabs[index]
-            NavigationBarItem(
-                selected = selectedTab == index, onClick = { onSelectTab(index) },
-                icon = tab.icon, label = tab.title,
-            )
         }
     }
 }
