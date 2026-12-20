@@ -3,6 +3,7 @@ package vade.ui.ds.theme
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.ui.graphics.Color
 import vade.ui.app.LocalWorkspaceMode
+import vade.ui.app.LocalMiuixWorkspace
 import vade.ui.platform.VadeFonts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -51,7 +52,7 @@ fun VadeTheme(
     content: @Composable () -> Unit,
 ) {
     val workspace = LocalWorkspaceMode.current != null
-    val skin = appearance?.skin ?: Skin.Glass
+    val skin = if (LocalMiuixWorkspace.current) Skin.Miuix else appearance?.skin ?: Skin.Glass
     val defaults = remember(skin, darkTheme) { VadeTokens.of(darkTheme).withSkin(skin) }
     val lightPalette = remember(workspace, skin) {
         val base = VadeColors.light()

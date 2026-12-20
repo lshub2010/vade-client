@@ -37,7 +37,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import top.yukonga.miuix.kmp.basic.SmallTopAppBar
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
 import vade.ui.data.BlobHttpChannel
 import vade.ui.ds.components.GlassButton
 import vade.ui.ds.components.GlassSurface
@@ -51,6 +53,7 @@ internal enum class WorkspaceMode { Desktop, Browser }
 internal val LocalRequestComposerFocus = staticCompositionLocalOf<((String) -> Boolean)?> { null }
 internal val LocalComposerImeGuard = staticCompositionLocalOf<(@Composable () -> Unit)?> { null }
 internal val LocalWorkspaceMode = staticCompositionLocalOf<WorkspaceMode?> { null }
+internal val LocalMiuixWorkspace = staticCompositionLocalOf { false }
 internal val LocalReduceTransparency = staticCompositionLocalOf { false }
 
 // The bundled Web font has no U+2318 glyph. Keep the symbol on native hosts.
@@ -67,16 +70,18 @@ internal fun WorkspaceHost(
     imageDownloader: WorkspaceImageDownloader? = null,
     bell: WorkspaceBell? = null,
     composerImeGuard: (@Composable () -> Unit)? = null,
+    miuixWorkspace: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     CompositionLocalProvider(
         LocalAppearance provides remember { AppearanceState(SkinPreferenceBackend) },
         LocalWorkspaceMode provides if (browser) WorkspaceMode.Browser else WorkspaceMode.Desktop,
         LocalReduceTransparency provides reduceTransparency,
-        LocalWorkspacePicker provides picker,
-        LocalBrowserUploads provides browserUploads,
-        LocalWorkspaceImageDownloader provides imageDownloader,
-        LocalWorkspaceBell provides bell,
+        LocalMiuixWorkspace provides miuixWorkspace,
+        LocalWorkspacePicker provides picker.takeUnless { miuixWorkspace },
+        LocalBrowserUploads provides browserUploads.takeUnless { miuixWorkspace },
+        LocalWorkspaceImageDownloader provides imageDownloader.takeUnless { miuixWorkspace },
+        LocalWorkspaceBell provides bell.takeUnless { miuixWorkspace },
         LocalComposerImeGuard provides composerImeGuard,
         content = content,
     )
@@ -200,6 +205,13 @@ internal fun WorkspaceTopBar(
     title: String, subtitle: String?, navigationIcon: (@Composable () -> Unit)?,
     actions: @Composable RowScope.() -> Unit, modifier: Modifier,
 ) {
+    if (LocalMiuixWorkspace.current) {
+        SmallTopAppBar(
+            title = title, subtitle = subtitle.orEmpty(), modifier = modifier.fillMaxWidth(),
+            navigationIcon = { navigationIcon?.invoke() }, actions = actions,
+        )
+        return
+    }
     val colors = VadeDesign.colors
     GlassSurface(
         modifier = modifier.fillMaxWidth(),
@@ -231,6 +243,10 @@ internal fun WorkspaceTopBar(
 
 @Composable
 internal fun CommandPill(onClick: () -> Unit) {
+    if (LocalMiuixWorkspace.current) {
+        TextButton(text = "搜索会话", onClick = onClick)
+        return
+    }
     val colors = VadeDesign.colors
     Row(
         Modifier.height(40.dp).clip(CircleShape)

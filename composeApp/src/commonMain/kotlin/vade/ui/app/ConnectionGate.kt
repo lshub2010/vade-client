@@ -7,6 +7,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.DpSize
+import top.yukonga.miuix.kmp.basic.TextFieldDefaults
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -100,6 +102,7 @@ internal fun ConnectionGate(
     deviceVault: WorkspaceDeviceVault? = null,
     admin: WorkspaceAdmin? = null,
     navigation: vade.ui.pages.modules.NavigationRequest? = null,
+    allowLegacyAdmin: Boolean = true,
     content: @Composable (RealSources?) -> Unit,
 ) {
     if (demo) {
@@ -119,11 +122,15 @@ internal fun ConnectionGate(
     val paired = state as? PairingRuntimeState.Paired
     val disconnectFirst = paired != null &&
         (browserOrigin != null || paired.factory.requiresDisconnectBeforePairing)
-    val data = remember(paired?.factory) {
+    val data = remember(paired?.factory, admin, allowLegacyAdmin) {
         paired?.let {
             val source = sessionSourceFrom(RawSourceStrings(null, null, null))
             // Workspace owners never fall back to the old unencrypted preference store.
-            if (admin == null) RealSources.of(source) else RealSources.of(source, admin = null)
+            if (admin == null && allowLegacyAdmin) {
+                RealSources.of(source)
+            } else {
+                RealSources.of(source, admin = null)
+            }
         }
     }
     DisposableEffect(data) { onDispose { data?.close() } }
@@ -257,7 +264,10 @@ internal fun ConnectionGate(
     }
     VadeTheme {
         val colors = VadeDesign.colors
-        GlassBackdropHost(rememberLayerBackdrop(), Modifier.fillMaxSize(), background = { WorkspaceBackdrop() }) {
+        val miuix = LocalMiuixWorkspace.current
+        val inputRadius = if (miuix) 26.dp else TextFieldDefaults.CornerRadius
+        val inputMargin = if (miuix) DpSize(14.dp, 10.dp) else TextFieldDefaults.InsideMargin
+        GlassBackdropHost(rememberLayerBackdrop(), Modifier.fillMaxSize(), background = { if (!miuix) WorkspaceBackdrop() }) {
             WorkspaceWelcome {
                 Text(
                     if (paired == null) "连接到 Core" else "管理连接",
@@ -287,13 +297,14 @@ internal fun ConnectionGate(
                 ) {
                     TextField(address, { address = it; notice = null; code = ""; confirmDisconnect = false },
                         enabled = !busy && browserOrigin == null, label = "Core 地址", singleLine = true,
+                        cornerRadius = inputRadius, insideMargin = inputMargin,
                         modifier = Modifier.fillMaxWidth())
                     if (deviceVault != null && browserOrigin == null && !disconnectFirst) {
                         Spacer(Modifier.height(8.dp))
                         GlassButton(
                             onClick = { deviceMode = !deviceMode; code = ""; notice = null; confirmDisconnect = false },
                             enabled = !busy, modifier = Modifier.fillMaxWidth(),
-                        ) { Text(if (deviceMode) "改用一次性配对码" else "使用设备密钥 · 支持附件上传") }
+                        ) { Text(if (deviceMode) "改用一次性配对码" else if (miuix) "使用设备密钥" else "使用设备密钥 · 支持附件上传") }
                     }
                     if (deviceMode && deviceVault != null && !disconnectFirst) {
                         Spacer(Modifier.height(12.dp))
@@ -303,7 +314,7 @@ internal fun ConnectionGate(
                             if (manage) notice = "设备已连接，但旧会话未确认撤销。请到旧 Core 核对。"
                         }
                     }
-                    if (!deviceMode && !disconnectFirst) target?.let {
+                    if (!miuix && !deviceMode && !disconnectFirst) target?.let {
                         Spacer(Modifier.height(8.dp))
                         Text(it.pairingHint(), style = VadeDesign.typography.caption,
                             color = if (it.tls) colors.textSecondary else colors.danger)
@@ -312,6 +323,7 @@ internal fun ConnectionGate(
                         Spacer(Modifier.height(12.dp))
                         TextField(code, { code = it; notice = null; confirmDisconnect = false },
                             enabled = !busy && target != null, label = "一次性配对码", singleLine = true,
+                            cornerRadius = inputRadius, insideMargin = inputMargin,
                             visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
                     }
                     Spacer(Modifier.height(12.dp))

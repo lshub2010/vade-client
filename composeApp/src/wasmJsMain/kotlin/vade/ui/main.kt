@@ -6,7 +6,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
-import vade.ui.app.WebWorkspaceAdmin
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.window.ComposeViewport
 import kotlin.JsFun
@@ -20,9 +19,10 @@ import vade.ui.app.VadeApp
 import vade.ui.pages.modules.NavigationRequest
 import androidx.compose.runtime.mutableStateOf
 import vade.ui.app.WorkspaceHost
+import vade.ui.app.WebWorkspaceAdmin
+import vade.ui.app.LocalWorkspaceImageDownloader
 import vade.ui.app.ConnectionGate
 import vade.ui.app.EntryEndpoint
-import vade.ui.app.LocalWorkspaceImageDownloader
 import vade.ui.platform.VadeFonts
 
 /**
@@ -45,33 +45,43 @@ fun main() {
         .firstOrNull { it == key || it.startsWith("$key=") }
         ?.let { if (it == key) "" else it.substringAfter('=') }
 
+    // Opt-in staging until the Miuix Wasm run is verified. Keep the released
+    // browser entry and its feature switches unmodified outside this scope.
+    val miuixWorkspace = value("workspace") == "miuix"
+
     // 字体：先把随包的 CJK 子集装进 typography，再建 viewport —— 首帧就有字形，
     // 不需要等 gstatic（断网也正常）。`?font=off` 跳过安装（回归/对照用，等于修复前），
     // `?font=<path>` 换一个 URL（验证失败回退路径用）。详见 VadeFontWasm.kt。
     // Diagnostics may point at another bundled font (including a missing
     // one), but a shared URL must never send arbitrary third-party requests.
-    val fontSwitch = value("font")?.takeUnless { window.location.hash.startsWith("#vade:") }?.takeIf { path ->
+    val fontSwitch = value("font")?.takeUnless { miuixWorkspace }?.takeUnless { window.location.hash.startsWith("#vade:") }?.takeIf { path ->
         path.matches(Regex("[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*")) &&
             path.split('/').none { it == ".." }
     }
     val startApp: () -> Unit = {
         val stage = document.getElementById("vade-app") as? HTMLElement ?: document.body!!
         val location = window.location
+        // The Compose product keeps the Rust preview's data-plane boundary:
+        // only its exact top-level, secure HTTPS origin may show real pairing.
+        // An explicitly requested loopback fixture never receives real sources.
         val tls = location.protocol == "https:"
-        val port = location.port.toIntOrNull() ?: if (tls) 443 else 80
-        val origin = EntryEndpoint(
+        val legacyOrigin = EntryEndpoint(
             host = if (location.protocol == "http:" || tls) location.hostname.lowercase() else "",
-            port = port, tls = tls,
+            port = location.port.toIntOrNull() ?: if (tls) 443 else 80,
+            tls = tls,
         )
-        val demo = value("demo") == "1" || value("source") == "fixtures"
-        val firstLink = takeLinkFragment()?.let { NavigationRequest.launch(it) }
+        val origin = legacyOrigin.takeIf { !miuixWorkspace || canPairInThisWindow() }
+        val demo = (value("demo") == "1" || value("source") == "fixtures") &&
+            (!miuixWorkspace || canPreviewInThisWindow())
+        val canHandleLink = !miuixWorkspace || (origin != null && !demo)
+        val firstLink = takeLinkFragment()?.takeIf { canHandleLink }?.let { NavigationRequest.launch(it) }
         ComposeViewport(stage) {
             AnnounceBrowserReady()
             // Keep the request above fonts and the gate. Never replay it after re-pairing.
             val navigation = remember { mutableStateOf(firstLink) }
             DisposableEffect(Unit) {
                 val listener: (Event) -> Unit = {
-                    navigation.value = takeLinkFragment()?.let { NavigationRequest.current(it) }
+                    navigation.value = takeLinkFragment()?.takeIf { canHandleLink }?.let { NavigationRequest.current(it) }
                 }
                 window.addEventListener("hashchange", listener)
                 onDispose { window.removeEventListener("hashchange", listener) }
@@ -79,15 +89,27 @@ fun main() {
             WorkspaceHost(
                 browser = true,
                 reduceTransparency = rememberBrowserSolidSurfaces(),
-                picker = if (demo) null else BrowserPicker,
-                browserUploads = if (demo) null else BrowserBlobChannel,
-                bell = if (demo) null else remember { BrowserWorkspaceBell() },
+                picker = if (demo || miuixWorkspace) null else BrowserPicker,
+                browserUploads = if (demo || miuixWorkspace) null else BrowserBlobChannel,
+                bell = if (origin == null || demo) null else remember { BrowserWorkspaceBell() },
                 composerImeGuard = { BrowserComposerImeGuard() },
+                miuixWorkspace = miuixWorkspace,
             ) {
+                if (origin == null && !demo) {
+                    DisposableEffect(Unit) {
+                        setBrowserScreen("blocked")
+                        onDispose { setBrowserScreen("pairing") }
+                    }
+                    BrowserOriginRequired()
+                    return@WorkspaceHost
+                }
                 ConnectionGate(
                     demo = demo, browserOrigin = origin, diagnosticSave = BrowserDiagnosticSave,
                     navigation = navigation.value,
-                    admin = remember(origin) { WebWorkspaceAdmin(origin, ::openIsolatedAdmin) },
+                    // Keep legacy admin preferences, file uploads and automatic
+                    // image reads outside this data-plane Web entry.
+                    admin = if (miuixWorkspace) BrowserDataPlaneOnly
+                    else remember(legacyOrigin) { WebWorkspaceAdmin(legacyOrigin, ::openIsolatedAdmin) },
                 ) { sources ->
                     // Only publish the kind of screen; never mirror the current
                     // address, incoming credentials or conversation titles in HTML.
@@ -96,9 +118,12 @@ fun main() {
                         onDispose { setBrowserScreen("pairing") }
                     }
                     key(VadeFonts.generation) {
-                        val downloads = rememberBrowserStoredImageDownloader(sources?.session)
-                        CompositionLocalProvider(LocalWorkspaceImageDownloader provides downloads) {
-                            VadeApp(realSources = sources, navigation = navigation.value)
+                        if (miuixWorkspace) VadeApp(realSources = sources, navigation = navigation.value)
+                        else {
+                            val downloads = rememberBrowserStoredImageDownloader(sources?.session)
+                            CompositionLocalProvider(LocalWorkspaceImageDownloader provides downloads) {
+                                VadeApp(realSources = sources, navigation = navigation.value)
+                            }
                         }
                     }
                 }
@@ -266,6 +291,15 @@ private fun installCanvasFixes() {
     window.open(target.href, '_blank', 'noopener,noreferrer');
 }""")
 private external fun openIsolatedAdmin(url: String)
+
+@JsFun("() => window.top === window && window.isSecureContext && location.protocol === 'https:' && !!location.hostname")
+private external fun canPairInThisWindow(): Boolean
+
+@JsFun("""() => window.top === window && (
+    (window.isSecureContext && location.protocol === 'https:') ||
+    (location.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname))
+)""")
+private external fun canPreviewInThisWindow(): Boolean
 
 // Replace, do not push. Do not emit raw fragments to page state, logs, or location.assign.
 @JsFun("""() => {

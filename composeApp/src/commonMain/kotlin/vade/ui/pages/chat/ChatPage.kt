@@ -290,8 +290,10 @@ private fun AskUserBackLayer(state: ChatState) {
 @Composable
 internal fun ChatRuntime(state: ChatState, animate: Boolean = true) = key(state) {
     ChatStreamTicker(state, animate)
-    ChatUploadTicker(state, animate)
-    ChatUploadRunner(state, animate)
+    if (!vade.ui.app.LocalMiuixWorkspace.current) {
+        ChatUploadTicker(state, animate)
+        ChatUploadRunner(state, animate)
+    }
 
     LaunchedEffect(state) {
         if (!state.isRealSource) return@LaunchedEffect
