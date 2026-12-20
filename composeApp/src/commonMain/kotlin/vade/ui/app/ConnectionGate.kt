@@ -9,6 +9,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.DpSize
 import top.yukonga.miuix.kmp.basic.TextFieldDefaults
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -267,6 +268,9 @@ internal fun ConnectionGate(
         val miuix = LocalMiuixWorkspace.current
         val inputRadius = if (miuix) 26.dp else TextFieldDefaults.CornerRadius
         val inputMargin = if (miuix) DpSize(14.dp, 10.dp) else TextFieldDefaults.InsideMargin
+        val inputColors = if (miuix) TextFieldDefaults.textFieldColors(
+            labelColor = MiuixTheme.colorScheme.onSecondaryVariant,
+        ) else TextFieldDefaults.textFieldColors()
         GlassBackdropHost(rememberLayerBackdrop(), Modifier.fillMaxSize(), background = { if (!miuix) WorkspaceBackdrop() }) {
             WorkspaceWelcome {
                 Text(
@@ -297,7 +301,7 @@ internal fun ConnectionGate(
                 ) {
                     TextField(address, { address = it; notice = null; code = ""; confirmDisconnect = false },
                         enabled = !busy && browserOrigin == null, label = "Core 地址", singleLine = true,
-                        cornerRadius = inputRadius, insideMargin = inputMargin,
+                        cornerRadius = inputRadius, insideMargin = inputMargin, colors = inputColors,
                         modifier = Modifier.fillMaxWidth())
                     if (deviceVault != null && browserOrigin == null && !disconnectFirst) {
                         Spacer(Modifier.height(8.dp))
@@ -323,7 +327,7 @@ internal fun ConnectionGate(
                         Spacer(Modifier.height(12.dp))
                         TextField(code, { code = it; notice = null; confirmDisconnect = false },
                             enabled = !busy && target != null, label = "一次性配对码", singleLine = true,
-                            cornerRadius = inputRadius, insideMargin = inputMargin,
+                            cornerRadius = inputRadius, insideMargin = inputMargin, colors = inputColors,
                             visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
                     }
                     Spacer(Modifier.height(12.dp))

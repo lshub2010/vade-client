@@ -34,7 +34,6 @@ import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Button
-import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
 import top.yukonga.miuix.kmp.basic.Text
@@ -184,7 +183,7 @@ private fun MiuixTextComposer(state: ChatState, connected: Boolean, outbox: Work
                 if (maySend()) {
                     if (state.isRealSource) outbox?.submit(state) else state.submit()
                 }
-            }, enabled = maySend(), colors = ButtonDefaults.buttonColorsPrimary()) { Text("发送") }
+            }, enabled = maySend()) { Text("发送") }
         }
         if (field.text.contains('\n') || expanded) {
             TextButton(text = if (expanded) "收起输入框" else "展开输入框", onClick = { expanded = !expanded })

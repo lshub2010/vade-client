@@ -170,13 +170,17 @@ fun VadeApp(
     navigation: NavigationRequest? = null,
 ) {
     val miuix = LocalMiuixWorkspace.current
+    val previewAppearance = LocalMiuixAppearance.current
     // CLI overrides are per launch, not persistent writes. Keep the tree and its stores mounted.
     val appearance = LocalAppearance.current ?: remember { AppearanceState(SkinPreferenceBackend) }
     var launchTheme by remember { mutableStateOf(initialThemeMode.takeUnless { it == VadeThemeMode.FollowSystem }) }
-    val themeMode = launchTheme ?: appearance.theme
+    val themeMode = previewAppearance?.mode ?: launchTheme ?: appearance.theme
     val changeTheme: (VadeThemeMode) -> Unit = {
-        launchTheme = null
-        appearance.chooseTheme(it)
+        if (previewAppearance != null) previewAppearance.choose(it)
+        else {
+            launchTheme = null
+            appearance.chooseTheme(it)
+        }
     }
     var dynamicColorOn by remember { mutableStateOf(dynamicColor) }
     val systemDark = isSystemInDarkTheme()

@@ -4,6 +4,10 @@ This is an opt-in application path for evaluation, not a release-channel or Andr
 The existing Kotlin Desktop/Web default and Rust workspace remain unchanged as launch choices.
 The Android launcher does not invoke `WorkspaceHost` and the shared preview composition local defaults to false.
 
+The opt-in preview uses Miuix's standard light and dark colors directly. It does not
+seed a Material or dynamic palette, and the preview's desktop caption and Web
+chrome follow the same live appearance preference as the content.
+
 ## Start the preview
 
 - Desktop: `gradle :composeApp:run -PrequireDesktopNoise=true --args='--miuix-workspace --demo'`. Omit `--demo` for the existing device/connect flow on a compatible real installation. Demo is local fixture data.

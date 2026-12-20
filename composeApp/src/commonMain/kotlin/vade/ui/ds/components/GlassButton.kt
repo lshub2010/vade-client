@@ -21,6 +21,7 @@ import vade.ui.ds.theme.Skin
 import top.yukonga.miuix.kmp.theme.LocalContentColor
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 import vade.ui.app.LocalMiuixWorkspace
 import vade.ui.app.LocalWorkspaceMode
 import vade.ui.ds.motion.pressScale
@@ -65,9 +66,12 @@ fun GlassButton(
     }
 
     if (LocalMiuixWorkspace.current) {
+        val palette = MiuixTheme.colorScheme
         Button(
             onClick = onClick, modifier = modifier, enabled = enabled, minHeight = 44.dp,
-            colors = ButtonDefaults.buttonColors(color = fill, contentColor = contentColor),
+            colors = if (dangerous) ButtonDefaults.buttonColors(
+                color = palette.errorContainer, contentColor = palette.onErrorContainer,
+            ) else ButtonDefaults.buttonColors(),
             content = content,
         )
         return

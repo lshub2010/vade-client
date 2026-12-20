@@ -11,12 +11,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import vade.ui.pages.profile.PreferenceBackend
+import vade.ui.pages.profile.VadeThemeMode
 import androidx.compose.runtime.remember
 import vade.ui.ds.theme.AppearanceState
 import vade.ui.ds.theme.LocalAppearance
@@ -40,6 +42,7 @@ import androidx.compose.ui.unit.sp
 import top.yukonga.miuix.kmp.basic.SmallTopAppBar
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.theme.LocalContentColor
 import vade.ui.data.BlobHttpChannel
 import vade.ui.ds.components.GlassButton
 import vade.ui.ds.components.GlassSurface
@@ -54,6 +57,27 @@ internal val LocalRequestComposerFocus = staticCompositionLocalOf<((String) -> B
 internal val LocalComposerImeGuard = staticCompositionLocalOf<(@Composable () -> Unit)?> { null }
 internal val LocalWorkspaceMode = staticCompositionLocalOf<WorkspaceMode?> { null }
 internal val LocalMiuixWorkspace = staticCompositionLocalOf { false }
+internal val LocalMiuixAppearance = staticCompositionLocalOf<MiuixAppearance?> { null }
+
+/** Shared by Miuix shell, connection and workbench. A launch override never writes preferences. */
+@Stable
+internal class MiuixAppearance(
+    val preferences: AppearanceState,
+    initialMode: VadeThemeMode = VadeThemeMode.FollowSystem,
+) {
+    private var launchMode by mutableStateOf(initialMode.takeUnless { it == VadeThemeMode.FollowSystem })
+    val mode: VadeThemeMode get() = launchMode ?: preferences.theme
+    fun choose(mode: VadeThemeMode) {
+        launchMode = null
+        preferences.chooseTheme(mode)
+    }
+    fun dark(systemDark: Boolean): Boolean = when (mode) {
+        VadeThemeMode.FollowSystem -> systemDark
+        VadeThemeMode.Light -> false
+        VadeThemeMode.Dark -> true
+    }
+}
+
 internal val LocalReduceTransparency = staticCompositionLocalOf { false }
 
 // The bundled Web font has no U+2318 glyph. Keep the symbol on native hosts.
@@ -71,10 +95,17 @@ internal fun WorkspaceHost(
     bell: WorkspaceBell? = null,
     composerImeGuard: (@Composable () -> Unit)? = null,
     miuixWorkspace: Boolean = false,
+    miuixAppearance: MiuixAppearance? = null,
     content: @Composable () -> Unit,
 ) {
+    val appearance = if (miuixWorkspace && miuixAppearance != null) miuixAppearance.preferences
+        else remember { AppearanceState(SkinPreferenceBackend) }
+    val previewAppearance = if (miuixWorkspace) {
+        miuixAppearance ?: remember(appearance) { MiuixAppearance(appearance) }
+    } else null
     CompositionLocalProvider(
-        LocalAppearance provides remember { AppearanceState(SkinPreferenceBackend) },
+        LocalAppearance provides appearance,
+        LocalMiuixAppearance provides previewAppearance,
         LocalWorkspaceMode provides if (browser) WorkspaceMode.Browser else WorkspaceMode.Desktop,
         LocalReduceTransparency provides reduceTransparency,
         LocalMiuixWorkspace provides miuixWorkspace,
@@ -284,7 +315,11 @@ internal fun WorkspaceEmpty(
             Spacer(Modifier.height(24.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 GlassButton(onClick = { onNew?.invoke() }, enabled = onNew != null) {
-                    VadeIcon(VadeIcons.Plus, null, size = 17.dp, tint = if (onNew == null) colors.textDisabled else colors.onPrimary)
+                    VadeIcon(
+                        VadeIcons.Plus, null, size = 17.dp,
+                        tint = if (LocalMiuixWorkspace.current) LocalContentColor.current
+                            else if (onNew == null) colors.textDisabled else colors.onPrimary,
+                    )
                     Text("新建会话", style = VadeDesign.typography.body)
                 }
                 CommandPill(onSearch)

@@ -95,6 +95,7 @@ fun main() {
                 composerImeGuard = { BrowserComposerImeGuard() },
                 miuixWorkspace = miuixWorkspace,
             ) {
+                if (miuixWorkspace) SyncWebMiuixPalette()
                 if (origin == null && !demo) {
                     DisposableEffect(Unit) {
                         setBrowserScreen("blocked")

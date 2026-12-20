@@ -1,5 +1,9 @@
 package vade.ui
 
+import androidx.compose.foundation.isSystemInDarkTheme
+import vade.ui.app.MiuixAppearance
+import vade.ui.ds.theme.AppearanceState
+
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.DisposableEffect
@@ -95,6 +99,10 @@ fun main(args: Array<String>) {
     application {
         val icon = remember { BitmapPainter(DesktopBrand.image.toComposeImageBitmap()) }
         val state = rememberWindowState(width = width.dp, height = height.dp)
+        val previewAppearance = if (miuixWorkspace) remember {
+            MiuixAppearance(AppearanceState(vade.ui.app.SkinPreferenceBackend),
+                if (dark) VadeThemeMode.Dark else VadeThemeMode.FollowSystem)
+        } else null
         val windowBody: @Composable FrameWindowScope.(Boolean) -> Unit = { useOpaqueUi ->
             if (gallery) {
                 // The established icon validation branch is independent of the preview shell/theme.
@@ -108,6 +116,7 @@ fun main(args: Array<String>) {
                     browser = false,
                     reduceTransparency = useOpaqueUi,
                     miuixWorkspace = miuixWorkspace,
+                    miuixAppearance = previewAppearance,
                     picker = if (miuixWorkspace) null else remember(window) { DesktopWorkspacePicker(window) },
                     imageDownloader = if (miuixWorkspace) null else remember(window) { DesktopStoredImages(window) },
                     bell = remember(window) { DesktopWorkspaceBell(window) },
@@ -150,7 +159,7 @@ fun main(args: Array<String>) {
             VadeDesktopWindow(
                 onCloseRequest = ::exitApplication,
                 title = WINDOW_TITLE,
-                forceDark = true.takeIf { dark },
+                forceDark = previewAppearance?.dark(isSystemInDarkTheme()),
                 reduceTransparency = reduceTransparency,
                 icon = icon,
                 state = state,
