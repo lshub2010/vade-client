@@ -676,7 +676,29 @@ class ChatState(
      *
      * @return 是否成功进入 Ready（假源直接返回 false：它没有读通道，也不需要）。
      */
-    suspend fun loadHistory(): Boolean {
+    suspend fun loadHistory(): Boolean = loadHistoryFor(null)
+
+    /** Only an explicit workspace save may reconcile a provisional completed assistant row.
+     * Reattach through the existing scoped history gateway, never a global fallback. */
+    suspend fun resolveWorkspaceDocument(row: ChatMessage, current: () -> Boolean): String? {
+        if (disposed || !isRealSource || !current() || phase != ChatPhase.Ready || !lookupIdle.value ||
+            row.role != ChatRole.Assistant || row.state != MessageState.Completed || row.isPartial ||
+            row.superseded || row.attachments.isNotEmpty() || row.bodyText.isBlank() ||
+            messages.none { it.id == row.id && it == row }) return null
+        val turn = row.id.removePrefix(LiveTranscript.LIVE_ID_PREFIX)
+        if (turn == row.id) return row.id
+        var verified: String? = null
+        if (!loadHistoryFor { snapshot ->
+                verified = snapshot.messages.singleOrNull { message ->
+                    snapshot.turnByMessage[message.id] == turn && message.role == ChatRole.Assistant &&
+                        message.state == MessageState.Completed && !message.incompleteProjection && !message.superseded &&
+                        message.attachments.isEmpty() && message.bodyText == row.bodyText
+                }?.id
+            } || !current()) return null
+        return verified
+    }
+
+    private suspend fun loadHistoryFor(workspaceWitness: ((ChatHistory) -> Unit)?): Boolean {
         if (!isRealSource) return false
         if (disposed) return false
         val channel = transcript
@@ -715,7 +737,12 @@ class ChatState(
                 closeNeedsReload = false
                 closeNotice = null
                 if (!editInFlight && editEpoch == observedEdit) editReadbackNeeded = false
-                live.seed(snapshot.messages)
+                if (workspaceWitness != null) {
+                    // Recover with the snapshot's cursor and row map so that canonical rows
+                    // replace provisional identities without an added duplicate bubble.
+                    live.recover(snapshot, replace = true)
+                    workspaceWitness(snapshot)
+                } else live.seed(snapshot.messages)
                 // 用投影器的行序重建：快照行 + 加载期间已经到达的 live 行，一次到位、不叠行。
                 // A3 · 已投影的工具卡一并重建（按 call_id 幂等；同回合的 live 行可定位时插回其行后）。
                 items.clear()

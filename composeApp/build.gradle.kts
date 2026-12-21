@@ -292,6 +292,13 @@ kotlin {
             implementation("dev.whyoleg.cryptography:cryptography-provider-optimal:0.6.0")
         }
 
+        // The opt-in transcript renderer is a non-mobile dependency. Android and
+        // the common legacy UI do not link or initialize it.
+        listOf(desktopMain, wasmJsMain).forEach { target ->
+            target.kotlin.srcDir("src/workspaceDocumentMain/kotlin")
+            target.dependencies { implementation("io.github.huarangmeng:latex-renderer:1.9.1") }
+        }
+
         val nativeClient = rootProject.file("native-client/src")
         desktopMain.kotlin.srcDir(nativeClient.resolve("jvmMain/kotlin"))
         desktopMain.kotlin.srcDir(nativeClient.resolve(if (desktopNoiseEnabled) "withNoise/kotlin" else "withoutNoise/kotlin"))

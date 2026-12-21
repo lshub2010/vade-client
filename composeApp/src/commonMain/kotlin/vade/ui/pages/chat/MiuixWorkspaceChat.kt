@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -34,7 +33,6 @@ import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Button
-import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
@@ -44,14 +42,10 @@ import vade.ui.app.LocalComposerImeGuard
 import vade.ui.app.LocalRequestComposerFocus
 import vade.ui.app.TrackTextInputFocus
 import vade.ui.chat.ChatItem
-import vade.ui.chat.ChatMessage
 import vade.ui.chat.ChatPhase
-import vade.ui.chat.ChatRole
 import vade.ui.chat.ChatState
-import vade.ui.chat.ContentPart
-import vade.ui.chat.MessageState
 
-/** Real chat state, intentionally plain and text-only: no tools, image reads or approval decisions. */
+/** Rich display only: messages cannot invoke tools, open links or fetch images. */
 @Composable
 internal fun MiuixWorkspaceChat(state: ChatState, connected: Boolean, modifier: Modifier = Modifier) {
     ChatRuntime(state)
@@ -78,8 +72,8 @@ internal fun MiuixWorkspaceChat(state: ChatState, connected: Boolean, modifier: 
             ) {
                 items(rows, key = { "row-${it.message.id}" }) { MiuixTranscriptMessage(it.message) }
                 items(pending, key = { "pending-${it.id}" }) { row ->
-                    Card(insideMargin = PaddingValues(12.dp)) {
-                        SelectionContainer { Text(row.text) }
+                    OwnMessageBubble {
+                        WorkspaceDocument(row.text)
                         Text(row.status.label, style = MiuixTheme.textStyles.footnote1)
                         if (outbox?.canRetry(state, row) == true) {
                             TextButton(text = "重试", onClick = { outbox.retry(state, row) })
@@ -110,34 +104,6 @@ internal fun MiuixWorkspaceChat(state: ChatState, connected: Boolean, modifier: 
 }
 
 @Composable
-private fun MiuixTranscriptMessage(message: ChatMessage) {
-    Card(insideMargin = PaddingValues(12.dp), modifier = Modifier.fillMaxWidth()) {
-        Text(when (message.role) {
-            ChatRole.User -> "你"
-            ChatRole.Assistant -> "助理"
-            ChatRole.System -> "系统"
-        }, style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-        Column(modifier = Modifier.padding(top = 5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            message.parts.forEach { part ->
-                when (part) {
-                    is ContentPart.Text -> SelectionContainer { Text(part.text) }
-                    is ContentPart.Image -> Text("图片：${part.name.take(255)}", style = MiuixTheme.textStyles.footnote1)
-                    is ContentPart.File -> Text("附件：${part.name.take(255)}", style = MiuixTheme.textStyles.footnote1)
-                }
-            }
-        }
-        val state = when (message.state) {
-            MessageState.Queued -> "排队中"
-            MessageState.Failed -> "未完成"
-            MessageState.Interrupted -> "已中断"
-            MessageState.Cancelled -> "已取消"
-            else -> null
-        }
-        if (state != null) Text(state, style = MiuixTheme.textStyles.footnote1)
-    }
-}
-
-@Composable
 private fun MiuixTextComposer(state: ChatState, connected: Boolean, outbox: WorkspaceTextOutbox?) {
     val focus = remember(state) { FocusRequester() }
     var focused by remember(state) { mutableStateOf(false) }
@@ -161,6 +127,7 @@ private fun MiuixTextComposer(state: ChatState, connected: Boolean, outbox: Work
             outbox.maySubmit(state)))
 
     Column(Modifier.fillMaxWidth().imePadding().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        MiuixSessionModelControls(state, connected)
         val stateNotice = when {
             state.staged.isNotEmpty() -> "此草稿有旧版附件；请在原客户端处理。"
             state.currentInput != null -> "当前回合需要在原客户端处理。"

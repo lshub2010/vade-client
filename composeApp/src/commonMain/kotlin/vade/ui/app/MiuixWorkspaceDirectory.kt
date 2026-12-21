@@ -1,0 +1,167 @@
+package vade.ui.app
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import vade.ui.pages.chat.WorkspaceDocument
+import top.yukonga.miuix.kmp.basic.TextField
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.overlay.OverlayDialog
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+
+/** Composed above rail layout breakpoints so resizing doesn't change the selected workspace. */
+@Composable
+internal fun rememberWorkspaceDirectory(port: WorkspaceDirectoryPort?): WorkspaceDirectory {
+    val directory = remember(port) { WorkspaceDirectory(port) }
+    LaunchedEffect(directory) { directory.refresh() }
+    DisposableEffect(directory) { onDispose { directory.retire() } }
+    return directory
+}
+
+@Composable
+internal fun MiuixWorkspaceChooser(directory: WorkspaceDirectory) {
+    val state by directory.state.collectAsState()
+    val scope = rememberCoroutineScope()
+    var open by remember(directory) { mutableStateOf(false) }
+    val index = (state as? DirectoryView.Ready)?.index
+    val active = index?.choices?.firstOrNull { it.id == index.activeId }
+    var name by remember(directory) { mutableStateOf("") }
+    val showShared by directory.showShared.collectAsState()
+    TextButton(text = if (showShared) "共享会话" else active?.title?.let { if (it.length > 10) it.take(9) + "…" else it } ?: "工作区", minHeight = 44.dp,
+        modifier = Modifier.miuixKeyboardFocusRing().semantics {
+            contentDescription = if (active == null) "选择工作区" else "工作区：${active.title}"
+        }, onClick = { open = true })
+    if (!open) return
+    OverlayDialog(show = true, title = "工作区", onDismissRequest = { open = false }, renderInRootScaffold = false) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (index != null) {
+                if (index.choices.isEmpty()) Text("没有可用的工作区")
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
+                    items(index.choices, key = { it.id }) { row ->
+                        val current = !showShared && row.id == active?.id
+                        TextButton(text = (if (current) "✓  " else "") + row.title,
+                            enabled = !current && directory.mayChoose, minHeight = 44.dp,
+                            modifier = Modifier.fillMaxWidth().semantics { selected = current },
+                            onClick = {
+                                if (directory.state.value === state) scope.launch {
+                                    if (row.id == active?.id) directory.setShared(false)
+                                    else directory.choose(row.id)
+                                    val now = directory.state.value as? DirectoryView.Ready
+                                    if (now?.index?.activeId == row.id) open = false
+                                }
+                            })
+                    }
+                }
+                if (directory.mayChoose) {
+                    TextField(value = name, onValueChange = { if (it.length <= 100) name = it },
+                        modifier = Modifier.fillMaxWidth().semantics { contentDescription = "新工作区名称" },
+                        label = "新工作区名称", singleLine = true, cornerRadius = 24.dp)
+                    TextButton(text = "创建工作区", minHeight = 44.dp, enabled = validWorkspaceName(name),
+                        onClick = { scope.launch { directory.create(name); if (directory.state.value is DirectoryView.Ready) name = "" } })
+                }
+                TextButton(text = "查看共享会话", minHeight = 44.dp, onClick = { directory.setShared(true); open = false })
+            } else DirectoryNotice(state) { scope.launch { directory.refresh() } }
+            TextButton(text = "关闭", onClick = { open = false }, minHeight = 44.dp)
+        }
+    }
+}
+
+@Composable
+internal fun MiuixWorkspaceArtifacts(directory: WorkspaceDirectory) {
+    val state by directory.state.collectAsState()
+    val scope = rememberCoroutineScope()
+    val ready = state as? DirectoryView.Ready
+    val doc by directory.document.collectAsState()
+    val docError by directory.documentFailed.collectAsState()
+    var open by remember(directory) { mutableStateOf(false) }
+    var seenScope by remember(directory) { mutableStateOf<String?>(null) }
+    TextButton(text = "产物", minHeight = 44.dp, modifier = Modifier.miuixKeyboardFocusRing()
+        .semantics { contentDescription = "工作区产物" }, onClick = {
+            open = true
+            val current = (directory.state.value as? DirectoryView.Ready)?.index?.activeId
+            seenScope = current
+            if (current != null) scope.launch { directory.loadPage(0) }
+        })
+    if (!open) return
+    fun dismiss() { directory.closeDocument(); open = false }
+    val active = ready?.index?.choices?.firstOrNull { it.id == ready.index.activeId }
+    LaunchedEffect(open, active?.id) {
+        if (active != null && seenScope != active.id) {
+            seenScope = active.id
+            directory.loadPage(0)
+        }
+    }
+    OverlayDialog(show = true, title = doc?.title ?: "工作区产物", onDismissRequest = ::dismiss, renderInRootScaffold = false) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (doc != null) {
+                Column(Modifier.heightIn(max = 340.dp).verticalScroll(rememberScrollState())) {
+                    doc?.let { WorkspaceDocument(it.content) }
+                }
+                TextButton(text = "返回产物列表", minHeight = 44.dp, onClick = directory::closeDocument)
+            } else if (ready == null) DirectoryNotice(state) { scope.launch { directory.refresh() } }
+            else if (active == null) Text("请先选择工作区")
+            else {
+                if (docError) Text("未能打开文档，请重试。")
+                Text(active.title, style = MiuixTheme.textStyles.body2)
+                when {
+                    ready.loadingProducts -> Text("正在读取产物…")
+                    ready.productError -> {
+                        Text("无法读取这个工作区的产物")
+                        TextButton(text = "重新读取", onClick = { scope.launch { directory.loadPage(ready.offset) } })
+                    }
+                    ready.entries.isEmpty() -> Text("这个工作区还没有产物")
+                    else -> LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(ready.entries, key = { it.id }) { row ->
+                            Column {
+                                TextButton(text = row.title, minHeight = 44.dp,
+                                    onClick = { scope.launch { directory.openProduct(active.id, row) } })
+                                Text(when (row.kind) {
+                                    "document" -> "文档"
+                                    "image" -> "图片"
+                                    "code" -> "代码"
+                                    "file" -> "文件"
+                                    else -> row.kind
+                                }, style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceSecondary)
+                            }
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (ready.offset > 0 && !ready.loadingProducts) TextButton(text = "上一页", minHeight = 44.dp,
+                        onClick = { scope.launch { directory.loadPage(ready.offset - WorkspaceDirectory.PAGE_SIZE) } })
+                    if (ready.more && ready.offset < 10000 && !ready.loadingProducts) TextButton(text = "下一页", minHeight = 44.dp,
+                        onClick = { scope.launch { directory.loadPage(ready.offset + WorkspaceDirectory.PAGE_SIZE) } })
+                }
+            }
+            TextButton(text = "关闭", onClick = ::dismiss, minHeight = 44.dp)
+        }
+    }
+}
+
+@Composable
+private fun DirectoryNotice(view: DirectoryView, refresh: () -> Unit) {
+    Text(when (view) {
+        DirectoryView.Loading -> "正在读取工作区…"
+        DirectoryView.Offline -> "尚未连接工作区"
+        DirectoryView.Unsupported -> "当前 Core 不支持工作区目录"
+        DirectoryView.Failed -> "工作区未确认，请重新读取"
+        is DirectoryView.Ready -> return
+    })
+    if (view == DirectoryView.Failed) TextButton(text = "重新读取", minHeight = 44.dp, onClick = refresh)
+}

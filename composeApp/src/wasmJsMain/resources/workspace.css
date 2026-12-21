@@ -130,3 +130,11 @@ kbd { border: 1px solid var(--line); border-radius: 6px; background: var(--paper
     button[aria-pressed=true] { outline: 2px solid Highlight; outline-offset: -4px; }
     .route { display: none; }
 }
+
+/* The Miuix workspace has no HTML footer. Pairing/blocked pages retain utility buttons
+   before the viewport; once mounted the same preference is operated from the native rail. */
+#miuix-entry-tools { display: flex; justify-content: flex-end; align-items: center; padding-inline: 8px; }
+#miuix-entry-tools .wordmark { margin-inline-end: auto; }
+#miuix-entry-tools button svg { width: 18px; height: 18px; fill: none; stroke: currentColor; }
+:root:not([data-ready=true]) #miuix-entry-tools,
+:is([data-screen=workspace], [data-screen=demo]) #miuix-entry-tools { display: none; }

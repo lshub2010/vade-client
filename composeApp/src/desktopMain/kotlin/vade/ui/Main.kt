@@ -1,5 +1,7 @@
 package vade.ui
 
+import vade.ui.pages.chat.WorkspaceDocuments
+
 import androidx.compose.foundation.isSystemInDarkTheme
 import vade.ui.app.MiuixAppearance
 import vade.ui.ds.theme.AppearanceState
@@ -140,7 +142,7 @@ fun main(args: Array<String>) {
                             )
                         }
                         if (miuixWorkspace) {
-                            workspaceBody()
+                            WorkspaceDocuments(content = workspaceBody)
                         } else {
                             val consoleScope = rememberCoroutineScope()
                             val localConsole = remember(sources) { DesktopLocalConsole(consoleScope) }

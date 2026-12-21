@@ -459,10 +459,15 @@ class RealSessionSource(
      * f5 · `resume = false` 是同一契约的反向写法（P0-1），一起写上把意图钉在调用点：
      * 这是历史读，core 必须回快照；切到别的会话也不会继承游标（替换严格同会话）。
      */
-    suspend fun chatSnapshot(sessionId: String, textOutbox: Boolean = false): ChatHistory =
-        readSnapshot(sessionId, chat = true, textOutbox = textOutbox)
+    suspend fun chatSnapshot(
+        sessionId: String, textOutbox: Boolean = false, workspaceId: String? = null, workspaceOrigin: Boolean = false,
+    ): ChatHistory = readSnapshot(sessionId, chat = true, textOutbox = textOutbox,
+        workspaceId = workspaceId, workspaceOrigin = workspaceOrigin)
 
-    private suspend fun readSnapshot(sessionId: String, chat: Boolean, textOutbox: Boolean = false): ChatHistory {
+    private suspend fun readSnapshot(
+        sessionId: String, chat: Boolean, textOutbox: Boolean = false, workspaceId: String? = null,
+        workspaceOrigin: Boolean = false,
+    ): ChatHistory {
         val owner = attachedClient()
         val result = owner.uiAttach(
             AttachParams(
@@ -470,10 +475,11 @@ class RealSessionSource(
                 lastSeq = null,
                 forceSnapshot = true,
                 resume = false,
-                quoteV1 = chat,
+                quoteV1 = chat && workspaceId == null && !workspaceOrigin,
                 queuedUserV1 = chat,
                 nativeApprovalV1 = chat,
                 textOutboxV1 = textOutbox,
+                workspaceId = workspaceId, workspaceSharedOrigin = workspaceOrigin,
             ),
         )
         return projectSnapshot(owner, sessionId, result, chat, watch = chat)
@@ -557,8 +563,10 @@ class RealSessionSource(
      * 里塞旧会话的 last_seq）。返回 core 铸的新 id；失败以 [VadeException] 原码穿透
      * （断线 = `UNAVAILABLE`，四类文案由调用方分类）。
      */
-    override suspend fun createSession(): String {
-        val result = attachedClient().uiAttach(AttachParams(sessionId = null, lastSeq = null))
+    override suspend fun createSession(): String = createSession(workspaceOrigin = false)
+
+    suspend fun createSession(workspaceOrigin: Boolean): String {
+        val result = attachedClient().uiAttach(AttachParams(sessionId = null, lastSeq = null, workspaceSharedOrigin = workspaceOrigin))
         return result.sessionId
     }
 

@@ -64,12 +64,14 @@ class RealChatTurnGateway(
     private val session: RealSessionSource,
     private val textOutbox: Boolean = session.config.tls && !session.config.allowInsecureTls &&
         vade.ui.data.PairingRuntime.pairedFactory?.let(session::usesFactory) == true,
+    private val workspaceId: String? = null,
+    private val workspaceOrigin: Boolean = false,
 ) : ChatTurnGateway, vade.ui.chat.ReviewBoundApprovals by session {
 
     private val link = RealCoreLink(session)
 
     /** 与写通道同一条连接上的读通道（快照 + 原始事件流）。 */
-    private val chatTranscript: ChatTranscriptSource by lazy { RealChatTranscriptSource(link, textOutbox) }
+    private val chatTranscript: ChatTranscriptSource by lazy { RealChatTranscriptSource(link, textOutbox, workspaceId, workspaceOrigin) }
 
     override fun transcript(): ChatTranscriptSource = chatTranscript
 

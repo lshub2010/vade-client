@@ -94,7 +94,7 @@ internal fun MiuixSessionList(
 }
 
 @Composable
-private fun MiuixSessionRow(session: SessionItem, current: Boolean, onOpen: (SessionItem) -> Unit) {
+internal fun MiuixSessionRow(session: SessionItem, current: Boolean, onOpen: (SessionItem) -> Unit) {
     val palette = MiuixTheme.colorScheme
     // Unlike Card's nested clickable Column, Surface keeps focus, click and the outer hit target together.
     Surface(

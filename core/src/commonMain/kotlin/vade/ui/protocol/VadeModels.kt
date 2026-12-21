@@ -89,6 +89,8 @@ data class AttachParams(
     val nativeApprovalV1: Boolean = false,
     /** Draft RFC-0032: Desktop/Web named chat only. Not implied by any read capability. */
     val textOutboxV1: Boolean = false,
+    val workspaceId: String? = null,
+    val workspaceSharedOrigin: Boolean = false,
 ) {
     fun toJson(): JsonObject = buildJsonObject {
         // A4-1 · `session_id` is `"string|null"` and the null form is MEANINGFUL: it is the
@@ -101,6 +103,8 @@ data class AttachParams(
         // `resume` is deliberately absent here: it steers the client, not core.
         put("session_id", sessionId?.let(::JsonPrimitive) ?: JsonNull)
         putLng("last_seq", lastSeq)
+        putStr("workspace_id", workspaceId)
+        if (workspaceSharedOrigin) put("workspace_shared_origin_v1", JsonPrimitive(true))
         if (quoteV1 && !sessionId.isNullOrBlank()) put("quote_v1", JsonPrimitive(true))
         if (queuedUserV1 && !sessionId.isNullOrBlank()) put("queued_user_v1", JsonPrimitive(true))
         if (textOutboxV1 && !sessionId.isNullOrBlank()) put("text_outbox_v1", JsonPrimitive(true))

@@ -170,6 +170,8 @@ enum class VadeMethod(val wire: String) {
     MODEL_DISCOVER("model/discover"),
     SESSION_MODEL_GET("session/model.get"),
     SESSION_MODEL_SET("session/model.set"),
+    SESSION_REASONING_GET("session/reasoning.get"),
+    SESSION_REASONING_SET("session/reasoning.set"),
     SESSION_USAGE_GET("session/usage.get"),
     TURN_INPUT("turn/input"),
     TURN_INPUT_CANCEL("turn/input.cancel"),
@@ -191,6 +193,14 @@ enum class VadeMethod(val wire: String) {
     SESSION_ARCHIVE("session/archive"),
     SESSION_CLOSE("session/close"),
     SESSION_DELETE("session/delete"),
+    WORKSPACE_LIST("workspace/list"),
+    WORKSPACE_CREATE("workspace/create"),
+    WORKSPACE_SELECT("workspace/select"),
+    WORKSPACE_SESSIONS_LIST("workspace/sessions.list"),
+    WORKSPACE_SESSIONS_ADD("workspace/sessions.add"),
+    WORKSPACE_ARTIFACTS_LIST("workspace/artifacts.list"),
+    WORKSPACE_ARTIFACTS_GET("workspace/artifacts.get"),
+    WORKSPACE_ARTIFACTS_SAVE("workspace/artifacts.save"),
     SESSION_GROUP_LIST("session/group.list"),
     SESSION_GROUP_CREATE("session/group.create"),
     SESSION_GROUP_UPDATE("session/group.update"),
@@ -377,6 +387,10 @@ class VadeClient(
             ?.takeIf { it.isString && proofFormat.matches(it.content) }?.content
     }
 
+    private var workspaceOnResume: String? = null // guarded by sessionMutex
+    private var workspaceOriginOnResume = false
+    private val sharedWorkspaceOrigin = MutableStateFlow<TextAttachment?>(null)
+    val workspaceOrigin = sharedWorkspaceOrigin.asStateFlow()
     private var requestQuotesOnResume = false // guarded by sessionMutex
     private var requestQueuedUserOnResume = false // guarded by sessionMutex
     @Volatile private var queuedSession: String? = null
@@ -1129,6 +1143,7 @@ class VadeClient(
                     queuedUserV1 = requestQueuedUserOnResume,
                     textOutboxV1 = requestTextOnResume,
                     nativeApprovalV1 = requestNativeOnResume,
+                    workspaceId = workspaceOnResume, workspaceSharedOrigin = workspaceOriginOnResume,
                 )
                 beginAttachLocked(tracked) to effective
             } else {
@@ -1141,12 +1156,21 @@ class VadeClient(
         val socket = transport
         val asksNative = effective.nativeApprovalV1 && socket?.verifiedNativePeer == true &&
             !effective.sessionId.isNullOrBlank()
-        val request = if (!asksNative) effective.toJson()
-            else JsonObject(effective.toJson() + ("native_approval_v1" to JsonPrimitive(true)))
+        val createOwnedShared = effective.workspaceSharedOrigin && effective.sessionId == null
+        val workspaceProof = if (createOwnedShared && platformOwnsSessionCookie) factory.browserSubmissionProof() else null
+        val request = buildJsonObject {
+            effective.toJson().forEach { (k, v) -> put(k, v) }
+            if (asksNative) put("native_approval_v1", true)
+            if (workspaceProof != null) put("csrf", workspaceProof)
+        }
+        var originEcho = false
         var proof: String? = null
         val result = try {
             call(VadeMethod.UI_ATTACH, request, socket = socket, beforeSessionSend = {
                 if (ticket != latestAttachTicket) throw VadeException(VadeErrorCodes.CANCELLED, "attach superseded")
+                if (createOwnedShared && platformOwnsSessionCookie &&
+                    (workspaceProof.isNullOrBlank() || workspaceProof != factory.browserSubmissionProof()))
+                    throw VadeException(VadeErrorCodes.ORIGIN_MISMATCH, "配对已更换")
                 val target = effective.sessionId
                 if (!target.isNullOrBlank()) {
                     snapshotHeader = AttachResult.SnapshotHeader(target) {
@@ -1157,6 +1181,10 @@ class VadeClient(
             }) { obj ->
                 if (asksNative) proof = grantedProof(obj, effective.sessionId)
                 val reply = AttachResult.fromJson(obj)
+                if (effective.workspaceId != null &&
+                    (obj["workspace_id"] != JsonPrimitive(effective.workspaceId) || reply.sessionId != effective.sessionId ||
+                        reply.snapshot?.session?.id?.let { it != reply.sessionId } == true)) workspaceMismatch()
+                originEcho = effective.workspaceSharedOrigin && obj["workspace_shared_origin_v1"] == JsonPrimitive(true)
                 val requested = effective.quoteV1 && !effective.sessionId.isNullOrBlank()
                 val queued = effective.queuedUserV1 && !effective.sessionId.isNullOrBlank()
                 if ((requested || queued || asksNative || effective.textOutboxV1) && (effective.sessionId != reply.sessionId ||
@@ -1190,7 +1218,7 @@ class VadeClient(
             withContext(NonCancellable) { failAttachLocked(ticket, effective) }
             throw t
         }
-        val committed = withContext(NonCancellable) { commitAttachLocked(ticket, effective, result, socket, proof, resumePlan != null) }
+        val committed = withContext(NonCancellable) { commitAttachLocked(ticket, effective, result, socket, proof, resumePlan != null, originEcho) }
         if (!committed) {
             // P1-1 · 被淘汰的成功回包**不是**成功：core 那边这次 attach 的 sink 已经被
             // [retireDiscardedAttachLocked] 摘掉，客户端也没把它记成 attached。把这个
@@ -1227,6 +1255,7 @@ class VadeClient(
         socket: VadeTransport?,
         nativeProof: String? = null,
         resuming: Boolean = false,
+        workspaceOriginEcho: Boolean = false,
     ): Boolean =
         sessionMutex.withLock {
             if (ticket != latestAttachTicket) {
@@ -1243,6 +1272,8 @@ class VadeClient(
             // socket 上的 replay 帧落在「没有可见会话」的缝里。
             attachedSessionId = result.sessionId
             visibleSessionId = result.sessionId
+            workspaceOnResume = params.workspaceId
+            workspaceOriginOnResume = params.workspaceSharedOrigin
             requestQuotesOnResume = params.quoteV1 && params.sessionId == result.sessionId
             requestQueuedUserOnResume = params.queuedUserV1 && params.sessionId == result.sessionId
             requestTextOnResume = params.textOutboxV1 && params.sessionId == result.sessionId
@@ -1267,6 +1298,7 @@ class VadeClient(
                     resuming && result.textOutboxV1 == true && result.snapshot != null,
                 )
                 result.textAttachment = token
+                sharedWorkspaceOrigin.value = token.takeIf { workspaceOriginEcho && token.writable == true }
                 attachedText.value = token
             }
             // Synchronize the read model independently of any capability. A valid
@@ -1345,7 +1377,7 @@ class VadeClient(
     /** 同会话才补水位（调用方持有 [sessionMutex]）。 */
     private fun resolveResumeLocked(params: AttachParams): AttachParams {
         val sessionId = params.sessionId ?: return params
-        val sameSession = sessionId == attachedSessionId
+        val sameSession = sessionId == attachedSessionId && params.workspaceId == workspaceOnResume
         return if (params.lastSeq == null && !params.forceSnapshot && params.resume && sameSession) {
             params.copy(lastSeq = lastSeqFor(sessionId))
         } else {
@@ -1355,6 +1387,7 @@ class VadeClient(
 
     /** `ui/attach` 在途记账（调用方持有 [sessionMutex]）。返回本次的单调 ticket。 */
     private fun beginAttachLocked(sessionId: String?): Long {
+        sharedWorkspaceOrigin.value = null
         attachedText.value = null
         if (sessionId == null || sessionId != attachedSessionId) textRoute = Any()
         val ticket = ++attachTicket
@@ -1566,6 +1599,43 @@ class VadeClient(
             throw VadeException(VadeErrorCodes.READ_ONLY_SESSION, "会话已结束，不能再切换模型。")
         }
         return call(VadeMethod.SESSION_MODEL_SET, params.toJson()) { SessionModelSetResult.fromJson(it) }
+    }
+
+    /** Strictly scoped Miuix controls; legacy model APIs keep their existing behavior. */
+    fun ownsInferenceAttachment(owner: CatalogOwner, binding: TextAttachment): Boolean =
+        config.tls && !config.allowInsecureTls && ownsCatalog(owner) &&
+            textAttachment.value === binding && binding.sessionId !in terminal.value &&
+            (platformOwnsSessionCookie || owner.socket.verifiedNativePeer || !factory.sessionCookie.isNullOrBlank())
+
+    private fun ownsInferenceWrite(owner: CatalogOwner, binding: TextAttachment, current: () -> Boolean) =
+        ownsInferenceAttachment(owner, binding) && binding.writable == true &&
+            binding.sessionId == visibleSessionId && binding.sessionId == attachedSessionId && current()
+
+    suspend fun modelSetAttached(owner: CatalogOwner, binding: TextAttachment, modelId: String?, current: () -> Boolean):
+        SessionModelSetResult {
+        val fields = SessionModelSetParams(binding.sessionId, modelId?.let { Optional.of(it) } ?: Optional.Null).toJson()
+        return catalogWrite(VadeMethod.SESSION_MODEL_SET, fields, owner,
+            { ownsInferenceWrite(owner, binding, current) }, SessionModelSetResult::fromJson)
+    }
+
+    /** No session or method strings come from UI input. Replies must echo this session. */
+    suspend fun reasoningGet(owner: CatalogOwner, binding: TextAttachment): SessionReasoning =
+        call(VadeMethod.SESSION_REASONING_GET, SessionModelGetParams(binding.sessionId).toJson(), socket = owner.socket,
+            beforeSessionSend = {
+                if (!ownsInferenceAttachment(owner, binding)) throw VadeException(
+                    VadeErrorCodes.PERMISSION_DENIED, "会话已切换，请重新核对。")
+            }) { SessionReasoning.fromJson(it, binding.sessionId) }
+
+    suspend fun reasoningSet(owner: CatalogOwner, binding: TextAttachment, expectedModel: String, effort: String?,
+        current: () -> Boolean): SessionReasoning {
+        require(expectedModel.isNotBlank())
+        val fields = buildJsonObject {
+            putStr("session_id", binding.sessionId)
+            putStr("model_id", expectedModel)
+            put("effort", effort?.let(::JsonPrimitive) ?: JsonNull)
+        }
+        return catalogWrite(VadeMethod.SESSION_REASONING_SET, fields, owner,
+            { ownsInferenceWrite(owner, binding, current) }) { SessionReasoning.fromJson(it, binding.sessionId) }
     }
 
     /** `session/usage.get`. */
@@ -1818,6 +1888,79 @@ suspend fun uiStateGet(params: StateGetParams): StateGetResult =
             requestQueuedUserOnResume = false
             requestNativeOnResume = false
             requestTextOnResume = false
+        }
+    }
+
+    private suspend fun <R> workspaceRead(
+        method: VadeMethod, fields: JsonObject, owner: CatalogOwner, decode: (JsonObject) -> R,
+    ): R = call(method, fields, socket = owner.socket, beforeSessionSend = {
+        if (!ownsCatalog(owner)) throw VadeException(VadeErrorCodes.ORIGIN_MISMATCH, "工作区连接已变更")
+    }, decode = decode).also {
+        if (!ownsCatalog(owner)) throw VadeException(VadeErrorCodes.CANCELLED, "工作区连接已变更")
+    }
+
+    suspend fun workspaceList(owner: CatalogOwner): WorkspaceWireIndex =
+        workspaceRead(VadeMethod.WORKSPACE_LIST, buildJsonObject {}, owner) { obj ->
+            WorkspaceWireIndex(if (obj["active_workspace_id"] == JsonNull) null else workspaceId(obj, "active_workspace_id"),
+                workspaceRows(obj, "workspaces", "workspace_id", 100))
+        }
+
+    suspend fun workspaceChoose(owner: CatalogOwner, ws: String, current: () -> Boolean): String =
+        catalogWrite(VadeMethod.WORKSPACE_SELECT, buildJsonObject { put("workspace_id", ws) }, owner, current) {
+            workspaceId(it, "workspace_id").also { value -> if (value != ws) workspaceMismatch() }
+        }
+
+    suspend fun workspaceCreate(owner: CatalogOwner, title: String, current: () -> Boolean): String =
+        catalogWrite(VadeMethod.WORKSPACE_CREATE, buildJsonObject { put("title", title) }, owner, current) {
+            workspaceId(it, "workspace_id")
+        }
+
+    suspend fun workspacePage(owner: CatalogOwner, ws: String, offset: Int, documents: Boolean): WorkspaceWirePage {
+        require(opaqueWorkspaceId(ws) && offset in 0..10000)
+        return workspaceRead(if (documents) VadeMethod.WORKSPACE_ARTIFACTS_LIST else VadeMethod.WORKSPACE_SESSIONS_LIST,
+            buildJsonObject { put("workspace_id", ws); put("offset", offset); put("limit", 50) }, owner) {
+            val more = it["has_more"]
+            if (workspaceId(it, "workspace_id") != ws || more != JsonPrimitive(true) && more != JsonPrimitive(false))
+                workspaceMismatch()
+            WorkspaceWirePage(workspaceRows(it, if (documents) "artifacts" else "sessions",
+                if (documents) "artifact_id" else "session_id", 50), more == JsonPrimitive(true))
+        }
+    }
+
+    suspend fun workspaceDocument(owner: CatalogOwner, ws: String, doc: String): WorkspaceWireDocument =
+        workspaceRead(VadeMethod.WORKSPACE_ARTIFACTS_GET,
+            buildJsonObject { put("workspace_id", ws); put("artifact_id", doc) }, owner) {
+            if (workspaceId(it, "workspace_id") != ws || workspaceId(it, "artifact_id") != doc ||
+                it["kind"] != JsonPrimitive("document")) workspaceMismatch()
+            val title = workspaceString(it, "title")
+            val content = workspaceString(it, "content")
+            if (title.isBlank() || title.encodeToByteArray().size > 200 || title.any(Char::isISOControl) ||
+                content.isBlank() || content.encodeToByteArray().size > 16384) workspaceMismatch()
+            WorkspaceWireDocument(doc, title, content)
+        }
+
+    suspend fun workspaceAdd(owner: CatalogOwner, ws: String, binding: TextAttachment, current: () -> Boolean) {
+        val sid = binding.sessionId
+        catalogWrite(VadeMethod.WORKSPACE_SESSIONS_ADD,
+            buildJsonObject { put("workspace_id", ws); put("session_id", sid) }, owner, {
+                attachedText.value === binding && binding.writable == true && sharedWorkspaceOrigin.value === binding &&
+                    attachedSessionId == sid && visibleSessionId == sid && sid !in terminal.value && current()
+            }) {
+            if (workspaceId(it, "workspace_id") != ws || workspaceId(it, "session_id") != sid) workspaceMismatch()
+        }
+    }
+
+    suspend fun workspaceSave(owner: CatalogOwner, ws: String, binding: TextAttachment, mid: String, title: String,
+        current: () -> Boolean): String {
+        val sid = binding.sessionId
+        return catalogWrite(VadeMethod.WORKSPACE_ARTIFACTS_SAVE, buildJsonObject {
+            put("workspace_id", ws); put("session_id", sid); put("message_id", mid); put("title", title)
+        }, owner, {
+            attachedText.value === binding && binding.writable == true && workspaceOnResume == ws &&
+                attachedSessionId == sid && visibleSessionId == sid && sid !in terminal.value && current()
+        }) {
+            if (workspaceId(it, "workspace_id") != ws) workspaceMismatch()
+            workspaceId(it, "artifact_id")
         }
     }
 

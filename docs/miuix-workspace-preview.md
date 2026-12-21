@@ -1,28 +1,41 @@
-# Miuix Desktop + Web workspace preview
+# Miuix workspace preview · Desktop and Web
 
-This is an opt-in application path for evaluation, not a release-channel or Android migration.
-The existing Kotlin Desktop/Web default and Rust workspace remain unchanged as launch choices.
-The Android launcher does not invoke `WorkspaceHost` and the shared preview composition local defaults to false.
+This is an opt-in workspace. The default Kotlin launchers, Android UI and Rust fallback are not switched over. Standard Miuix light and dark palettes are used directly; no Material or dynamic seed is applied.
 
-The opt-in preview uses Miuix's standard light and dark colors directly. It does not
-seed a Material or dynamic palette, and the preview's desktop caption and Web
-chrome follow the same live appearance preference as the content.
+## Open it
 
-## Start the preview
+- **Desktop demo:** `gradle :composeApp:run -PrequireDesktopNoise=true --args='--miuix-workspace --demo'`. Omit `--demo` to use the normal device/connect flow on a compatible installation.
+- **Web demo:** build with `gradle :composeApp:wasmJsBrowserDistribution`, serve the assets, and open `?workspace=miuix&demo=1`. The explicit demo also works on top-level loopback HTTP. The live Web entry, `?workspace=miuix`, requires a top-level HTTPS page and the existing same-origin Core pairing flow. Do not pass credentials in the URL.
+- **Offline demo packages** use local fixtures. Sample workspaces, documents and conversations let you try the UI; they do not pair with a Core, call a model or prove that a live change succeeded. Opening either inference control explains why it has no options in demo mode.
 
-- Desktop: `gradle :composeApp:run -PrequireDesktopNoise=true --args='--miuix-workspace --demo'`. Omit `--demo` for the existing device/connect flow on a compatible real installation. Demo is local fixture data.
-- Web: build `gradle :composeApp:wasmJsBrowserDistribution`, serve those assets, and open `?workspace=miuix&demo=1` in a top-level HTTPS page (top-level loopback HTTP also works for the explicit offline demo). Real pairing without the demo flag requires the same top-level secure HTTPS origin as existing Core routes. No origin/project credential is accepted through the query.
-- Android keeps the existing entry point, dependencies and legacy UI path. Core, protocol/native implementations, release automation and Rust are not modified here.
+## Find your way around
 
-## Component and parity ledger
+The top floating capsule in the left rail holds the four destinations. Separate capsules for workspace actions and connection status sit below it, with gaps between them. The session list fills the remaining height. Search and New are in its header; shortcuts and, on the Web, the reduce-transparency control are at its lower right. There is no workspace-wide footer. Compact rows have transparent idle backgrounds and slightly darkened selection without a selection outline; keyboard focus remains visible.
 
-| Surface | Opt-in preview | Existing behavior outside preview |
-| --- | --- | --- |
-| Workspace UI | Official Miuix 0.9.5-rc06 `SmallTopAppBar`, `Surface`, `WindowListPopup`, `Card`, `IconButton`, `Button`, `TextField`, `OverlayDialog`, `RadioButton` and progress. A slim floating capsule at the left holds the four destinations on wide windows. Narrow lists use the existing top bar’s left disclosure; narrow detail retains the same header and Back action. | Unchanged. |
-| Desktop window | Official Miuix `MiuixWindow`, caption actions, drag area and Acrylic request on supported Windows, gated by high contrast/reduced transparency. The product content and its sidebar remain opaque. No fake Acrylic, no claim about host compositor results. | Old stock launch window unchanged. |
-| Sessions | Existing real list and new session, compact transparent rows with a softly darkened selection, keyboard focus, local search over loaded session titles, original history and distinct loading/error/empty states. | Existing metadata actions, remote search, groups/pin/archive/close and incoming deep links are not promoted to this preview. |
-| Chat | Passive text and filename labels, failure/loading/sending states, click/keyboard-activated send button only. Multiline paste uses a single-row viewport until expanded. The live text path uses the existing authenticated writable attachment/outbox; it has no legacy unchecked submit fallback. | Attachment preview/save/upload, tool detail, approval/ask-user controls, queue/stop, and model/usage controls are not mounted by this preview. |
-| Activity / capabilities | Existing typed task list/paging and caller-visible capabilities rendered as passive cards. | No raw logs, cancellation, tool launch, module page actions, or hidden restored terminal panes in this preview. |
-| Settings / connection | Official appearance controls and on-demand About; connection management uses the existing explicit pairing/revocation dialogs and native device transport. | Does not read or promote legacy admin tokens/preferences in the workspace; no memory/skills/admin UI is mounted. |
+Each page has its own left-aligned header, not a second app-wide title bar. At widths below 600 dp, the rail and page take turns using the window; open a session to see its conversation and use Back to return. A short window can scroll the rail. Desktop keeps its native caption controls. An Acrylic request on supported Windows is not proof of transparency through the product's opaque content or of a particular compositor result.
 
-The older UI remains the fallback until exact Web and native verification, including a genuine Windows compositor check if Acrylic is a promotion requirement. A Linux or Web run cannot establish what an underlying Windows window looks like through the material.
+## Chat and documents
+
+Outgoing text appears in a right-aligned bubble without a visible “我” author label. The composer supports multiline paste and explicit send-button activation; pressing Enter in the editor is not a send action. The authenticated writable attachment and outbox still own live message delivery.
+
+Headings, lists, emphasis, inline and fenced code, bounded tables and common inline/display math render locally. Links are inert, code is not executed, and attachments display metadata rather than automatically opening files. See [document examples and formula limits](miuix-workspace-documents.md).
+
+## Live workspace actions
+
+1. Open **工作区**, enter a new workspace name and choose **创建工作区**, or select an existing workspace. The session list shows the confirmed workspace membership.
+2. To include an eligible session, choose **查看共享会话**, then open or create the chat. **加入工作区** is an explicit action on an eligible, writable, currently attached chat. This organizes already-shared Core sessions; it does not make a private chat readable or claim older sessions.
+3. In a member chat, choose **保存回答为产物** on an eligible completed assistant text (at most 16 KiB), then **产物** in the rail to open the saved document. The viewer reads the Core-confirmed document, not a local path. File uploads, arbitrary directory browsing and general attachment downloads are not part of this flow. Demo sessions can open sample documents but cannot publish live artifacts.
+
+Workspace lists, membership and saved documents require the matching workspace-capable Core. An older Core can still serve existing chat functionality; the preview reports an unsupported workspace directory rather than inventing workspaces.
+
+## Live model and reasoning choices
+
+Open **模型** or **思考强度** next to the chat composer. Model choices come from Core's real catalog. A writable attached session can select an available model or return to **跟随 Core 默认模型**. There is no global settings change. Selection is confirmed by reading the session back after an acknowledged write. If delivery is uncertain, use **刷新** rather than replaying the write.
+
+Reasoning choices apply **from the next turn** and are shown only if the connected Core advertises them for the exact effective model. **跟随模型默认强度** clears the override. A read-only attachment can inspect the confirmed settings but cannot change them. Older Core versions without the reasoning methods, or models without advertised choices, are labelled accordingly without hiding model selection.
+
+For operators using the companion reasoning-capable Core: declare supported levels for each exact, verified canonical model in `[llm.reasoning_efforts_by_model]` in `core.toml` and restart that Core. Only declare levels supported by the configured provider/adapter. The preview does not infer capabilities from a model's name.
+
+## Other boundaries
+
+Activity and capabilities remain read-only in the preview. Appearance, About and explicit connection management remain available; administrative credentials, raw logs, terminal panes, direct tool invocation and approval decisions are not exposed. A Web or Linux run does not verify Windows compositor or IME behavior. The preview alone neither deploys a Core upgrade nor changes a release channel.

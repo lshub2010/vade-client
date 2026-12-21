@@ -2,6 +2,8 @@
 
 package vade.ui
 
+import vade.ui.pages.chat.WorkspaceDocuments
+
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.key
@@ -75,7 +77,11 @@ fun main() {
             (!miuixWorkspace || canPreviewInThisWindow())
         val canHandleLink = !miuixWorkspace || (origin != null && !demo)
         val firstLink = takeLinkFragment()?.takeIf { canHandleLink }?.let { NavigationRequest.launch(it) }
-        ComposeViewport(stage) {
+        ComposeViewport(stage, configure = {
+            // The staged data-plane uses the bundled font, never a remote
+            // fallback that could disclose which glyphs the user is seeing.
+            if (miuixWorkspace) fontFallbackUrl = null
+        }) {
             AnnounceBrowserReady()
             // Keep the request above fonts and the gate. Never replay it after re-pairing.
             val navigation = remember { mutableStateOf(firstLink) }
@@ -119,7 +125,9 @@ fun main() {
                         onDispose { setBrowserScreen("pairing") }
                     }
                     key(VadeFonts.generation) {
-                        if (miuixWorkspace) VadeApp(realSources = sources, navigation = navigation.value)
+                        if (miuixWorkspace) CompositionLocalProvider(
+                            vade.ui.app.LocalRailTransparency provides rememberRailTransparency(),
+                        ) { WorkspaceDocuments { VadeApp(realSources = sources, navigation = navigation.value) } }
                         else {
                             val downloads = rememberBrowserStoredImageDownloader(sources?.session)
                             CompositionLocalProvider(LocalWorkspaceImageDownloader provides downloads) {
