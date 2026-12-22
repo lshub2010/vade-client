@@ -30,9 +30,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.PathFillType
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -213,21 +214,20 @@ internal fun WorkspaceBackdrop() {
     }
 }
 
-/** A single bent ribbon with a detached endpoint. Draw in logical coordinates at every scale. */
+// Same even-odd outline as Android drawable-v26/vade_agent_foreground.xml.
+// Omit the launcher's adaptive-mask padding when displaying the glyph in a toolbar.
+private const val WorkspaceMarkPath = "M0,52 H136 L249,257 L375,68 C405,23 446,0 496,0 C545,0 582,24 607,70 L739,313 C750,333 756,354 756,376 C756,446 704,504 638,504 H476 C455,504 445,512 437,528 L424,553 H680 C700,553 707,563 697,579 L677,610 C669,623 660,628 644,628 H433 C412,628 401,636 393,652 L382,673 H694 C716,673 722,684 711,701 L689,736 C680,751 667,760 646,760 H176 C94.262,760 28,693.738 28,612 V468 C28,423 62,386 108,386 C166,386 177,424 258,424 H576 V459 L666,385 L576,311 V346 H387 L450,249 H566 L495,119 L353,338 C328,376 291,390 250,390 C206,390 174,368 153,329 Z M116,490 H204 C261,490 307,530 307,586 C307,642 261,682 204,682 H180 C144.654,682 116,653.346 116,618 Z"
+
 @Composable
 internal fun WorkspaceMark(size: Dp) {
-    val colors = VadeDesign.colors
+    val ink = if (VadeDesign.colors.background.luminance() < .5f) Color.White else Color.Black
+    val glyph = remember {
+        PathParser().parsePathString(WorkspaceMarkPath).toPath().apply { fillType = PathFillType.EvenOdd }
+    }
     Canvas(Modifier.size(size)) {
-        val u = this.size.width / 40f
-        val stroke = Stroke(width = 5.6f * u, cap = StrokeCap.Round)
-        val path = Path().apply {
-            moveTo(5f * u, 10f * u)
-            lineTo(16.5f * u, 31f * u)
-            cubicTo(18f * u, 34f * u, 21f * u, 34f * u, 23f * u, 30f * u)
-            lineTo(30f * u, 17f * u)
+        scale(this.size.minDimension / 760f, pivot = Offset.Zero) {
+            drawPath(glyph, ink)
         }
-        drawPath(path, colors.primary, style = stroke)
-        drawCircle(colors.primary, 3.2f * u, Offset(34.5f * u, 8.5f * u))
     }
 }
 

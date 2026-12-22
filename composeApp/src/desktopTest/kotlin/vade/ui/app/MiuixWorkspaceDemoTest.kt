@@ -7,6 +7,7 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.v2.runDesktopComposeUiTest
 import java.io.File
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import org.jetbrains.skia.Image
 import vade.ui.ds.theme.AppearanceState
 import vade.ui.pages.chat.WorkspaceDocuments
@@ -35,11 +36,22 @@ class MiuixWorkspaceDemoTest {
         mainClock.advanceTimeBy(1100)
         onNodeWithText("工作区概览").assertIsDisplayed()
         onNodeWithText("常用操作").assertIsDisplayed()
+        val workspace = onNodeWithContentDescription("工作区：写作工作区").fetchSemanticsNode().boundsInRoot
+        val artifacts = onNodeWithContentDescription("工作区产物").fetchSemanticsNode().boundsInRoot
+        val search = onNodeWithContentDescription("搜索会话").fetchSemanticsNode().boundsInRoot
+        assertEquals(workspace.top, artifacts.top)
+        assertEquals(workspace.bottom, artifacts.bottom)
+        assertEquals(search.left, artifacts.left)
+        assertEquals(search.right, artifacts.right)
         capture("desktopHome")
         onNodeWithText("把分页器换回游标").performSemanticsAction(SemanticsActions.OnClick)
         mainClock.advanceTimeBy(1500)
         onNodeWithTag("session-tools").assertIsDisplayed()
         onNodeWithText("会话附件").assertIsDisplayed()
+        val deny = onNodeWithText("拒绝").fetchSemanticsNode().boundsInRoot
+        val allow = onNodeWithText("允许一次").fetchSemanticsNode().boundsInRoot
+        assertEquals(deny.size, allow.size)
+        assertEquals(deny.center.y, allow.center.y)
         capture("desktopTalk")
         onNodeWithContentDescription("关闭会话工具").performSemanticsAction(SemanticsActions.OnClick)
         mainClock.advanceTimeBy(350)

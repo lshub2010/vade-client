@@ -3,6 +3,7 @@ package vade.ui.app
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.offset
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Button
 import vade.ui.icon.VadeIcon
@@ -49,14 +50,15 @@ internal fun MiuixWorkspaceChooser(directory: WorkspaceDirectory) {
     var name by remember(directory) { mutableStateOf("") }
     val showShared by directory.showShared.collectAsState()
     Button(
-        onClick = { open = true }, minHeight = 44.dp, insideMargin = PaddingValues(horizontal = 10.dp),
+        onClick = { open = true }, minHeight = 44.dp, cornerRadius = 14.dp, insideMargin = PaddingValues(horizontal = 10.dp),
         modifier = Modifier.fillMaxWidth().miuixKeyboardFocusRing().semantics {
             contentDescription = if (active == null) "选择工作区" else "工作区：${active.title}"
         },
     ) {
         VadeIcon(VadeIcons.Folder, null, size = 18.dp, tint = MiuixTheme.colorScheme.primary)
         Text(if (showShared) "共享会话" else active?.title ?: "工作区",
-            modifier = Modifier.weight(1f).padding(horizontal = 6.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            style = MiuixTheme.textStyles.body2,
+            modifier = Modifier.weight(1f).padding(horizontal = 6.dp).offset(y = (-1).dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
         VadeIcon(VadeIcons.ChevronDown, null, size = 16.dp, tint = MiuixTheme.colorScheme.onSurfaceVariantSummary)
     }
     if (!open) return
@@ -103,13 +105,18 @@ internal fun MiuixWorkspaceArtifacts(directory: WorkspaceDirectory) {
     val docError by directory.documentFailed.collectAsState()
     var open by remember(directory) { mutableStateOf(false) }
     var seenScope by remember(directory) { mutableStateOf<String?>(null) }
-    TextButton(text = "产物", minHeight = 44.dp, modifier = Modifier.miuixKeyboardFocusRing()
-        .semantics { contentDescription = "工作区产物" }, onClick = {
+    Button(
+        minHeight = 44.dp, minWidth = 44.dp, cornerRadius = 14.dp, insideMargin = PaddingValues(4.dp),
+        modifier = Modifier.miuixKeyboardFocusRing().semantics { contentDescription = "工作区产物" },
+        onClick = {
             open = true
             val current = (directory.state.value as? DirectoryView.Ready)?.index?.activeId
             seenScope = current
             if (current != null) scope.launch { directory.loadPage(0) }
-        })
+        },
+    ) {
+        Text("产物", style = MiuixTheme.textStyles.body2, modifier = Modifier.offset(y = (-1).dp))
+    }
     if (!open) return
     fun dismiss() { directory.closeDocument(); open = false }
     val active = ready?.index?.choices?.firstOrNull { it.id == ready.index.activeId }

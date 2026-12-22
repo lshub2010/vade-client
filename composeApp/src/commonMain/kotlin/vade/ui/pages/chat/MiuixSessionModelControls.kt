@@ -69,9 +69,13 @@ internal fun MiuixInferencePicker(settings: WorkspaceInference?, readOnly: Boole
     LaunchedEffect(settings) { settings?.refresh() }
     val modelValue = model?.current?.displayName ?: model?.id
     val effortValue = effort?.effort ?: if (effort?.options?.isNotEmpty() == true) "跟随模型" else null
-    Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        InferenceChip("模型", modelValue, Modifier.weight(1f, fill = false)) { page = "model" }
-        InferenceChip("思考强度", effortValue, Modifier.weight(1f, fill = false)) { page = "effort" }
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val compact = maxWidth < 168.dp * androidx.compose.ui.platform.LocalDensity.current.fontScale
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            val chip = Modifier.weight(1f, fill = compact)
+            InferenceChip("模型", modelValue, chip, compact) { page = "model" }
+            InferenceChip("思考强度", effortValue, chip, compact) { page = "effort" }
+        }
     }
     if (page != null) {
         val choosingModel = page == "model"
@@ -152,11 +156,13 @@ internal fun MiuixInferencePicker(settings: WorkspaceInference?, readOnly: Boole
 }
 
 @Composable
-private fun InferenceChip(label: String, value: String?, modifier: Modifier, open: () -> Unit) {
+private fun InferenceChip(label: String, value: String?, modifier: Modifier, compact: Boolean, open: () -> Unit) {
     Button(onClick = open, modifier = modifier.miuixKeyboardFocusRing().semantics {
         contentDescription = listOfNotNull(label, value).joinToString("：")
-    }, minHeight = 44.dp, cornerRadius = 12.dp, insideMargin = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
-        Text(listOfNotNull(label, value).joinToString(" · "), maxLines = 1, overflow = TextOverflow.Ellipsis,
+    }, minHeight = 44.dp, cornerRadius = 12.dp,
+        insideMargin = PaddingValues(horizontal = if (compact) 4.dp else 12.dp, vertical = 4.dp)) {
+        val title = if (compact) label.take(2) else listOfNotNull(label, value).joinToString(" · ")
+        Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis,
             style = MiuixTheme.textStyles.footnote1)
     }
 }

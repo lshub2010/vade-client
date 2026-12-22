@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -111,12 +112,13 @@ internal fun MiuixSessionRow(session: SessionItem, current: Boolean, onOpen: (Se
         contentColor = palette.onBackground,
         modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).miuixKeyboardFocusRing().semantics { selected = current },
     ) {
-        Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+        Row(Modifier.heightIn(min = 44.dp).padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             val ink = if (current) palette.primary else palette.onBackground
             VadeIcon(if (session.pinned) VadeIcons.Pin else if (session.archived) VadeIcons.Archive else VadeIcons.Chat,
                 null, size = 18.dp, tint = if (current) ink else palette.onSurfaceVariantSummary)
-            Column(Modifier.weight(1f)) {
+            // Center the visible CJK glyphs with the icon, accounting for the font's lower baseline.
+            Column(Modifier.weight(1f).offset(y = (-2).dp)) {
                 Text(session.title, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MiuixTheme.textStyles.body1)
                 val summary = buildList {
                     if (session.closed) add("已结束")

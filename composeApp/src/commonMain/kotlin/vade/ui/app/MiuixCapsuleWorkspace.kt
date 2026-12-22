@@ -97,7 +97,7 @@ internal fun MiuixCapsuleWorkspace(
             ) {
                 Row(if (full) Modifier.width(railWidth - 20.dp) else Modifier,
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                    WorkspaceMark(30.dp)
+                    WorkspaceMark(26.dp)
                     Text("Vade", style = MiuixTheme.textStyles.title3)
                 }
                 if (!compact) TabRowWithContour(
