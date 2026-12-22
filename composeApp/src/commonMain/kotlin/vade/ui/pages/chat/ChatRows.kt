@@ -209,7 +209,7 @@ internal fun UserMessageRow(
                     modifier = Modifier.widthIn(max = ChatColumnMaxWidth * .82f)
                         .alpha(if (message.superseded) .55f else 1f),
                     colors = top.yukonga.miuix.kmp.basic.CardDefaults.defaultColors(
-                        color = top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme.secondaryVariant,
+                        color = top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme.primary.copy(alpha = .12f),
                         contentColor = top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme.onSecondaryVariant,
                     ),
                     insideMargin = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 10.dp),
@@ -980,7 +980,8 @@ internal fun ApprovalCardRow(state: ChatState, call: ToolCall) {
         animationSpec = tween(VadeMotion.StandardMs, easing = VadeMotion.Enter),
         label = "approvalStatus",
     )
-    val shape = RoundedCornerShape(VadeDesign.radii.md)
+    val miuix = vade.ui.app.LocalMiuixWorkspace.current
+    val shape = RoundedCornerShape(if (miuix) 18.dp else VadeDesign.radii.md)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -988,7 +989,7 @@ internal fun ApprovalCardRow(state: ChatState, call: ToolCall) {
             .alpha(if (outcome == ApprovalOutcome.TimedOut) 0.55f else 1f)
             .clip(shape)
             .background(colors.surface)
-            .border(1.dp, colors.divider, shape),
+            .border(1.dp, if (miuix) animatedColor.copy(alpha = .34f) else colors.divider, shape),
     ) {
         // 3dp 状态条：resolved 时颜色过渡，宽度/位置不变。
         Box(
@@ -1005,7 +1006,7 @@ internal fun ApprovalCardRow(state: ChatState, call: ToolCall) {
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 DsText(
-                    text = "需要批准",
+                    text = if (miuix) "操作审批" else "需要批准",
                     style = VadeDesign.typography.caption.copy(fontWeight = FontWeight.SemiBold),
                     color = animatedColor,
                 )
@@ -1092,22 +1093,35 @@ internal fun ApprovalCardRow(state: ChatState, call: ToolCall) {
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    ChatIconAction(
-                        vector = VadeIcons.Check,
-                        contentDescription = "允许 ${call.name}",
-                        onClick = { state.approveCall(call.id, review) },
-                        enabled = canDecide,
-                        tint = colors.success,
-                        iconSize = 18.dp,
-                    )
-                    ChatIconAction(
-                        vector = VadeIcons.Close,
-                        contentDescription = "拒绝 ${call.name}",
-                        onClick = { state.denyCall(call.id, review) },
-                        enabled = canDecide,
-                        tint = colors.danger,
-                        iconSize = 18.dp,
-                    )
+                    if (miuix) {
+                        top.yukonga.miuix.kmp.basic.TextButton(
+                            text = "拒绝", enabled = canDecide, minHeight = 42.dp,
+                            onClick = { state.denyCall(call.id, review) },
+                        )
+                        top.yukonga.miuix.kmp.basic.TextButton(
+                            text = "允许一次", enabled = canDecide, minHeight = 42.dp,
+                            colors = top.yukonga.miuix.kmp.basic.ButtonDefaults.textButtonColors(
+                                color = colors.primary, textColor = colors.onPrimary),
+                            onClick = { state.approveCall(call.id, review) },
+                        )
+                    } else {
+                        ChatIconAction(
+                            vector = VadeIcons.Check,
+                            contentDescription = "允许 ${call.name}",
+                            onClick = { state.approveCall(call.id, review) },
+                            enabled = canDecide,
+                            tint = colors.success,
+                            iconSize = 18.dp,
+                        )
+                        ChatIconAction(
+                            vector = VadeIcons.Close,
+                            contentDescription = "拒绝 ${call.name}",
+                            onClick = { state.denyCall(call.id, review) },
+                            enabled = canDecide,
+                            tint = colors.danger,
+                            iconSize = 18.dp,
+                        )
+                    }
                     ChatIconAction(
                         vector = VadeIcons.ChevronDown,
                         contentDescription = if (state.approvalDetailOpen(call.id)) "收起详情" else "展开详情",

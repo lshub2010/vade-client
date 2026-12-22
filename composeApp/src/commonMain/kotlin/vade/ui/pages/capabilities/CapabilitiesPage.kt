@@ -73,6 +73,9 @@ fun CapabilitiesPage(
 ) {
     val colors = VadeDesign.colors
     val state by source.capabilities.collectAsState()
+    val workspace = vade.ui.app.LocalMiuixWorkspace.current
+    var query by remember(source) { mutableStateOf("") }
+    var filter by remember(source) { mutableStateOf(0) }
     val modules = LocalModuleHost.current
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -152,7 +155,20 @@ fun CapabilitiesPage(
             }
 
             is CapabilitiesState.Loaded -> {
-                val groups = capabilityGroups(current.modules)
+                val matches = current.modules.filter { entry ->
+                    (filter == 0 || entry.available == (filter == 1)) &&
+                        listOf(entry.id, entry.title, entry.description).any { it.contains(query.trim(), true) }
+                }
+                val groups = capabilityGroups(matches)
+                if (workspace) item(key = "catalog-filter") {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        vade.ui.pages.PageSearchField(query, { query = it }, "查找模块、工具或模型")
+                        top.yukonga.miuix.kmp.basic.TabRow(
+                            tabs = listOf("全部", "可用", "不可用"), selectedTabIndex = filter,
+                            onTabSelected = { filter = it }, height = 42.dp, minWidth = 76.dp)
+                        if (matches.isEmpty()) PageText("未找到符合条件的模块。")
+                    }
+                }
                 val available = current.modules.count { it.available }
                 item(key = "summary", contentType = "summary") {
                     Row(
@@ -185,7 +201,7 @@ fun CapabilitiesPage(
                         )
                     }
                 }
-                item(key = "tail", contentType = "tail") {
+                if (!workspace) item(key = "tail", contentType = "tail") {
                     PageText(
                         text = "不可用的能力保留在列表里并写明原因 —— 藏起来只会让人以为它被删了。",
                         modifier = Modifier.padding(top = VadeDesign.spacing.space8),

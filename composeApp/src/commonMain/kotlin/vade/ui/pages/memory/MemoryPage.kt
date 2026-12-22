@@ -558,6 +558,17 @@ private fun MemoryBrowser(
 /** 一排筛选药丸（横向可滚，数量多了不挤压标题）。 */
 @Composable
 private fun FilterBlock(label: String, options: List<FilterOption>) {
+    if (vade.ui.app.LocalMiuixWorkspace.current) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            PageSectionLabel(label, Modifier.width(74.dp))
+            top.yukonga.miuix.kmp.basic.TabRow(
+                tabs = options.map { it.label },
+                selectedTabIndex = options.indexOfFirst { it.selected }.coerceAtLeast(0),
+                onTabSelected = { options[it].onClick() }, modifier = Modifier.weight(1f),
+                minWidth = 94.dp, height = 40.dp, itemSpacing = 4.dp)
+        }
+        return
+    }
     Column(Modifier.fillMaxWidth()) {
         PageSectionLabel(text = label)
         Row(

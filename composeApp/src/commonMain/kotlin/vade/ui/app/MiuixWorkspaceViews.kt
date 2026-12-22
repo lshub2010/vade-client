@@ -1,6 +1,10 @@
 package vade.ui.app
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.ui.Alignment
+import vade.ui.icon.VadeIcon
+import vade.ui.icon.VadeIcons
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -93,27 +97,36 @@ internal fun MiuixSessionList(
     }
 }
 
+internal fun sessionRowColor(primary: Color, current: Boolean): Color =
+    if (current) primary.copy(alpha = .12f) else Color.Transparent
+
 @Composable
 internal fun MiuixSessionRow(session: SessionItem, current: Boolean, onOpen: (SessionItem) -> Unit) {
     val palette = MiuixTheme.colorScheme
     // Unlike Card's nested clickable Column, Surface keeps focus, click and the outer hit target together.
     Surface(
         onClick = { onOpen(session) },
-        shape = RoundedCornerShape(9.dp),
-        color = if (current) palette.windowDimming.copy(alpha = .09f) else Color.Transparent,
+        shape = RoundedCornerShape(14.dp),
+        color = sessionRowColor(palette.primary, current),
         contentColor = palette.onBackground,
         modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).miuixKeyboardFocusRing().semantics { selected = current },
     ) {
-        Column(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
-            Text(session.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MiuixTheme.textStyles.body1)
-            val summary = buildList {
-                if (session.closed) add("已结束")
-                if (session.pinned) add("已置顶")
-                if (session.unreadCount > 0) add("${session.unreadCount} 条未读")
-                if (session.updatedLabel.isNotBlank()) add(session.updatedLabel)
+        Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            val ink = if (current) palette.primary else palette.onBackground
+            VadeIcon(if (session.pinned) VadeIcons.Pin else if (session.archived) VadeIcons.Archive else VadeIcons.Chat,
+                null, size = 18.dp, tint = if (current) ink else palette.onSurfaceVariantSummary)
+            Column(Modifier.weight(1f)) {
+                Text(session.title, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MiuixTheme.textStyles.body1)
+                val summary = buildList {
+                    if (session.closed) add("已结束")
+                    if (session.pinned) add("已置顶")
+                    if (session.unreadCount > 0) add("${session.unreadCount} 条未读")
+                    if (session.updatedLabel.isNotBlank()) add(session.updatedLabel)
+                }
+                if (summary.isNotEmpty()) Text(summary.joinToString(" · "), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    style = MiuixTheme.textStyles.footnote1, color = palette.onSurfaceVariantSummary)
             }
-            if (summary.isNotEmpty()) Text(summary.joinToString(" · "), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                style = MiuixTheme.textStyles.footnote1)
         }
     }
 }

@@ -334,14 +334,28 @@ internal fun WorkspaceWelcome(form: @Composable () -> Unit) {
     val colors = VadeDesign.colors
     val desktop = LocalWorkspaceMode.current == WorkspaceMode.Desktop
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        val wide = desktop && maxWidth >= 900.dp
+        val redesigned = LocalMiuixWorkspace.current
+        val wide = (desktop || redesigned) && maxWidth >= 900.dp
         val margin = if (maxWidth >= 496.dp) 24.dp else 12.dp
         Row(
             Modifier.widthIn(max = if (wide) 1008.dp else 516.dp).fillMaxWidth()
                 .verticalScroll(rememberScrollState()).padding(margin),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (wide) {
+            if (wide && redesigned) {
+                top.yukonga.miuix.kmp.basic.Card(modifier = Modifier.weight(1f).padding(end = 30.dp)) {
+                    Box(Modifier.fillMaxWidth().height(360.dp)) {
+                        VadeHorizon(Modifier.matchParentSize())
+                        Column(Modifier.padding(28.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                            WorkspaceMark(48.dp)
+                            Text("Vade", style = VadeDesign.typography.display)
+                            Text("打开你的工作区", style = VadeDesign.typography.title)
+                            Text(if (desktop) "使用配对码或设备密钥连接 Core。" else "从 Core 终端获取一次性配对码。",
+                                style = VadeDesign.typography.body)
+                        }
+                    }
+                }
+            } else if (wide) {
                 Column(Modifier.weight(1f).padding(end = 56.dp)) {
                     WorkspaceMark(68.dp)
                     Spacer(Modifier.height(24.dp))
@@ -365,7 +379,7 @@ internal fun WorkspaceWelcome(form: @Composable () -> Unit) {
                 if (wide) Modifier.width(448.dp) else Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                if (desktop && !wide) {
+                if ((desktop || redesigned) && !wide) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         WorkspaceMark(32.dp)
                         Text("Vade · 偕行", style = VadeDesign.typography.subtitle, color = colors.onSurface)

@@ -91,6 +91,8 @@ fun SkillsPage(
 ) {
     val colors = VadeDesign.colors
     val state by source.skills.collectAsState()
+    val workspace = vade.ui.app.LocalMiuixWorkspace.current
+    var query by remember(source) { mutableStateOf("") }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     var busy by remember(source) { mutableStateOf<Set<String>>(emptySet()) }
@@ -269,9 +271,15 @@ fun SkillsPage(
                         if (unavailable > 0) PagePill(text = "不可用 $unavailable", tone = PageTone.Warning)
                     }
                 }
-                val visible = current.skills.filter { !pendingOnly || it.awaitingReview }
+                if (workspace) item(key = "skill-search") {
+                    vade.ui.pages.PageSearchField(query, { query = it }, "按技能名称或说明搜索")
+                }
+                val visible = current.skills.filter {
+                    (!pendingOnly || it.awaitingReview) && (it.title.contains(query.trim(), true) ||
+                        it.description.contains(query.trim(), true) || it.id.contains(query.trim(), true))
+                }
                     .sortedByDescending { it.awaitingReview }
-                if (visible.isEmpty()) item { PageText("暂无待审提案。") }
+                if (visible.isEmpty()) item { PageText(if (query.isBlank()) "暂无待审提案。" else "未找到匹配的技能。") }
                 items(visible, contentType = { "skill" }) { skill ->
                     PageListCard {
                         SkillRow(

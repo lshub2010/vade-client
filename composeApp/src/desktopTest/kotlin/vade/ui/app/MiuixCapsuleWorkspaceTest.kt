@@ -7,7 +7,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.compositeOver
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -44,31 +43,27 @@ class MiuixCapsuleWorkspaceTest {
         }
     }
 
-    @Test fun selectedDimIsVisibleAgainstBothStockPalettes() {
-        val light = lightColorScheme()
-        val dark = darkColorScheme()
-        assertEquals(light.surface to light.onSurface, miuixSessionCapsuleColors(light))
-        assertEquals(dark.surfaceContainerHighest to dark.onSurfaceContainerHighest, miuixSessionCapsuleColors(dark))
-        for (palette in listOf(light, dark)) {
-            val (idle, _) = miuixSessionCapsuleColors(palette)
-            val selected = palette.windowDimming.copy(alpha = .09f).compositeOver(idle)
-            assertTrue(selected.luminance() < idle.luminance(), "Selection should darken the neutral capsule")
+    @Test fun selectionIsVisibleAgainstBothStockPalettes() {
+        for (palette in listOf(lightColorScheme(), darkColorScheme())) {
+            val idle = sessionRowColor(palette.primary, false).compositeOver(palette.surface)
+            val selected = sessionRowColor(palette.primary, true).compositeOver(palette.surface)
+            assertEquals(palette.surface, idle)
+            assertTrue(selected != idle)
         }
     }
 
-    @Test fun wideHeaderBelongsToPageAndCapsulesAreSpacedWithFillTail() = runComposeUiTest {
+    @Test fun navigationSpansTheTopAndLibraryStaysBesideConversation() = runComposeUiTest {
         setContent { Fixture(800, true, {}, {}) }
         val rail = onNodeWithTag("miuix-rail").fetchSemanticsNode().boundsInRoot
         val header = onNodeWithTag("miuix-page-header").fetchSemanticsNode().boundsInRoot
         val first = onNodeWithTag("miuix-destinations").fetchSemanticsNode().boundsInRoot
         val utility = onNodeWithTag("miuix-workspace-tools").fetchSemanticsNode().boundsInRoot
-        val second = onNodeWithTag("miuix-status").fetchSemanticsNode().boundsInRoot
         val last = onNodeWithTag("miuix-session-capsule").fetchSemanticsNode().boundsInRoot
         val tools = onNodeWithTag("miuix-rail-tools").fetchSemanticsNode().boundsInRoot
         assertTrue(header.left >= rail.right - 1)
-        assertTrue(first.bottom < utility.top && utility.bottom < second.top && second.bottom < last.top)
-        assertTrue(last.height > second.height && last.bottom > rail.bottom - rail.height / 20)
-        assertTrue(tools.center.x > last.center.x && tools.center.y > last.center.y)
+        assertTrue(first.bottom <= rail.top && utility.bottom < last.top)
+        assertTrue(last.height > rail.height / 2 && last.bottom > rail.bottom - rail.height / 20)
+        assertTrue(tools.center.x > last.center.x && tools.bottom <= rail.top)
         onNodeWithContentDescription("快捷键").performClick()
         onNodeWithText("键盘快捷键").assertIsDisplayed()
         onNodeWithText("关闭").performClick()
@@ -77,7 +72,10 @@ class MiuixCapsuleWorkspaceTest {
     @Test fun compactSelectionSwapsEntireRailForSinglePageAndBackRestoresIt() = runComposeUiTest {
         val current = mutableStateOf(false)
         setContent { Fixture(390, current.value, { current.value = true }, { current.value = false }) }
+        val tabs = onNodeWithTag("miuix-destinations").fetchSemanticsNode().boundsInRoot
+        assertTrue(tabs.top >= onNodeWithTag("miuix-rail").fetchSemanticsNode().boundsInRoot.bottom)
         onNodeWithText("打开样例").performClick()
+        onNodeWithTag("miuix-destinations").assertDoesNotExist()
         onNodeWithTag("miuix-rail").assertDoesNotExist()
         onNodeWithText("短标题").assertIsDisplayed()
         onNodeWithContentDescription("返回").performClick()

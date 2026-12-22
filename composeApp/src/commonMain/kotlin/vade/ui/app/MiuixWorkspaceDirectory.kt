@@ -1,6 +1,12 @@
 package vade.ui.app
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.padding
+import top.yukonga.miuix.kmp.basic.BasicComponent
+import top.yukonga.miuix.kmp.basic.Button
+import vade.ui.icon.VadeIcon
+import vade.ui.icon.VadeIcons
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import vade.ui.pages.chat.WorkspaceDocument
@@ -42,10 +48,17 @@ internal fun MiuixWorkspaceChooser(directory: WorkspaceDirectory) {
     val active = index?.choices?.firstOrNull { it.id == index.activeId }
     var name by remember(directory) { mutableStateOf("") }
     val showShared by directory.showShared.collectAsState()
-    TextButton(text = if (showShared) "共享会话" else active?.title?.let { if (it.length > 10) it.take(9) + "…" else it } ?: "工作区", minHeight = 44.dp,
-        modifier = Modifier.miuixKeyboardFocusRing().semantics {
+    Button(
+        onClick = { open = true }, minHeight = 44.dp, insideMargin = PaddingValues(horizontal = 10.dp),
+        modifier = Modifier.fillMaxWidth().miuixKeyboardFocusRing().semantics {
             contentDescription = if (active == null) "选择工作区" else "工作区：${active.title}"
-        }, onClick = { open = true })
+        },
+    ) {
+        VadeIcon(VadeIcons.Folder, null, size = 18.dp, tint = MiuixTheme.colorScheme.primary)
+        Text(if (showShared) "共享会话" else active?.title ?: "工作区",
+            modifier = Modifier.weight(1f).padding(horizontal = 6.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        VadeIcon(VadeIcons.ChevronDown, null, size = 16.dp, tint = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+    }
     if (!open) return
     OverlayDialog(show = true, title = "工作区", onDismissRequest = { open = false }, renderInRootScaffold = false) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -106,10 +119,10 @@ internal fun MiuixWorkspaceArtifacts(directory: WorkspaceDirectory) {
             directory.loadPage(0)
         }
     }
-    OverlayDialog(show = true, title = doc?.title ?: "工作区产物", onDismissRequest = ::dismiss, renderInRootScaffold = false) {
+    OverlayDialog(show = true, title = doc?.title ?: "工作区产物", maxWidth = if (doc != null) 840.dp else 560.dp, onDismissRequest = ::dismiss, renderInRootScaffold = false) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (doc != null) {
-                Column(Modifier.heightIn(max = 340.dp).verticalScroll(rememberScrollState())) {
+                Column(Modifier.heightIn(max = 540.dp).verticalScroll(rememberScrollState())) {
                     doc?.let { WorkspaceDocument(it.content) }
                 }
                 TextButton(text = "返回产物列表", minHeight = 44.dp, onClick = directory::closeDocument)
@@ -128,17 +141,19 @@ internal fun MiuixWorkspaceArtifacts(directory: WorkspaceDirectory) {
                     else -> LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(ready.entries, key = { it.id }) { row ->
-                            Column {
-                                TextButton(text = row.title, minHeight = 44.dp,
-                                    onClick = { scope.launch { directory.openProduct(active.id, row) } })
-                                Text(when (row.kind) {
+                            BasicComponent(
+                                title = row.title,
+                                summary = when (row.kind) {
                                     "document" -> "文档"
                                     "image" -> "图片"
                                     "code" -> "代码"
                                     "file" -> "文件"
                                     else -> row.kind
-                                }, style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceSecondary)
-                            }
+                                },
+                                startAction = { VadeIcon(VadeIcons.PageFile, null, size = 22.dp, tint = MiuixTheme.colorScheme.primary) },
+                                endActions = { VadeIcon(VadeIcons.ChevronRight, null, size = 18.dp, tint = MiuixTheme.colorScheme.onSurfaceVariantSummary) },
+                                onClick = { scope.launch { directory.openProduct(active.id, row) } },
+                            )
                         }
                     }
                 }

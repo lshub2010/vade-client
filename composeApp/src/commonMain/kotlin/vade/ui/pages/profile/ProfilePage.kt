@@ -120,7 +120,10 @@ fun ProfilePage(
     val notifications = notificationPrefs ?: remember {
         NotificationPrefs(InMemoryPreferenceBackend())
     }
-    val listState = rememberLazyListState()
+    val workspace = vade.ui.app.LocalMiuixWorkspace.current
+    val categories = listOf("连接", "外观", "服务", "通知", "关于")
+    var section by remember { mutableStateOf(0) }
+    val listState = androidx.compose.runtime.key(section) { rememberLazyListState() }
     var switches by remember { mutableStateOf(defaultProfileSwitches()) }
     var notificationSwitches by remember(notifications) { mutableStateOf(notifications.snapshot()) }
     var subpage by remember { mutableStateOf<ProfileSubpage?>(null) }
@@ -137,7 +140,7 @@ fun ProfilePage(
             "about" -> subpage = ProfileSubpage.About
             "appearance" -> {
                 subpage = null
-                listState.scrollToItem(1)
+                if (workspace) section = 1 else listState.scrollToItem(1)
             }
         }
         moduleNav.settings = null
@@ -151,164 +154,198 @@ fun ProfilePage(
     }
 
     Box(modifier.fillMaxSize().background(colors.background)) {
-        LazyColumn(
-            state = listState,
-            // The dock is drawn above the list. End-of-list padding alone still lets
-            // BringIntoView place a focused choice behind it. Exclude its hit area
-            // from the viewport instead (the desktop workbench passes zero).
-            modifier = Modifier.fillMaxSize().padding(bottom = contentPadding.calculateBottomPadding()),
-            contentPadding = PaddingValues(
-                start = VadeDesign.spacing.space16,
-                end = VadeDesign.spacing.space16,
-                top = contentPadding.calculateTopPadding() + VadeDesign.spacing.space8,
-                bottom = VadeDesign.spacing.space24,
-            ),
-            verticalArrangement = Arrangement.spacedBy(VadeDesign.spacing.space8),
-        ) {
-            item(key = "account", contentType = "account") {
-                AccountCard(
-                    account = account,
-                    onOpenAdmin = { subpage = ProfileSubpage.AdminBind },
-                    onOpenCore = manageConnection ?: { subpage = ProfileSubpage.CoreConnect },
-                )
-            }
-
-            item(key = "appearance-label", contentType = "label") {
-                PageSectionLabel(
-                    text = "外观",
-                    modifier = Modifier.padding(top = VadeDesign.spacing.space12),
-                )
-            }
-            item(key = "appearance", contentType = "appearance") {
-                AppearanceCard(
-                    themeMode = themeMode,
-                    onThemeModeChange = onThemeModeChange,
-                    dynamicColor = dynamicColor,
-                    onDynamicColorChange = onDynamicColorChange,
-                    systemDark = systemDark,
-                )
-            }
-
-            item(key = "services-label", contentType = "label") {
-                PageSectionLabel(
-                    text = "内容与服务",
-                    modifier = Modifier.padding(top = VadeDesign.spacing.space12),
-                )
-            }
-            item(key = "services", contentType = "services") {
-                PageListCard {
-                    PageRow(
-                        title = "默认模型",
-                        icon = VadeIcons.Model,
-                        subtitle = "在管理面查看默认模型与全局策略。单独指定模型的会话不受影响。",
-                        onClick = { subpage = ProfileSubpage.AdminBind },
-                    )
-                    PageDivider()
-                    PageRow(
-                        title = "技能",
-                        icon = VadeIcons.Star,
-                        subtitle = "列表、启停与待审核提案。",
-                        onClick = { subpage = ProfileSubpage.Skills },
-                    )
-                    PageDivider()
-                    PageRow(
-                        title = "记忆",
-                        icon = VadeIcons.PageList,
-                        subtitle = "条目列表、搜索筛选、编辑与删除。",
-                        onClick = { subpage = ProfileSubpage.Memory },
-                    )
-                }
-            }
-
-            item(key = "notify-label", contentType = "label") {
-                PageSectionLabel(
-                    text = "通知",
-                    modifier = Modifier.padding(top = VadeDesign.spacing.space12),
-                )
-            }
-            item(key = "notify", contentType = "notify") {
-                PageListCard {
-                    NotificationSpecs.forEachIndexed { index, spec ->
-                        if (index > 0) PageDivider()
-                        PageSwitchRow(
-                            title = spec.title,
-                            subtitle = spec.subtitle,
-                            checked = notificationSwitches[spec.kind] ?: spec.default,
-                            onCheckedChange = { on ->
-                                notifications.setEnabled(spec.kind, on)
-                                notificationSwitches = notificationSwitches + (spec.kind to on)
-                            },
-                        )
+        androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
+            val side = workspace && maxWidth >= 760.dp
+            Row(Modifier.fillMaxSize()) {
+                if (side) LazyColumn(Modifier.width(206.dp).padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(categories.size) { i ->
+                        val palette = top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
+                        top.yukonga.miuix.kmp.basic.TextButton(text = categories[i], onClick = { section = i },
+                            modifier = Modifier.fillMaxWidth(), cornerRadius = 14.dp,
+                            colors = top.yukonga.miuix.kmp.basic.ButtonDefaults.textButtonColors(
+                                color = if (section == i) palette.primary.copy(alpha = .13f) else palette.background,
+                                textColor = if (section == i) palette.primary else palette.onBackground))
+                    }
+                    item {
+                        PageSectionLabel("内容管理", modifier = Modifier.padding(top = 20.dp))
+                        PageRow(title = "技能", icon = VadeIcons.Star, onClick = { subpage = ProfileSubpage.Skills })
+                        PageRow(title = "记忆", icon = VadeIcons.PageList, onClick = { subpage = ProfileSubpage.Memory })
                     }
                 }
-            }
-            item(key = "notify-note", contentType = "note") {
-                val realNotices = vade.ui.app.LocalWorkspaceNotices.current != null
-                PageText(
-                    text = if (realNotices) {
-                        "通知开关保存在当前设备。应用在后台且工作区已连接时，系统通知只显示提醒类型，" +
-                            "不含会话内容。未授权或系统不支持时，仍可在应用内查看审批和活动。关闭应用后不推送。"
-                    } else "当前页面只保存本地偏好，不发送系统通知。",
-                    style = VadeDesign.typography.micro,
-                    color = colors.textSecondary,
-                )
-            }
-            item(key = "notify-system", contentType = "action") {
-                vade.ui.app.WorkspaceSystemNoticeOption()
-            }
-
-            item(key = "prefs-label", contentType = "label") {
-                PageSectionLabel(
-                    text = "偏好",
-                    modifier = Modifier.padding(top = VadeDesign.spacing.space12),
-                )
-            }
-            item(key = "prefs", contentType = "prefs") {
-                PageListCard {
-                    ProfileSwitchSpecs.forEachIndexed { index, spec ->
-                        if (index > 0) PageDivider()
-                        PageSwitchRow(
-                            title = spec.title,
-                            subtitle = spec.subtitle,
-                            checked = switches[spec.id] ?: spec.default,
-                            onCheckedChange = { on -> switches = switches + (spec.id to on) },
-                        )
+                Column(Modifier.weight(1f)) {
+                    if (workspace && !side) top.yukonga.miuix.kmp.basic.TabRow(
+                        tabs = categories, selectedTabIndex = section, onTabSelected = { section = it },
+                        modifier = Modifier.padding(12.dp), minWidth = 64.dp, height = 40.dp, itemSpacing = 4.dp)
+                    LazyColumn(
+                        state = listState,
+                        // The dock is drawn above the list. End-of-list padding alone still lets
+                        // BringIntoView place a focused choice behind it. Exclude its hit area
+                        // from the viewport instead (the desktop workbench passes zero).
+                        modifier = Modifier.fillMaxSize().padding(bottom = contentPadding.calculateBottomPadding()),
+                        contentPadding = PaddingValues(
+                            start = VadeDesign.spacing.space16,
+                            end = VadeDesign.spacing.space16,
+                            top = contentPadding.calculateTopPadding() + VadeDesign.spacing.space8,
+                            bottom = VadeDesign.spacing.space24,
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(VadeDesign.spacing.space8),
+                    ) {
+                        if (!workspace || section == 0) {
+                            item(key = "account", contentType = "account") {
+                                AccountCard(
+                                    account = account,
+                                    onOpenAdmin = { subpage = ProfileSubpage.AdminBind },
+                                    onOpenCore = manageConnection ?: { subpage = ProfileSubpage.CoreConnect },
+                                )
+                            }
+                        }
+                        if (!workspace || section == 1) {
+                            item(key = "appearance-label", contentType = "label") {
+                                PageSectionLabel(
+                                    text = "外观",
+                                    modifier = Modifier.padding(top = VadeDesign.spacing.space12),
+                                )
+                            }
+                            item(key = "appearance", contentType = "appearance") {
+                                AppearanceCard(
+                                    themeMode = themeMode,
+                                    onThemeModeChange = onThemeModeChange,
+                                    dynamicColor = dynamicColor,
+                                    onDynamicColorChange = onDynamicColorChange,
+                                    systemDark = systemDark,
+                                )
+                            }
+                        }
+                        if (!workspace || section == 2) {
+                            item(key = "services-label", contentType = "label") {
+                                PageSectionLabel(
+                                    text = "内容与服务",
+                                    modifier = Modifier.padding(top = VadeDesign.spacing.space12),
+                                )
+                            }
+                            item(key = "services", contentType = "services") {
+                                PageListCard {
+                                    PageRow(
+                                        title = "默认模型",
+                                        icon = VadeIcons.Model,
+                                        subtitle = "在管理面查看默认模型与全局策略。单独指定模型的会话不受影响。",
+                                        onClick = { subpage = ProfileSubpage.AdminBind },
+                                    )
+                                    PageDivider()
+                                    PageRow(
+                                        title = "技能",
+                                        icon = VadeIcons.Star,
+                                        subtitle = "列表、启停与待审核提案。",
+                                        onClick = { subpage = ProfileSubpage.Skills },
+                                    )
+                                    PageDivider()
+                                    PageRow(
+                                        title = "记忆",
+                                        icon = VadeIcons.PageList,
+                                        subtitle = "条目列表、搜索筛选、编辑与删除。",
+                                        onClick = { subpage = ProfileSubpage.Memory },
+                                    )
+                                }
+                            }
+                        }
+                        if (!workspace || section == 3) {
+                            item(key = "notify-label", contentType = "label") {
+                                PageSectionLabel(
+                                    text = "通知",
+                                    modifier = Modifier.padding(top = VadeDesign.spacing.space12),
+                                )
+                            }
+                            item(key = "notify", contentType = "notify") {
+                                PageListCard {
+                                    NotificationSpecs.forEachIndexed { index, spec ->
+                                        if (index > 0) PageDivider()
+                                        PageSwitchRow(
+                                            title = spec.title,
+                                            subtitle = spec.subtitle,
+                                            checked = notificationSwitches[spec.kind] ?: spec.default,
+                                            onCheckedChange = { on ->
+                                                notifications.setEnabled(spec.kind, on)
+                                                notificationSwitches = notificationSwitches + (spec.kind to on)
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                            item(key = "notify-note", contentType = "note") {
+                                val realNotices = vade.ui.app.LocalWorkspaceNotices.current != null
+                                PageText(
+                                    text = if (realNotices) {
+                                        "通知开关保存在当前设备。应用在后台且工作区已连接时，系统通知只显示提醒类型，" +
+                                            "不含会话内容。未授权或系统不支持时，仍可在应用内查看审批和活动。关闭应用后不推送。"
+                                    } else "当前页面只保存本地偏好，不发送系统通知。",
+                                    style = VadeDesign.typography.micro,
+                                    color = colors.textSecondary,
+                                )
+                            }
+                            item(key = "notify-system", contentType = "action") {
+                                vade.ui.app.WorkspaceSystemNoticeOption()
+                            }
+                        }
+                        if (!workspace) {
+                            item(key = "prefs-label", contentType = "label") {
+                                PageSectionLabel(
+                                    text = "偏好",
+                                    modifier = Modifier.padding(top = VadeDesign.spacing.space12),
+                                )
+                            }
+                            item(key = "prefs", contentType = "prefs") {
+                                PageListCard {
+                                    ProfileSwitchSpecs.forEachIndexed { index, spec ->
+                                        if (index > 0) PageDivider()
+                                        PageSwitchRow(
+                                            title = spec.title,
+                                            subtitle = spec.subtitle,
+                                            checked = switches[spec.id] ?: spec.default,
+                                            onCheckedChange = { on -> switches = switches + (spec.id to on) },
+                                        )
+                                    }
+                                }
+                            }
+                            item(key = "prefs-note", contentType = "note") {
+                                PageText(
+                                    text = "「偏好」这几项是会话体验开关，目前只记在本进程内存里（还没有对应的" +
+                                        "行为接线），重启会回到默认值。写进本地存储之前，界面不会假装它们记得住；" +
+                                        "上面「通知」那一组则已经落在本地偏好里。",
+                                    style = VadeDesign.typography.micro,
+                                    color = colors.textDisabled,
+                                )
+                            }
+                        }
+                        if (!workspace || section == 4) {
+                            item(key = "about-label", contentType = "label") {
+                                PageSectionLabel(
+                                    text = "关于",
+                                    modifier = Modifier.padding(top = VadeDesign.spacing.space12),
+                                )
+                            }
+                            item(key = "about", contentType = "about") {
+                                PageListCard {
+                                    PageRow(
+                                        title = "关于 Vade",
+                                        icon = VadeIcons.PageFile,
+                                        subtitle = "版本 ${VadeBuildConfig.VERSION} · 构建时间 · 第三方许可",
+                                        onClick = { subpage = ProfileSubpage.About },
+                                    )
+                                }
+                            }
+                            item(key = "version", contentType = "footer") {
+                                PageText(
+                                    text = "Vade 客户端 ${VadeBuildConfig.VERSION}",
+                                    modifier = Modifier.padding(top = VadeDesign.spacing.space8),
+                                    style = VadeDesign.typography.micro,
+                                    color = colors.textDisabled,
+                                )
+                            }
+                        }
                     }
-                }
-            }
-            item(key = "prefs-note", contentType = "note") {
-                PageText(
-                    text = "「偏好」这几项是会话体验开关，目前只记在本进程内存里（还没有对应的" +
-                        "行为接线），重启会回到默认值。写进本地存储之前，界面不会假装它们记得住；" +
-                        "上面「通知」那一组则已经落在本地偏好里。",
-                    style = VadeDesign.typography.micro,
-                    color = colors.textDisabled,
-                )
-            }
 
-            item(key = "about-label", contentType = "label") {
-                PageSectionLabel(
-                    text = "关于",
-                    modifier = Modifier.padding(top = VadeDesign.spacing.space12),
-                )
-            }
-            item(key = "about", contentType = "about") {
-                PageListCard {
-                    PageRow(
-                        title = "关于 Vade",
-                        icon = VadeIcons.PageFile,
-                        subtitle = "版本 ${VadeBuildConfig.VERSION} · 构建时间 · 第三方许可",
-                        onClick = { subpage = ProfileSubpage.About },
-                    )
                 }
-            }
-            item(key = "version", contentType = "footer") {
-                PageText(
-                    text = "Vade 客户端 ${VadeBuildConfig.VERSION} · 版本号单一来源：gradle.properties 的 vadeVersion",
-                    modifier = Modifier.padding(top = VadeDesign.spacing.space8),
-                    style = VadeDesign.typography.micro,
-                    color = colors.textDisabled,
-                )
             }
         }
 

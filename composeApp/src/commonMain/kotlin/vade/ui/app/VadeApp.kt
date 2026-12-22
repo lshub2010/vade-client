@@ -329,7 +329,7 @@ fun VadeApp(
         var tool by remember(state.selectedItemId, state.detailOpen, state.selectedTab, scopedWorkspace) {
             mutableStateOf<ChatTool?>(null)
         }
-        val toggleTools: () -> Unit = { tool = if (tool == null) ChatTool.Overview else null }
+        var autoInspector by remember { mutableStateOf(true) }
         LaunchedEffect(desktopDock, DockPane.Terminal in desktopDock?.layout?.visible.orEmpty()) {
             if (desktopDock != null && DockPane.Terminal !in desktopDock.layout.visible) closeDesktopConsole?.invoke()
         }
@@ -442,6 +442,12 @@ fun VadeApp(
             val miuixKeyboard = if (miuix) remember { mutableStateOf(true) } else null
 
             BoxWithConstraints(Modifier.fillMaxSize()) {
+                // A passive wide-screen inspector never blocks links or takes a Back layer.
+                val passive = miuix && autoInspector && tool == null && state.detailOpen && state.selectedTab == 0 &&
+                    maxWidth >= 1240.dp && maxHeight >= 660.dp
+                val displayedTool = tool ?: ChatTool.Files.takeIf { passive }
+                val chooseTool: (ChatTool?) -> Unit = { autoInspector = false; tool = it }
+                val toggleTools: () -> Unit = { chooseTool(if (displayedTool == null) ChatTool.Overview else null) }
                 val dockColumns = desktopDockSupportsColumns(maxWidth, maxHeight)
                 fun isDockPaneVisible(dock: DesktopDockState, pane: DockPane) =
                     pane in dock.layout.visible && (dock.maximized == null || dock.maximized == pane) &&
@@ -507,7 +513,7 @@ fun VadeApp(
                         detailChat.currentInput == null && detailChat.preview == null,
                     // The desktop picker hooks the whole native window; don't let it listen
                     // when an unrelated dock pane occupies part of the hit surface.
-                    listenToWindowDrop = if (miuix) listHidden && canHideList && tool == null else
+                    listenToWindowDrop = if (miuix) listHidden && canHideList && displayedTool == null else
                         desktopDock == null || desktopDock.maximized == DockPane.Chat ||
                         desktopDock.layout.visible == listOf(DockPane.Chat) ||
                         (!dockColumns && desktopDock.selected == DockPane.Chat),
@@ -774,7 +780,7 @@ fun VadeApp(
                             headerActions = {
                                 if (state.selectedTab == 0 && state.detailOpen) {
                                     selectedSession?.let { SessionMore(it, detail = true) }
-                                    CapsuleAction(VadeIcons.PageTool, if (tool == null) "会话工具" else "收起工具", toggleTools)
+                                    CapsuleAction(VadeIcons.PageTool, if (displayedTool == null) "会话工具" else "收起工具", toggleTools)
                                 } else if (state.selectedTab == 1) TaskCompletionBadge { }
                                 else if (state.selectedTab == 3) SkillProposalBadge(
                                     source = skillsSource, onClick = { openSkillsRequest += 1 },
@@ -820,15 +826,17 @@ fun VadeApp(
                                     onShared = if (scopedWorkspace != null && directory != null && !workspaceDemo)
                                         ({ directory.setShared(true) }) else null,
                                     onSearch = { searchOpen = true },
-                                    onNavigate = { state.selectTab(it, layout) },
+                                    onNavigate = { if (it == 1) notices?.request(); state.selectTab(it, layout) },
+                                    sessions = if (sharedCatalog) catalog else scopedCatalog,
+                                    open = { state.openSession(it) },
                                 ) else MiuixChatDesk(
-                                    tool = tool, select = { tool = it }, chat = detailChat.takeIf { state.detailOpen },
+                                    tool = displayedTool, automatic = passive, select = chooseTool, chat = detailChat.takeIf { state.detailOpen },
                                     width = panelPrefs?.width ?: PanelWidth.Normal,
                                     context = {
                                         SessionContextPanel(
                                             selectedSession, if (sharedCatalog) catalog else scopedCatalog,
                                             source.isFake, connected, panelPrefs,
-                                            onSearch = { searchOpen = true }, onClose = { tool = null },
+                                            onSearch = { searchOpen = true }, onClose = { chooseTool(null) },
                                         )
                                     },
                                 ) {

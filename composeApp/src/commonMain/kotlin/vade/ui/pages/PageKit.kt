@@ -653,6 +653,11 @@ internal fun PageListCard(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    if (LocalMiuixWorkspace.current) {
+        top.yukonga.miuix.kmp.basic.Card(modifier = modifier.fillMaxWidth(), cornerRadius = 18.dp,
+            insideMargin = PaddingValues(horizontal = 12.dp, vertical = 6.dp), content = content)
+        return
+    }
     GlassCard(
         modifier = modifier.fillMaxWidth(),
         contentPadding = PaddingValues(

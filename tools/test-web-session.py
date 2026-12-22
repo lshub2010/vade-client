@@ -73,24 +73,29 @@ def fixture(directory: Path, *, models=False, usage=False, draft=False):
                 raise RuntimeError(f"loopback Core fixture failed with status {code}")
 
 
-def exercise_miuix(ctx, origin, receive):
+def exercise_miuix(ctx, origin, receive, *, upload=False):
     """Drive the default layout on a fresh Core. Verify writes at the real RPC boundary."""
     page = ctx.new_page()
     errors = []
     page.on("pageerror", lambda exc: errors.append(type(exc).__name__))
+    trace = BlobTrace(origin)
+    trace.pairing(page)
+    page.on("response", lambda reply: trace.observe(page, reply)
+            if urlsplit(reply.url).path.startswith("/ui/blob") else None)
     response = page.goto(origin + "/", wait_until="domcontentloaded", timeout=90_000)
     assert response.status == 200 and response.security_details() is not None
     page.locator('html[data-ready="true"][data-screen="pairing"][data-miuix-rail="true"]').wait_for(timeout=90_000)
     page.locator("#vade-app canvas").first.wait_for(timeout=30_000)
     page.wait_for_timeout(1500)
-    page.mouse.click(870, 492)
+    page.mouse.click(870, 500)
     page.wait_for_timeout(350)
     page.keyboard.type(receive("ONCE", "pair"), delay=75)
     page.wait_for_timeout(450)
-    page.mouse.click(932, 565)
+    page.mouse.click(932, 572)
     page.locator('html[data-screen="workspace"]').wait_for(timeout=25_000)
     page.wait_for_timeout(2100)
-    page.mouse.click(274, 214)  # New shared session.
+    trace.paired()
+    page.mouse.click(110, 157)  # New shared session.
 
     def until(key):
         deadline = monotonic() + 15
@@ -103,17 +108,38 @@ def exercise_miuix(ctx, origin, receive):
 
     until("session/model.get")
     page.wait_for_timeout(800)
-    page.mouse.click(719, 801)
+    if upload:
+        page.mouse.click(845, 406, delay=95)
+        page.wait_for_timeout(310)
+        with page.expect_file_chooser(timeout=12_000) as chooser:
+            page.mouse.click(342, 780, delay=120)
+        chooser.value.set_files({"name": "notes.txt", "mimeType": "text/plain", "buffer": b"local synthetic text"})
+        deadline = monotonic() + 15
+        while len(trace.writes) < 3 and monotonic() < deadline:
+            page.wait_for_timeout(150)
+        trace.finish(upload=True)
+        assert not json.loads(receive("PROGRESS", "progress")).get("ui/submit")
+        page.wait_for_timeout(600)
+        page.mouse.click(976, 781, delay=110)
+        assert receive("TURN", "turn") == "1"
+        assert until("ui/submit")["ui/submit"] == 1
+        trace.finish(upload=True)
+        assert not errors, errors
+        print("PASS: Miuix selected, staged and explicitly submitted one attachment")
+        return
+
+    page.mouse.click(587, 730)
     page.wait_for_timeout(350)
     page.keyboard.type("hello workspace", delay=65)
     page.wait_for_timeout(450)
-    page.mouse.click(1192, 804)
+    page.mouse.click(974, 781)
     assert receive("TURN", "turn") == "1"
     page.wait_for_timeout(1500)
-    page.mouse.click(500, 737)  # Model chip, then the fixture's only selectable model.
+    page.mouse.click(410, 781)  # Model chip, then the fixture's only selectable model.
     page.wait_for_timeout(1000)
     page.mouse.click(676, 418)
     final = until("pinned")
+    trace.finish(upload=False)
     assert final["ui/submit"] == final["session/model.set"] == 1
     assert not errors, errors
     print("PASS: Miuix HTTPS pairing, shared session, one submitted turn and confirmed model override")
@@ -660,6 +686,8 @@ if __name__ == "__main__":
     if args.models:
         with fixture(args.directory.resolve(), models=True) as clients:
             exercise_miuix(*clients)
+        with fixture(args.directory.resolve(), models=True) as clients:
+            exercise_miuix(*clients, upload=True)
     # Keep the fixed coordinates for the previous layout as a separate regression suite.
     with fixture(args.directory.resolve(), models=args.models, usage=args.usage, draft=args.draft or args.ime) as clients:
         exercise(*clients, activity=args.activity, draft=args.draft, ime=args.ime, models=args.models, usage=args.usage)
