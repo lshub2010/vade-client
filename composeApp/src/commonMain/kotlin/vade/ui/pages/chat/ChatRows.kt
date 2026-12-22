@@ -203,7 +203,18 @@ internal fun UserMessageRow(
                 )
                 Spacer(Modifier.width(4.dp))
             }
-            Box(
+            if (vade.ui.app.LocalMiuixWorkspace.current) {
+                top.yukonga.miuix.kmp.basic.Card(
+                    onClick = { menu.open = !menu.open },
+                    modifier = Modifier.widthIn(max = ChatColumnMaxWidth * .82f)
+                        .alpha(if (message.superseded) .55f else 1f),
+                    colors = top.yukonga.miuix.kmp.basic.CardDefaults.defaultColors(
+                        color = top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme.secondaryVariant,
+                        contentColor = top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme.onSecondaryVariant,
+                    ),
+                    insideMargin = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                ) { WorkspaceDocument(message.bodyText) }
+            } else Box(
                 modifier = Modifier
                     .widthIn(max = ChatColumnMaxWidth * 0.82f)
                     .alpha(if (message.superseded) 0.55f else 1f)
@@ -301,7 +312,8 @@ internal fun AssistantMessageRow(
                         onClick = { menu.open = !menu.open },
                     ),
             ) {
-                MarkdownBlock(
+                if (LocalWorkspaceDocument.current != null) WorkspaceDocument(message.bodyText)
+                else MarkdownBlock(
                     source = message.bodyText,
                     color = fill,
                     onCopyCode = { code -> clipboard.setText(AnnotatedString(code)) },

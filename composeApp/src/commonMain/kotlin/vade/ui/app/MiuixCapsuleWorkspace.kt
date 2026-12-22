@@ -65,12 +65,18 @@ internal fun MiuixCapsuleWorkspace(
     sessions: @Composable (afterOpen: () -> Unit) -> Unit,
     chooser: (@Composable () -> Unit)? = null,
     artifacts: (@Composable () -> Unit)? = null,
+    headerActions: @Composable () -> Unit = {},
+    chatActions: @Composable () -> Unit = {},
     page: @Composable () -> Unit,
 ) {
     val palette = MiuixTheme.colorScheme
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val compact = maxWidth < 600.dp
-        val railWidth = if (maxWidth >= 840.dp) 280.dp else 224.dp
+        val railWidth = when {
+            maxWidth >= 1280.dp -> 308.dp
+            maxWidth >= 840.dp -> 280.dp
+            else -> 232.dp
+        }
         // On a phone-sized viewport the rail takes the whole page instead of squashing chat.
         val atSessionIndex = selectedTab == 0 && !detailOpen
         var visitingRail by remember(compact, selectedTab, detailOpen) { mutableStateOf(false) }
@@ -109,12 +115,14 @@ internal fun MiuixCapsuleWorkspace(
                             style = MiuixTheme.textStyles.title4, color = palette.onBackground,
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
+                        headerActions()
                         if (selectedTab == 3 && onManage != null) TextButton(text = "连接管理", onClick = onManage)
                         if ((!compact && !showWideRail) || (compact && detailOpen)) {
                             CapsuleAction(VadeIcons.Search, "搜索会话", onSearch)
                             CapsuleAction(VadeIcons.Compose, "新建会话", onNew)
                         }
                     }
+                    chatActions()
                     Box(Modifier.fillMaxWidth().weight(1f)) { page() }
                 }
             }
@@ -157,7 +165,7 @@ private fun CapsuleRail(
                         ) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 VadeIcon(tab.icon, null, size = 17.dp, tint = ink)
-                                Text(tab.title, color = ink, style = MiuixTheme.textStyles.footnote1, maxLines = 1)
+                                Text(taskTabLabel(tab), color = ink, style = MiuixTheme.textStyles.footnote1, maxLines = 1)
                             }
                         }
                     }
@@ -176,9 +184,14 @@ private fun CapsuleRail(
             }
             Surface(shape = RoundedCornerShape(18.dp), color = palette.surface,
                 modifier = Modifier.fillMaxWidth().testTag("miuix-status")) {
-                Text(status, color = palette.onSurfaceVariantSummary, style = MiuixTheme.textStyles.footnote1,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    WorkspaceMark(20.dp)
+                    Text("Vade", style = MiuixTheme.textStyles.title4)
+                    Spacer(Modifier.weight(1f))
+                    Text(status, color = palette.onSurfaceVariantSummary, style = MiuixTheme.textStyles.footnote1,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
             val (sessionFill, sessionInk) = miuixSessionCapsuleColors(palette)
             Surface(
@@ -216,7 +229,7 @@ private fun CapsuleRail(
             val key = "Ctrl / " + commandKeyLabel()
             // The bundled Web font lacks the en dash. The native UI has system fonts.
             val pageKeys = if (LocalWorkspaceMode.current == WorkspaceMode.Browser) "1 到 4" else "1–4"
-            listOf("搜索会话" to "K", "新建会话" to "N", "切换页面" to pageKeys, "折叠会话列表" to "B",
+            listOf("会话工具" to "\\", "搜索会话" to "K", "新建会话" to "N", "切换页面" to pageKeys, "折叠会话列表" to "B",
                 "我的" to ",").forEach { (label, suffix) ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(label); Text("$key + $suffix", color = palette.onSurfaceVariantSummary)
@@ -235,7 +248,7 @@ internal fun miuixSessionCapsuleColors(colors: Colors): Pair<Color, Color> =
     } else colors.surface to colors.onSurface
 
 @Composable
-private fun CapsuleAction(icon: ImageVector, label: String, onClick: (() -> Unit)?) {
+internal fun CapsuleAction(icon: ImageVector, label: String, onClick: (() -> Unit)?) {
     IconButton(onClick = { onClick?.invoke() }, enabled = onClick != null, minWidth = 44.dp, minHeight = 44.dp,
         cornerRadius = 14.dp, backgroundColor = Color.Transparent, modifier = Modifier.miuixKeyboardFocusRing()) {
         VadeIcon(icon, label, size = 19.dp, tint = if (onClick == null) MiuixTheme.colorScheme.onSurfaceVariantSummary else MiuixTheme.colorScheme.onSurface)

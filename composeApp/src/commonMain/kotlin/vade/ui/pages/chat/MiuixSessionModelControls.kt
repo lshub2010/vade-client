@@ -22,9 +22,12 @@ import vade.ui.app.miuixKeyboardFocusRing
 import vade.ui.chat.ChatPhase
 import vade.ui.chat.ChatState
 import vade.ui.chat.WorkspaceInference
+import vade.ui.chat.SessionModelFilter
 
 @Composable
-internal fun MiuixSessionModelControls(chat: ChatState, connected: Boolean, modifier: Modifier = Modifier) {
+internal fun MiuixSessionModelControls(
+    chat: ChatState, connected: Boolean, modifier: Modifier = Modifier, request: Int = 0,
+) {
     val source = LocalWorkspaceSession.current
     val paired = LocalWorkspaceOutboxes.current
     val link = source?.connectionState?.collectAsState()?.value
@@ -47,13 +50,19 @@ internal fun MiuixSessionModelControls(chat: ChatState, connected: Boolean, modi
     MiuixInferencePicker(settings, readOnly,
         if (!chat.isRealSource) "演示工作区未连接模型服务。"
         else if (!connected) "Core 已断开。"
-        else "正在等待 Core 确认会话。", modifier)
+        else "正在等待 Core 确认会话。", modifier, request,
+        onModelChanged = {
+            chat.models?.refresh()
+            chat.recheckImagesAfterModelChange()
+        })
 }
 
 @Composable
 internal fun MiuixInferencePicker(settings: WorkspaceInference?, readOnly: Boolean, unavailable: String,
-    modifier: Modifier = Modifier): Unit = key(settings) {
+    modifier: Modifier = Modifier, request: Int = 0, onModelChanged: suspend () -> Unit = {}): Unit = key(settings) {
     var page by remember { mutableStateOf<String?>(null) }
+    val initialRequest = remember { request }
+    LaunchedEffect(request) { if (request > initialRequest) page = "model" }
     val scope = rememberCoroutineScope()
     val model = settings?.snapshot
     val effort = settings?.reasoning
@@ -81,23 +90,35 @@ internal fun MiuixInferencePicker(settings: WorkspaceInference?, readOnly: Boole
                 if (settings != null && readOnly) Text("此会话仅供查看。", style = MiuixTheme.textStyles.footnote1)
                 val canWrite = !readOnly && settings?.writable == true
                 if (choosingModel && settings != null && model != null) {
-                    Text(model.label, style = MiuixTheme.textStyles.footnote1)
+                    var filter by remember { mutableStateOf(SessionModelFilter.All) }
+                    val visible = model.entries.filter(filter::matches)
+                    Text(if (filter == SessionModelFilter.LongContext) "上下文至少 128k" else model.label,
+                        style = MiuixTheme.textStyles.footnote1)
+                    top.yukonga.miuix.kmp.basic.TabRow(
+                        tabs = SessionModelFilter.entries.map { if (it == SessionModelFilter.LongContext) "长文" else it.label },
+                        selectedTabIndex = filter.ordinal,
+                        onTabSelected = { filter = SessionModelFilter.entries[it] }, minWidth = 64.dp, height = 40.dp, itemSpacing = 5.dp,
+                    )
                     LazyColumn(Modifier.fillMaxWidth().heightIn(max = 264.dp),
                         verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         item {
                             Choice("跟随 Core 默认模型", model.overrideId == null,
                                 canWrite && model.canSelect(null)) {
-                                scope.launch { if (settings.selectModel(null)) dismiss() }
+                                scope.launch { if (settings.selectModel(null)) { onModelChanged(); dismiss() } }
                             }
                         }
-                        items(model.entries, key = { it.id }) { entry ->
+                        if (visible.isEmpty()) item { Text("没有符合条件的模型。") }
+                        items(visible, key = { it.id }) { entry ->
                             // Include the ID when display names collide; never send the translated label.
                             val name = entry.displayName?.takeIf { it.isNotBlank() }
                             val title = if (name == null || name == entry.id) entry.id else "$name · ${entry.id}"
                             Choice(title + if (entry.available == true) "" else " · 不可用",
                                 model.overrideId == entry.id, canWrite && model.canSelect(entry.id)) {
-                                scope.launch { if (settings.selectModel(entry.id)) dismiss() }
+                                scope.launch { if (settings.selectModel(entry.id)) { onModelChanged(); dismiss() } }
                             }
+                            Text(model.describe(entry), style = MiuixTheme.textStyles.footnote1,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
                         }
                     }
                 } else if (!choosingModel && settings != null && effort != null && effort.options.isNotEmpty()) {
@@ -115,6 +136,10 @@ internal fun MiuixInferencePicker(settings: WorkspaceInference?, readOnly: Boole
                             }
                         }
                     }
+                }
+                if (choosingModel && settings != null && settings.discoverySupported) {
+                    TextButton(text = "发现上游模型", enabled = !settings.busy,
+                        onClick = { scope.launch { settings.discover() } }, modifier = Modifier.fillMaxWidth())
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (settings != null) TextButton(text = "刷新", enabled = !settings.busy,
@@ -138,7 +163,7 @@ private fun InferenceChip(label: String, value: String?, modifier: Modifier, ope
 
 @Composable
 private fun Choice(label: String, current: Boolean, enabled: Boolean, activate: () -> Unit) {
-    TextButton(text = if (current) "✓ $label" else label, enabled = enabled,
+    TextButton(text = if (current) "当前 · $label" else label, enabled = enabled,
         modifier = Modifier.fillMaxWidth().miuixKeyboardFocusRing().semantics { selected = current },
         onClick = activate, minHeight = 44.dp, cornerRadius = 9.dp)
 }

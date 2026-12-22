@@ -1679,6 +1679,12 @@ class VadeClient(
     suspend fun subagentMessage(params: SubagentMessageParams): SubagentMessageResult =
         call(VadeMethod.SUBAGENT_MESSAGE, params.toJson()) { SubagentMessageResult.fromJson(it) }
 
+    /** UI delivery pins the task review to the active socket and browser pairing. */
+    suspend fun sendReviewedTaskMessage(
+        params: SubagentMessageParams, owner: CatalogOwner, current: () -> Boolean,
+    ): SubagentMessageResult =
+        catalogWrite(VadeMethod.SUBAGENT_MESSAGE, params.toJson(), owner, current) { SubagentMessageResult.fromJson(it) }
+
     /** `ui/page.get` — a module page body (inline tree or ref target), sha256-pinned. */
     suspend fun uiPageGet(params: PageGetParams): PageGetResult =
         call(VadeMethod.UI_PAGE_GET, params.toJson()) { PageGetResult.fromJson(it) }

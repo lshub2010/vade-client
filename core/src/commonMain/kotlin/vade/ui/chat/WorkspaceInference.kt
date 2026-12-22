@@ -62,6 +62,32 @@ class WorkspaceInference(
         }
     }
 
+    var discoverySupported by mutableStateOf(true)
+        private set
+
+    /** Discovery refreshes Core's upstream cache. Never clear a working picker on an upstream error. */
+    suspend fun discover() {
+        if (busy || !current() || !discoverySupported || needsReview) return
+        busy = true
+        try {
+            val result = client.modelDiscover()
+            if (!current()) return
+            read()
+            if (current() && snapshot != null) {
+                modelNotice = if (result.cached) "正在使用最近发现的模型。" else "已发现 ${result.models.size} 个上游模型。"
+            }
+        } catch (failure: Exception) {
+            currentCoroutineContext().ensureActive()
+            if (current()) {
+                discoverySupported = failure !is VadeException || !failure.isMethodMissing()
+                modelNotice = if (discoverySupported) "上游发现失败，请检查 Core 配置或稍后再试。"
+                    else "当前 Core 不支持发现模型。"
+            }
+        } finally {
+            busy = false
+        }
+    }
+
     suspend fun refresh() {
         if (busy || !current()) return
         busy = true

@@ -20,11 +20,13 @@ import vade.ui.pages.real.RealSources
 internal fun BoxScope.WorkspaceNavigation(
     request: NavigationRequest?, sources: RealSources?, host: ModuleHost?,
     state: AppNavState, layout: ShellLayout, dock: DesktopDockState?,
+    allowSession: (String) -> Boolean = { true },
     blocked: () -> Boolean, pending: (String) -> Boolean, focus: () -> Unit,
 ) {
     var warning by remember(request, sources) { mutableStateOf<String?>(null) }
     val currentHost by rememberUpdatedState(host)
     val currentLayout by rememberUpdatedState(layout)
+    val allowed by rememberUpdatedState(allowSession)
     val busy by rememberUpdatedState(blocked)
     val queued by rememberUpdatedState(pending)
     val restoreFocus by rememberUpdatedState(focus)
@@ -56,6 +58,10 @@ internal fun BoxScope.WorkspaceNavigation(
             return@LaunchedEffect
         }
         val sessionId = (destination as? CheckedNavigation.Session)?.row?.id
+        if (sessionId != null && !allowed(sessionId)) {
+            warning = "当前工作区未载入该会话。请切换到共享会话后重新打开链接。"
+            return@LaunchedEffect
+        }
         val pane = when (destination) {
             is CheckedNavigation.Session -> DockPane.Chat
             is CheckedNavigation.Settings -> DockPane.Settings

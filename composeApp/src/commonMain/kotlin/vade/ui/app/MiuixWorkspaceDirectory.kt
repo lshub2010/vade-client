@@ -54,7 +54,7 @@ internal fun MiuixWorkspaceChooser(directory: WorkspaceDirectory) {
                 LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
                     items(index.choices, key = { it.id }) { row ->
                         val current = !showShared && row.id == active?.id
-                        TextButton(text = (if (current) "✓  " else "") + row.title,
+                        TextButton(text = (if (current) "当前 · " else "") + row.title,
                             enabled = !current && directory.mayChoose, minHeight = 44.dp,
                             modifier = Modifier.fillMaxWidth().semantics { selected = current },
                             onClick = {
@@ -155,7 +155,7 @@ internal fun MiuixWorkspaceArtifacts(directory: WorkspaceDirectory) {
 }
 
 @Composable
-private fun DirectoryNotice(view: DirectoryView, refresh: () -> Unit) {
+internal fun DirectoryNotice(view: DirectoryView, refresh: () -> Unit) {
     Text(when (view) {
         DirectoryView.Loading -> "正在读取工作区…"
         DirectoryView.Offline -> "尚未连接工作区"

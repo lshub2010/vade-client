@@ -127,7 +127,7 @@ internal fun WorkspaceSessionTools(
                 else -> "查看可用模型"
             }
             Row(Modifier.fillMaxWidth()) {
-                Box(Modifier.weight(1f)) {
+                if (!vade.ui.app.LocalMiuixWorkspace.current) Box(Modifier.weight(1f)) {
                     SessionAction("会话模型 · $selected", active && !changing && models != null) {
                         onChoosing(!choosing)
                     }

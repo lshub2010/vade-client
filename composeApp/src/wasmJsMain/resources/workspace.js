@@ -10,7 +10,7 @@
     // Match the Wasm entry's first exact raw query key, not a second decoded route.
     const workspace = location.search.slice(1).split("&")
         .find(part => part === "workspace" || part.startsWith("workspace="));
-    if (workspace === "workspace=miuix") {
+    if (workspace !== "workspace=legacy") {
         // This classic script runs before the bundle. Restrict browser network
         // fetches/fonts without changing the legacy deployment or opting in
         // plaintext pairing. WSS must match this page's HTTPS host and port.

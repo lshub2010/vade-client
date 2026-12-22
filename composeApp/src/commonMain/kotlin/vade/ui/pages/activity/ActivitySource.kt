@@ -43,6 +43,7 @@ interface ActivitySource {
     suspend fun inspect(run: ActivityRun): SubagentRunView? = null
     fun reviewCancel(entry: ActivityEntry): CancelTask? = null
     suspend fun cancel(request: CancelTask): String? = null
+    suspend fun sendToChild(entry: ActivityEntry, text: String): ChildDelivery? = null
     /** Visibility only. Neither method deletes server history or task output. */
     fun hideRecent(page: ActivityState.Loaded): Boolean = false
     suspend fun restoreRecent(page: ActivityState.Loaded) {}
@@ -62,6 +63,15 @@ enum class ActivityView(val label: String, internal val states: List<String>? = 
 data class ActivityRun internal constructor(val grant: ActivityGrant, val run: SubagentRunView) {
     val clock = if (run.state == vade.ui.subagent.SubagentState.RUNNING ||
         run.state == vade.ui.subagent.SubagentState.SPAWNED) ActivityElapsed(run.durationMs) else null
+}
+
+enum class ChildDelivery(val label: String) {
+    Queued("已加入子会话队列。"),
+    Unknown("发送结果未确认，请先核对子会话。"),
+    Unsupported("此 Core 未启用子代理消息。"),
+    ReadOnly("当前连接只读。"),
+    Stale("配对已变更，请重新连接。"),
+    Missing("任务或子会话已不可用。"),
 }
 
 /** One explicit confirmation bound to a single live row. Never persist or replay. */
@@ -129,6 +139,7 @@ data class ActivityEntry(
     val sessionId: String? = null,
     val childSessionId: String? = null,
     val cancellable: Boolean = false,
+    val acceptsMessages: Boolean = false,
     val startedAt: Long? = null,
     val clock: ActivityElapsed? = null,
 )

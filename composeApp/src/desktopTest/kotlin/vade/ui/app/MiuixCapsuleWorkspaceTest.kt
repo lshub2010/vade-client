@@ -84,4 +84,25 @@ class MiuixCapsuleWorkspaceTest {
         onNodeWithTag("miuix-page-header").assertDoesNotExist()
         onNodeWithText("打开样例").assertIsDisplayed()
     }
+
+    @Test fun toolPaneAdaptsAndCloseRestoresTheConversation() = runComposeUiTest {
+        val width = mutableStateOf(940)
+        val tool = mutableStateOf<ChatTool?>(ChatTool.Overview)
+        setContent {
+            VadeTheme(darkTheme = false) {
+                Box(Modifier.requiredSize(width.value.dp, 480.dp)) {
+                    MiuixChatDesk(tool.value, { tool.value = it }, null, PanelWidth.Normal,
+                        context = { Text("会话上下文") }) { Text("对话内容") }
+                }
+            }
+        }
+        onNodeWithText("对话内容").assertExists()
+        onNodeWithText("会话上下文").assertExists()
+        runOnIdle { width.value = 390 }
+        onNodeWithText("对话内容").assertDoesNotExist()
+        onNodeWithText("会话上下文").assertIsDisplayed()
+        onNodeWithContentDescription("关闭会话工具").performClick()
+        onNodeWithTag("session-tools").assertDoesNotExist()
+        onNodeWithText("对话内容").assertIsDisplayed()
+    }
 }

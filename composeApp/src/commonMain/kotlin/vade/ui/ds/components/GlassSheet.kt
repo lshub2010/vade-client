@@ -8,6 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.padding
@@ -80,6 +81,25 @@ fun GlassSheet(
     title: String? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    if (vade.ui.app.LocalMiuixWorkspace.current) {
+        BoxWithConstraints(modifier.fillMaxSize()) {
+            val body: @Composable () -> Unit = {
+                Column(Modifier.fillMaxWidth().heightIn(max = maxHeight * .78f), content = content)
+            }
+            if (maxWidth >= 640.dp) {
+                top.yukonga.miuix.kmp.overlay.OverlayDialog(
+                    show = visible, title = title, maxWidth = 640.dp, onDismissRequest = onDismissRequest,
+                    renderInRootScaffold = false, content = body,
+                )
+            } else {
+                top.yukonga.miuix.kmp.overlay.OverlayBottomSheet(
+                    show = visible, title = title, onDismissRequest = onDismissRequest,
+                    renderInRootScaffold = false, content = body,
+                )
+            }
+        }
+        return
+    }
     val reduced = rememberReducedMotion()
     val progress by animateFloatAsState(
         targetValue = if (visible) 1f else 0f,

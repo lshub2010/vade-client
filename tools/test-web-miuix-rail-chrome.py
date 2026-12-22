@@ -13,7 +13,8 @@ def main():
         browser = pw.chromium.launch(headless=True, executable_path=sys.argv[1] if len(sys.argv) > 1 else None)
         try:
             for width in (390, 1280):
-                for preview in (False, True):
+                for query in ("", "?workspace=miuix", "?workspace=legacy"):
+                    preview = query != "?workspace=legacy"
                     page = browser.new_page(viewport={"width": width, "height": 800})
                     errors = []
                     page.on("pageerror", lambda exc: errors.append(str(exc)))
@@ -29,7 +30,7 @@ def main():
                         else:
                             route.fulfill(status=404, body="")
                     page.route("**/*", serve)
-                    page.goto("https://preview.invalid/" + ("?workspace=miuix" if preview else ""))
+                    page.goto("https://preview.invalid/" + query)
                     if preview:
                         assert page.locator("footer").count() == 0
                         assert page.locator("#miuix-entry-tools").is_visible()

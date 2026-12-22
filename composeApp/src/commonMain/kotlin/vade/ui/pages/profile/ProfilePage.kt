@@ -469,6 +469,10 @@ internal fun AppearanceCard(
     GlassCard(modifier = Modifier.fillMaxWidth()) {
         val appearance = LocalAppearance.current
         val workspace = LocalWorkspaceMode.current
+        if (vade.ui.app.LocalMiuixWorkspace.current) {
+            MiuixAppearanceOptions(themeMode, onThemeModeChange, appearance?.temporary == true)
+            return@GlassCard
+        }
         if (appearance != null) {
             AppearanceChoices("皮肤", Skin.entries, appearance.skin, { it.label }, appearance::chooseSkin)
             AppearanceChoices("底部导航", NavigationStyle.entries, appearance.bar, { it.label }, appearance::chooseBar)

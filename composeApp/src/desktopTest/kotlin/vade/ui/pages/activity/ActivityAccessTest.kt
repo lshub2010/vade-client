@@ -38,14 +38,16 @@ class ActivityAccessTest {
         }
         fun answer(request: String, body: String) = wire.push(responseFrame(idOf(request), body))
         fun entry() = (source.activities.value as? ActivityState.Loaded)?.entries?.singleOrNull()
-        suspend fun show(scope: CoroutineScope, available: Boolean = true): ActivityEntry {
+        suspend fun show(scope: CoroutineScope, available: Boolean = true, child: Boolean = false): ActivityEntry {
             session.connect()
             waitUntil { session.state.value == RealSessionState.Connected }
             wire = factory.transports.last()
             val index = frames("task/list").size
             tab = scope.launch { source.whileVisible() }
             val request = frame("task/list", index)
-            answer(request, """{"tasks":[{"task_id":"t1","kind":"job","state":"running","name":"local","pct":41,"log_available":$available}]}""")
+            val kind = if (child) "subagent" else "job"
+            answer(request, """{"tasks":[{"task_id":"t1","kind":"$kind","session_id":"parent",
+                "child_session_id":"child","state":"running","name":"local","pct":41,"log_available":$available}]}""")
             waitUntil { entry() != null }
             return assertNotNull(entry())
         }
@@ -53,6 +55,25 @@ class ActivityAccessTest {
             if (::tab.isInitialized) tab.cancelAndJoin()
             session.disconnect()
         }
+    }
+
+    @Test fun messageIsBoundToTheReviewedChildAndNeverRetried() = runBlocking {
+        val f = Fixture()
+        try {
+            val task = f.show(this, child = true)
+            assertTrue(task.acceptsMessages)
+            assertNull(f.source.sendToChild(task, " "))
+            assertNull(f.source.sendToChild(task.copy(childSessionId = "other"), "hello"))
+            val pending = async { f.source.sendToChild(task, "hello") }
+            val frame = f.frame("subagent/message")
+            assertEquals("""{"task_id":"t1","text":"hello"}""", requestOf(frame).second)
+            assertNull(f.source.sendToChild(task, "second"))
+            f.answer(frame, """{"ok":true,"delivery":"queued","turn_id":"child-turn"}""")
+            assertEquals(ChildDelivery.Queued, pending.await())
+            f.tab.cancelAndJoin()
+            assertNull(f.source.sendToChild(task, "again"))
+            assertEquals(1, f.frames("subagent/message").size)
+        } finally { f.close() }
     }
 
     @Test fun leavingTabCancelsActiveFollowAndOldCursorCannotBeReused() = runBlocking {

@@ -47,9 +47,8 @@ fun main() {
         .firstOrNull { it == key || it.startsWith("$key=") }
         ?.let { if (it == key) "" else it.substringAfter('=') }
 
-    // Opt-in staging until the Miuix Wasm run is verified. Keep the released
-    // browser entry and its feature switches unmodified outside this scope.
-    val miuixWorkspace = value("workspace") == "miuix"
+    // Keep the bootstrap script and Compose on the same raw query semantics.
+    val miuixWorkspace = value("workspace") != "legacy"
 
     // 字体：先把随包的 CJK 子集装进 typography，再建 viewport —— 首帧就有字形，
     // 不需要等 gstatic（断网也正常）。`?font=off` 跳过安装（回归/对照用，等于修复前），
@@ -95,8 +94,8 @@ fun main() {
             WorkspaceHost(
                 browser = true,
                 reduceTransparency = rememberBrowserSolidSurfaces(),
-                picker = if (demo || miuixWorkspace) null else BrowserPicker,
-                browserUploads = if (demo || miuixWorkspace) null else BrowserBlobChannel,
+                picker = if (demo) null else BrowserPicker,
+                browserUploads = if (demo) null else BrowserBlobChannel,
                 bell = if (origin == null || demo) null else remember { BrowserWorkspaceBell() },
                 composerImeGuard = { BrowserComposerImeGuard() },
                 miuixWorkspace = miuixWorkspace,
@@ -113,10 +112,8 @@ fun main() {
                 ConnectionGate(
                     demo = demo, browserOrigin = origin, diagnosticSave = BrowserDiagnosticSave,
                     navigation = navigation.value,
-                    // Keep legacy admin preferences, file uploads and automatic
-                    // image reads outside this data-plane Web entry.
-                    admin = if (miuixWorkspace) BrowserDataPlaneOnly
-                    else remember(legacyOrigin) { WebWorkspaceAdmin(legacyOrigin, ::openIsolatedAdmin) },
+                    // Only the separate HTTPS site can accept management credentials.
+                    admin = remember(legacyOrigin) { WebWorkspaceAdmin(legacyOrigin, ::openIsolatedAdmin) },
                 ) { sources ->
                     // Only publish the kind of screen; never mirror the current
                     // address, incoming credentials or conversation titles in HTML.
@@ -125,14 +122,12 @@ fun main() {
                         onDispose { setBrowserScreen("pairing") }
                     }
                     key(VadeFonts.generation) {
-                        if (miuixWorkspace) CompositionLocalProvider(
-                            vade.ui.app.LocalRailTransparency provides rememberRailTransparency(),
-                        ) { WorkspaceDocuments { VadeApp(realSources = sources, navigation = navigation.value) } }
-                        else {
-                            val downloads = rememberBrowserStoredImageDownloader(sources?.session)
-                            CompositionLocalProvider(LocalWorkspaceImageDownloader provides downloads) {
-                                VadeApp(realSources = sources, navigation = navigation.value)
-                            }
+                        val downloads = rememberBrowserStoredImageDownloader(sources?.session)
+                        CompositionLocalProvider(LocalWorkspaceImageDownloader provides downloads) {
+                            if (miuixWorkspace) CompositionLocalProvider(
+                                vade.ui.app.LocalRailTransparency provides rememberRailTransparency(),
+                            ) { WorkspaceDocuments { VadeApp(realSources = sources, navigation = navigation.value) } }
+                            else VadeApp(realSources = sources, navigation = navigation.value)
                         }
                     }
                 }

@@ -90,6 +90,26 @@ class WorkspaceInferenceTest {
         assertEquals(1, wire.record.count { requestOf(it).first == "session/reasoning.set" })
     }
 
+    @Test fun discoveryPreservesChoicesOnFailureAndRefreshesAfterSuccess() = run { _, wire, settings ->
+        val initial = async { settings.refresh() }
+        wire.read()
+        initial.await()
+        val before = settings.snapshot
+        val failed = async { settings.discover() }
+        val probe = wire.awaitSent()
+        assertEquals("model/discover", requestOf(probe).first)
+        wire.push(errorFrame(idOf(probe), "UNAVAILABLE", "offline"))
+        failed.await()
+        assertSame(before, settings.snapshot)
+        assertNotNull(settings.modelNotice)
+        val success = async { settings.discover() }
+        wire.answer("model/discover", """{"revision":4,"models":[],"cached":true}""", "{}")
+        wire.read()
+        success.await()
+        assertEquals("builtin/a", settings.snapshot?.id)
+        assertTrue(settings.writable)
+    }
+
     @Test fun oldCoreKeepsModelPickerWithoutInventingReasoningChoices() = run { _, wire, settings ->
         val load = async { settings.refresh() }
         wire.answer("session/model.get", choice("builtin/a","priority"))

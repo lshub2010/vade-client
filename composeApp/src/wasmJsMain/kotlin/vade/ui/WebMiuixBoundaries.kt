@@ -10,30 +10,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.SmallTopAppBar
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-import vade.ui.admin.WorkspaceAdminAccess
-import vade.ui.app.WorkspaceAdmin
 import vade.ui.ds.theme.VadeTheme
-
-/** An explicit null admin grant; supplying the object bypasses old admin-preference fallback. */
-internal object BrowserDataPlaneOnly : WorkspaceAdmin {
-    override val state: StateFlow<WorkspaceAdminAccess?> = MutableStateFlow(null)
-    override fun close() = Unit
-
-    @Composable
-    override fun Controls() {
-        Card(Modifier.fillMaxWidth()) {
-            Text("独立管理端", style = MiuixTheme.textStyles.title4)
-            Text("网页配对不授予管理权限。请使用 Core 管理员提供的独立 HTTPS 管理端。")
-        }
-    }
-}
 
 /** No credential field is ever composed in an insecure or embedded Web document. */
 @Composable

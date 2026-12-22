@@ -38,7 +38,7 @@ def exercise(browser, address, chrome_only):
         # A failed bundle must reveal the genuine retry path; after checking it, drive
         # the static controls using the same screen flags as our Kotlin integration.
         app.route("**/composeApp.js", lambda r: r.abort())
-    app.goto(address, wait_until="domcontentloaded", timeout=90_000)
+    app.goto(address + "?workspace=legacy", wait_until="domcontentloaded", timeout=90_000)
     if chrome_only:
         app.locator("#reload").wait_for(state="visible")
         app.locator("html").evaluate("(root) => root.dataset.ready = 'true'")
@@ -69,7 +69,7 @@ def exercise(browser, address, chrome_only):
     if chrome_only:
         app.locator("html").evaluate("(root) => root.dataset.screen = 'demo'")
     else:
-        app.goto(address + "?demo=1", wait_until="domcontentloaded", timeout=90_000)
+        app.goto(address + "?workspace=legacy&demo=1", wait_until="domcontentloaded", timeout=90_000)
     app.locator('html[data-ready="true"][data-screen="demo"]').wait_for(timeout=90_000)
     assert app.locator("html").get_attribute("data-glass") == "solid"
     assert not app.locator("#guide").is_visible()
@@ -92,6 +92,35 @@ def exercise(browser, address, chrome_only):
     ctx.close()
 
 
+def exercise_default(browser, address):
+    # Real Compose canvas, with no pairing allowed on this HTTP test origin.
+    ctx = browser.new_context(viewport={"width": 1280, "height": 800}, reduced_motion="reduce")
+    ctx.route("**/*", lambda r: r.continue_() if r.request.url.startswith(address) else r.abort())
+    page = ctx.new_page()
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    for query, screen in (("", "blocked"), ("?demo=1", "demo")):
+        page.goto(address + query, wait_until="domcontentloaded", timeout=90_000)
+        page.locator(f'html[data-ready="true"][data-screen="{screen}"][data-miuix-rail="true"]').wait_for(timeout=90_000)
+        page.locator("#vade-app canvas").first.wait_for(timeout=30_000)
+        assert page.locator("footer").count() == 0
+    assert not page.locator("#miuix-entry-tools").is_visible()
+    page.wait_for_timeout(1500)
+    # Outside the animated rail the home page and each destination must differ.
+    views = set()
+    for key in ("1", "2", "3", "4"):
+        page.keyboard.press("Control+" + key)
+        page.wait_for_timeout(750)
+        views.add(page.screenshot(clip={"x": 332, "y": 0, "width": 900, "height": 570}))
+    assert len(views) == 4, "a workspace shortcut did not change the page"
+    page.set_viewport_size({"width": 390, "height": 780})
+    page.keyboard.press("Control+1")
+    page.wait_for_timeout(750)
+    assert page.locator("#vade-app").bounding_box()["width"] == 390
+    assert not errors, errors
+    ctx.close()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
@@ -104,7 +133,10 @@ def main():
     try:
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(executable_path=os.getenv("VADE_CHROMIUM"))
-            exercise(browser, f"http://127.0.0.1:{server.server_port}/", args.chrome_only)
+            address = f"http://127.0.0.1:{server.server_port}/"
+            if not args.chrome_only:
+                exercise_default(browser, address)
+            exercise(browser, address, args.chrome_only)
             browser.close()
     finally:
         server.shutdown()

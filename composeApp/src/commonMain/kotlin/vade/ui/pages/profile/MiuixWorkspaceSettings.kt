@@ -66,35 +66,7 @@ internal fun MiuixWorkspaceSettings(
                         .semantics { heading() },
                     style = MiuixTheme.textStyles.title4,
                 )
-                Column(Modifier.selectableGroup()) {
-                    VadeThemeMode.entries.forEach { option ->
-                        val selected = option == themeMode
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .selectable(
-                                    selected = selected,
-                                    role = Role.RadioButton,
-                                    onClick = { if (!selected) onThemeModeChange(option) },
-                                )
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            RadioButton(selected = selected, onClick = null)
-                            Text(option.label(), style = MiuixTheme.textStyles.main)
-                        }
-                    }
-                }
-                if (preferenceSaveFailed) {
-                    Text(
-                        text = "设置仅在本次生效，未能保存到本机。",
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            .semantics { liveRegion = LiveRegionMode.Polite },
-                        style = MiuixTheme.textStyles.body2,
-                    )
-                }
+                MiuixAppearanceOptions(themeMode, onThemeModeChange, preferenceSaveFailed)
             }
             Card(modifier = Modifier.fillMaxWidth(), insideMargin = PaddingValues(12.dp)) {
                 Button(
@@ -116,5 +88,42 @@ internal fun MiuixWorkspaceSettings(
                 }
             }
         }
+    }
+}
+
+@Composable
+internal fun MiuixAppearanceOptions(
+    themeMode: VadeThemeMode,
+    onThemeModeChange: (VadeThemeMode) -> Unit,
+    preferenceSaveFailed: Boolean,
+) {
+    Column(Modifier.selectableGroup()) {
+        VadeThemeMode.entries.forEach { option ->
+            val selected = option == themeMode
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .selectable(
+                        selected = selected,
+                        role = Role.RadioButton,
+                        onClick = { if (!selected) onThemeModeChange(option) },
+                    )
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                RadioButton(selected = selected, onClick = null)
+                Text(option.label(), style = MiuixTheme.textStyles.main)
+            }
+        }
+    }
+    if (preferenceSaveFailed) {
+        Text(
+            text = "设置仅在本次生效，未能保存到本机。",
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                .semantics { liveRegion = LiveRegionMode.Polite },
+            style = MiuixTheme.textStyles.body2,
+        )
     }
 }

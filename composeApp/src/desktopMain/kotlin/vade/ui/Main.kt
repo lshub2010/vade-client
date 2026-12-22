@@ -49,7 +49,7 @@ import java.awt.GraphicsEnvironment
  *   --verify-install               check the packaged providers and link envelope offline, then exit
  *   --vade-open <uri>              isolated external session/settings hint; no other flags
  *   --demo                        use a labelled, isolated fixture instead of pairing
- *   --miuix-workspace             opt into the guarded Miuix desktop preview (combine with --demo for offline QA)
+ *   --legacy-workspace            use the previous manual docking layout
  *   --gallery                      w2-icons: the IconGallery grid (every VadeIcons vector on
  *                                  the §2 dark canvas) instead of the app shell. `--light`
  *                                  flips it to the §2 light canvas. Screenshot-only branch.
@@ -94,8 +94,7 @@ fun main(args: Array<String>) {
     val gallery = args.has("--gallery")
     val galleryLight = args.has("--light")
 
-    // OS protocol activations cannot combine this flag with a navigation hint.
-    val miuixWorkspace = activation == DesktopProtocolLaunch.Ordinary && args.has("--miuix-workspace") && !gallery
+    val miuixWorkspace = !gallery && !args.has("--legacy-workspace")
     val reduceTransparency = args.has("--reduce-transparency")
 
     application {
@@ -119,16 +118,16 @@ fun main(args: Array<String>) {
                     reduceTransparency = useOpaqueUi,
                     miuixWorkspace = miuixWorkspace,
                     miuixAppearance = previewAppearance,
-                    picker = if (miuixWorkspace) null else remember(window) { DesktopWorkspacePicker(window) },
-                    imageDownloader = if (miuixWorkspace) null else remember(window) { DesktopStoredImages(window) },
+                    picker = if (demo) null else remember(window) { DesktopWorkspacePicker(window) },
+                    imageDownloader = if (demo) null else remember(window) { DesktopStoredImages(window) },
                     bell = remember(window) { DesktopWorkspaceBell(window) },
                 ) {
                     ConnectionGate(
                         demo = demo,
-                        desktopLaunch = if (navigation == null && !miuixWorkspace) ::rawSourceStrings else null,
+                        desktopLaunch = if (navigation == null) ::rawSourceStrings else null,
                         navigation = navigation,
                         deviceVault = if (demo) null else remember { desktopDeviceVault() },
-                        admin = if (miuixWorkspace) null else remember { DesktopWorkspaceAdmin() },
+                        admin = if (demo) null else remember { DesktopWorkspaceAdmin() },
                         diagnosticSave = remember(window) { DesktopDiagnosticSave(window) },
                         allowLegacyAdmin = !miuixWorkspace,
                     ) { sources ->
@@ -141,17 +140,15 @@ fun main(args: Array<String>) {
                                 realSources = sources,
                             )
                         }
-                        if (miuixWorkspace) {
-                            WorkspaceDocuments(content = workspaceBody)
-                        } else {
-                            val consoleScope = rememberCoroutineScope()
-                            val localConsole = remember(sources) { DesktopLocalConsole(consoleScope) }
-                            DisposableEffect(localConsole) { onDispose { localConsole.stop(clear = true) } }
-                            CompositionLocalProvider(
-                                LocalDesktopConsolePane provides { DesktopLocalConsolePane(localConsole) },
-                                LocalCloseDesktopConsole provides { localConsole.stop(clear = true) },
-                                content = workspaceBody,
-                            )
+                        val consoleScope = rememberCoroutineScope()
+                        val localConsole = remember(sources) { DesktopLocalConsole(consoleScope) }
+                        DisposableEffect(localConsole) { onDispose { localConsole.stop(clear = true) } }
+                        CompositionLocalProvider(
+                            LocalDesktopConsolePane provides { DesktopLocalConsolePane(localConsole) },
+                            LocalCloseDesktopConsole provides { localConsole.stop(clear = true) },
+                        ) {
+                            if (miuixWorkspace) WorkspaceDocuments(content = workspaceBody)
+                            else workspaceBody()
                         }
                     }
                 }

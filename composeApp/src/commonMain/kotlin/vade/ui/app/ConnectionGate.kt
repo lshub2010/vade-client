@@ -308,7 +308,7 @@ internal fun ConnectionGate(
                         GlassButton(
                             onClick = { deviceMode = !deviceMode; code = ""; notice = null; confirmDisconnect = false },
                             enabled = !busy, modifier = Modifier.fillMaxWidth(),
-                        ) { Text(if (deviceMode) "改用一次性配对码" else if (miuix) "使用设备密钥" else "使用设备密钥 · 支持附件上传") }
+                        ) { Text(if (deviceMode) "改用一次性配对码" else "使用设备密钥 · 支持附件上传") }
                     }
                     if (deviceMode && deviceVault != null && !disconnectFirst) {
                         Spacer(Modifier.height(12.dp))
@@ -318,7 +318,7 @@ internal fun ConnectionGate(
                             if (manage) notice = "设备已连接，但旧会话未确认撤销。请到旧 Core 核对。"
                         }
                     }
-                    if (!miuix && !deviceMode && !disconnectFirst) target?.let {
+                    if (!deviceMode && !disconnectFirst) target?.let {
                         Spacer(Modifier.height(8.dp))
                         Text(it.pairingHint(), style = VadeDesign.typography.caption,
                             color = if (it.tls) colors.textSecondary else colors.danger)
