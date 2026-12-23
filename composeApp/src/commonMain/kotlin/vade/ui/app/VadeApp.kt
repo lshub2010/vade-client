@@ -920,7 +920,7 @@ fun VadeApp(
                                         }
                                         if (miuix && state.selectedTab == 3) {
                                             LocalConnectionManager.current?.let { manage ->
-                                                top.yukonga.miuix.kmp.basic.TextButton(text = "连接管理", onClick = manage)
+                                                WorkspaceButton(text = "连接管理", onClick = manage)
                                             }
                                         }
                                         if ((workspace && (!miuix || state.selectedTab == 0)) ||

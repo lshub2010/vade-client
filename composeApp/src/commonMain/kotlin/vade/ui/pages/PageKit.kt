@@ -51,7 +51,7 @@ import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.SmallTitle
-import top.yukonga.miuix.kmp.basic.TextButton
+import vade.ui.app.WorkspaceButton
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import vade.ui.icon.VadeIcons
 
@@ -211,6 +211,14 @@ internal fun PagePrimaryButton(
     enabled: Boolean = true,
     dangerous: Boolean = false,
 ) {
+    if (LocalMiuixWorkspace.current) {
+        val palette = MiuixTheme.colorScheme
+        WorkspaceButton(label, onClick, modifier, enabled,
+            colors = if (dangerous) ButtonDefaults.textButtonColors(
+                color = palette.errorContainer, textColor = palette.onErrorContainer,
+            ) else ButtonDefaults.textButtonColorsPrimary())
+        return
+    }
     val colors = VadeDesign.colors
     GlassButton(
         onClick = onClick,
@@ -238,8 +246,7 @@ internal fun PageTextButton(
 ) {
     if (LocalMiuixWorkspace.current) {
         val colors = MiuixTheme.colorScheme
-        TextButton(text = label, modifier = modifier, onClick = onClick, enabled = enabled,
-            minHeight = 40.dp, insideMargin = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+        WorkspaceButton(text = label, modifier = modifier, onClick = onClick, enabled = enabled,
             colors = ButtonDefaults.textButtonColors(color = colors.secondaryVariant,
                 textColor = if (dangerous) VadeDesign.colors.danger else colors.onSecondaryVariant))
 
@@ -294,9 +301,8 @@ internal fun PageChip(
 ) {
     if (LocalMiuixWorkspace.current) {
         val colors = MiuixTheme.colorScheme
-        TextButton(text = label, onClick = onClick, enabled = enabled, minHeight = 40.dp,
+        WorkspaceButton(text = label, onClick = onClick, enabled = enabled,
             modifier = modifier.semantics { this.selected = selected },
-            insideMargin = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
             colors = ButtonDefaults.textButtonColors(
                 color = if (selected) colors.secondaryVariant else colors.surface,
                 textColor = if (selected) colors.onSecondaryVariant else colors.onSurfaceSecondary,
@@ -366,7 +372,7 @@ internal fun PageRow(
     if (LocalMiuixWorkspace.current) {
         BasicComponent(
             title = title, summary = subtitle, onClick = onClick, enabled = enabled,
-            modifier = modifier.fillMaxWidth(), insideMargin = PaddingValues(horizontal = 6.dp, vertical = 12.dp),
+            modifier = modifier.fillMaxWidth(), insideMargin = PaddingValues(horizontal = 2.dp, vertical = 12.dp),
             startAction = if (icon == null) null else ({
                 VadeIcon(icon, null, size = 21.dp, tint = MiuixTheme.colorScheme.onSurfaceSecondary)
             }),
@@ -575,7 +581,8 @@ internal fun PageSearchField(
     if (LocalMiuixWorkspace.current) {
         top.yukonga.miuix.kmp.basic.TextField(value = value, onValueChange = onValueChange,
             label = placeholder, singleLine = true, modifier = modifier.fillMaxWidth(), enabled = enabled,
-            cornerRadius = 24.dp, insideMargin = androidx.compose.ui.unit.DpSize(16.dp, 10.dp))
+            cornerRadius = 14.dp, insideMargin = androidx.compose.ui.unit.DpSize(14.dp, 10.dp),
+            textStyle = MiuixTheme.textStyles.body1)
         return
     }
     val colors = VadeDesign.colors
@@ -655,7 +662,9 @@ internal fun PageListCard(
 ) {
     if (LocalMiuixWorkspace.current) {
         top.yukonga.miuix.kmp.basic.Card(modifier = modifier.fillMaxWidth(), cornerRadius = 18.dp,
-            insideMargin = PaddingValues(horizontal = 12.dp, vertical = 6.dp), content = content)
+            colors = top.yukonga.miuix.kmp.basic.CardDefaults.defaultColors(
+                color = MiuixTheme.colorScheme.surface, contentColor = MiuixTheme.colorScheme.onSurface),
+            insideMargin = PaddingValues(horizontal = 14.dp, vertical = 8.dp), content = content)
         return
     }
     GlassCard(
@@ -666,5 +675,17 @@ internal fun PageListCard(
         ),
     ) {
         content()
+    }
+}
+
+/** Forms need space between fields and actions. List rows already supply their own insets. */
+@Composable
+internal fun PageFormCard(content: @Composable ColumnScope.() -> Unit) {
+    PageListCard {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(VadeDesign.spacing.space8),
+            content = content,
+        )
     }
 }

@@ -20,11 +20,17 @@ import vade.ui.subagent.*
 internal val LocalActivitySession = staticCompositionLocalOf<(suspend (ActivitySource, ActivityGrant, String) -> Boolean)?> { null }
 
 @Composable
+internal fun ActivityActions(content: @Composable () -> Unit) {
+    if (vade.ui.app.LocalMiuixWorkspace.current) vade.ui.app.WorkspaceActions(content = content)
+    else Row(Modifier.horizontalScroll(rememberScrollState())) { content() }
+}
+
+@Composable
 internal fun ActivityFilters(current: ActivityView, change: (ActivityView) -> Unit) {
     if (vade.ui.app.LocalMiuixWorkspace.current) {
-        top.yukonga.miuix.kmp.basic.TabRow(
+        vade.ui.app.WorkspaceTabs(
             tabs = ActivityView.entries.map { it.label }, selectedTabIndex = current.ordinal,
-            onTabSelected = { change(ActivityView.entries[it]) }, modifier = Modifier.fillMaxWidth(),
+            onTabSelected = { change(ActivityView.entries[it]) }, minWidth = 92.dp,
         )
         return
     }
@@ -67,7 +73,7 @@ internal fun ActivityLinks(source: ActivitySource, grant: ActivityGrant?, parent
                 finally { busy = false }
             }
         }
-        Row(Modifier.horizontalScroll(rememberScrollState())) {
+        ActivityActions {
             if (!parent.isNullOrBlank()) PageTextButton("打开所属会话", { open(parent) }, enabled = !busy)
             if (!child.isNullOrBlank() && child != parent)
                 PageTextButton("打开子会话", { open(child) }, enabled = !busy)
@@ -109,7 +115,7 @@ internal fun TaskControls(
         }, enabled = !cancelling, dangerous = true)
     } else {
         PageText(pending.question, style = VadeDesign.typography.caption, color = VadeDesign.colors.danger)
-        Row(Modifier.horizontalScroll(rememberScrollState())) {
+        ActivityActions {
             PageTextButton("继续执行", { request = null })
             PageTextButton("确认取消任务", {
                 request = null
@@ -206,7 +212,7 @@ internal fun RecentVisibility(source: ActivitySource, page: ActivityState.Loaded
             else {
                 PageText("在当前工作区隐藏这 ${page.entries.size} 条？Core 记录、任务日志和审计均会保留。",
                     style = type.caption)
-                Row(Modifier.horizontalScroll(rememberScrollState())) {
+                ActivityActions {
                     PageTextButton("保留记录", { review = false })
                     PageTextButton("确认隐藏", {
                         review = false
@@ -239,7 +245,7 @@ private fun TaskMessage(source: ActivitySource, entry: ActivityEntry) {
         label = "补充说明", enabled = !sending, maxLines = 4, modifier = Modifier.fillMaxWidth(),
     )
     notice?.let { PageText(it, style = VadeDesign.typography.caption) }
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    ActivityActions {
         PageTextButton("收起", { open = false }, enabled = !sending)
         PageTextButton(if (sending) "发送中" else "发送到子会话", {
             if (!sending && draft.isNotBlank()) {

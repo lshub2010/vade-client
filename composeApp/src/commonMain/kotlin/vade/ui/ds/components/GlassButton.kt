@@ -69,6 +69,7 @@ fun GlassButton(
         val palette = MiuixTheme.colorScheme
         Button(
             onClick = onClick, modifier = modifier, enabled = enabled, minHeight = 44.dp,
+            insideMargin = vade.ui.app.WorkspaceButtonPadding, cornerRadius = 14.dp,
             colors = if (dangerous) ButtonDefaults.buttonColors(
                 color = palette.errorContainer, contentColor = palette.onErrorContainer,
             ) else ButtonDefaults.buttonColors(),

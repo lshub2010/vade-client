@@ -219,11 +219,11 @@ fun ActivityPage(
                 }
                 if (workspace && current.entries.isNotEmpty()) item(key = "status-filter") {
                     val statuses = ActivityStatus.entries
-                    top.yukonga.miuix.kmp.basic.TabRow(
+                    vade.ui.app.WorkspaceTabs(
                         tabs = listOf("全部") + statuses.map { it.label() },
                         selectedTabIndex = statusFilter?.let { it.ordinal + 1 } ?: 0,
                         onTabSelected = { statusFilter = statuses.getOrNull(it - 1); expanded = null },
-                        height = 42.dp, minWidth = 82.dp, itemSpacing = 4.dp)
+                        minWidth = 66.dp)
                 }
                 val matching = current.entries.filter { statusFilter == null || it.status == statusFilter }
                 if (matching.isEmpty() && current.entries.isNotEmpty()) item { PageText("本页没有匹配的任务。") }
@@ -274,25 +274,34 @@ fun ActivityPage(
 @Composable
 private fun ActivitySummary(view: ActivityView, counts: Map<ActivityStatus, Int>, total: Int, refresh: (() -> Unit)?) {
     if (vade.ui.app.LocalMiuixWorkspace.current) {
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            val palette = top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
-            val labels = listOf("本页记录" to total) + ActivityStatus.entries.mapNotNull {
-                val count = counts[it] ?: 0
-                if (count > 0) it.label() to count else null
-            }
-            labels.forEachIndexed { i, (label, count) ->
-                top.yukonga.miuix.kmp.basic.Card(modifier = Modifier.width(132.dp),
-                    colors = top.yukonga.miuix.kmp.basic.CardDefaults.defaultColors(
-                        color = palette.surface, contentColor = palette.onSurface),
-                    insideMargin = PaddingValues(16.dp)) {
-                    PageText(label, style = VadeDesign.typography.caption)
-                    top.yukonga.miuix.kmp.basic.Text(count.toString(),
-                        style = top.yukonga.miuix.kmp.theme.MiuixTheme.textStyles.title2,
-                        color = if (i == 0) palette.primary else palette.onSurface)
+        val palette = top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
+        val labels = listOf("本页记录" to total) + ActivityStatus.entries.mapNotNull {
+            val count = counts[it] ?: 0
+            if (count > 0) it.label() to count else null
+        }
+        androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val minCell = 96.dp * androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceAtLeast(1f)
+            val columns = ((maxWidth + 8.dp) / (minCell + 8.dp)).toInt().coerceIn(1, labels.size)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                labels.chunked(columns).forEachIndexed { row, group ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        group.forEachIndexed { index, (label, count) ->
+                            top.yukonga.miuix.kmp.basic.Card(
+                                modifier = Modifier.weight(1f),
+                                colors = top.yukonga.miuix.kmp.basic.CardDefaults.defaultColors(
+                                    color = palette.surface, contentColor = palette.onSurface),
+                                insideMargin = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                            ) {
+                                PageText(label, style = VadeDesign.typography.caption)
+                                top.yukonga.miuix.kmp.basic.Text(count.toString(),
+                                    style = top.yukonga.miuix.kmp.theme.MiuixTheme.textStyles.title2,
+                                    color = if (row == 0 && index == 0) palette.primary else palette.onSurface)
+                            }
+                        }
+                    }
                 }
+                if (refresh != null) PageTextButton("刷新活动", refresh, Modifier.align(Alignment.End))
             }
-            if (refresh != null) PageTextButton("刷新活动", refresh)
         }
         return
     }
@@ -418,8 +427,16 @@ private fun ActivityRow(
                         color = colors.danger,
                     )
                 }
-                if (visible && source.views) TaskControls(source, entry, cancelling, confirm)
-                if (entry.logAvailable) ActivityLog(source, entry, visible)
+                if ((visible && source.views) || entry.logAvailable) {
+                    val controls: @Composable () -> Unit = {
+                        if (visible && source.views) TaskControls(source, entry, cancelling, confirm)
+                        if (entry.logAvailable) ActivityLog(source, entry, visible)
+                    }
+                    if (vade.ui.app.LocalMiuixWorkspace.current) {
+                        Column(Modifier.fillMaxWidth().padding(top = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)) { controls() }
+                    } else controls()
+                }
                 if (entry.steps.isNotEmpty()) {
                     PageText(
                         text = "步骤",

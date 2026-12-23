@@ -23,7 +23,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import top.yukonga.miuix.kmp.basic.Surface
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import vade.ui.chat.ChatState
 import vade.ui.icon.VadeIcons
@@ -42,11 +41,10 @@ internal fun MiuixSharedSessions(
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(if (organize) "分组与归档" else "最近会话", modifier = Modifier.weight(1f),
                 style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-            TextButton(text = if (organize) "完成" else "管理", onClick = {
+            WorkspaceButton(text = if (organize) "完成" else "管理", onClick = {
                 if (organize && live != null) live.view = vade.ui.pages.real.RealSessionsSource.View.Recent
                 organize = !organize
-            },
-                minHeight = 36.dp, cornerRadius = 18.dp)
+            })
         }
         Box(Modifier.weight(1f)) {
             if (organize) SessionsPage(
@@ -94,10 +92,10 @@ internal fun MiuixChatDesk(
                             Text("会话工具", style = MiuixTheme.textStyles.title4, modifier = Modifier.weight(1f))
                             CapsuleAction(VadeIcons.Close, "关闭会话工具") { select(null) }
                         }
-                        top.yukonga.miuix.kmp.basic.TabRow(
+                        WorkspaceTabs(
                             tabs = ChatTool.entries.map { if (!desktop && it == ChatTool.Output) "输出" else it.title },
                             selectedTabIndex = tool.ordinal, onTabSelected = { select(ChatTool.entries[it]) },
-                            modifier = Modifier.padding(horizontal = 10.dp), height = 38.dp, minWidth = 60.dp, itemSpacing = 3.dp,
+                            modifier = Modifier.padding(horizontal = 12.dp), minWidth = 54.dp,
                         )
                         if (chat != null && tool != ChatTool.Output && showCounts) {
                             val files by remember(chat) { derivedStateOf { projectDockArtifacts(chat.items).size } }
@@ -177,7 +175,7 @@ internal fun MiuixWorkspaceHome(
                     if (onShared != null) Text("从共享列表新建会话，再将它加入此工作区。", modifier = Modifier.fillMaxWidth(.65f),
                         style = MiuixTheme.textStyles.body2)
                     val primary = onNew ?: onShared
-                    if (primary != null) TextButton(text = if (onNew != null) "新建会话" else "前往共享会话",
+                    if (primary != null) WorkspaceButton(text = if (onNew != null) "新建会话" else "前往共享会话",
                         onClick = primary, colors = ButtonDefaults.textButtonColors(color = colors.primary, textColor = colors.onPrimary))
                 }
             }

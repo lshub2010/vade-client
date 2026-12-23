@@ -42,7 +42,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import top.yukonga.miuix.kmp.basic.SmallTopAppBar
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.theme.LocalContentColor
 import vade.ui.data.BlobHttpChannel
 import vade.ui.ds.components.GlassButton
@@ -275,7 +274,7 @@ internal fun WorkspaceTopBar(
 @Composable
 internal fun CommandPill(onClick: () -> Unit) {
     if (LocalMiuixWorkspace.current) {
-        TextButton(text = "搜索会话", onClick = onClick)
+        WorkspaceButton(text = "搜索会话", onClick = onClick)
         return
     }
     val colors = VadeDesign.colors

@@ -80,8 +80,8 @@ internal fun SkillImportPage(
             PageText("接收方 · ${form.target}", style = VadeDesign.typography.caption)
         }
         if (pending == null) item {
-            PageListCard {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+            PageFormCard {
+                vade.ui.app.WorkspaceActions {
                     PageTextButton("SKILL.md", { reset(); url = false }, enabled = editable && url)
                     PageTextButton("HTTPS 地址", { reset(); url = true }, enabled = editable && !url)
                 }
@@ -109,7 +109,7 @@ internal fun SkillImportPage(
                 PageText(if (url) "预检会把地址发给管理面，由它下载并校验。仅提交你信任的公开来源。"
                     else "点击预检才会把全文发送到上方管理面。不要包含密钥。",
                     style = VadeDesign.typography.caption, color = colors.textSecondary)
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                vade.ui.app.WorkspaceActions {
                     PageTextButton("发送预检", {
                         document?.let { scope.launch { form.inspect(it) } }
                     }, enabled = editable && document != null && form.confirmation == null)
@@ -119,7 +119,7 @@ internal fun SkillImportPage(
         }
         val preview = form.preview
         if (preview != null && pending == null) item {
-            PageListCard {
+            PageFormCard {
                 PageText(preview.name.ifBlank { "预检结果" })
                 PageText(if (preview.valid == true) "格式通过，不代表内容可信。" else "格式未通过，不能提交。")
                 if (preview.conflict) PageText(if (preview.conflictWith == "active") "已有同名技能，将按更新提案处理。"
@@ -140,7 +140,7 @@ internal fun SkillImportPage(
                         PageTextButton("提交待审…", form::propose, enabled = form.canPropose)
                     } else {
                         PageText(confirmation)
-                        Row {
+                        vade.ui.app.WorkspaceActions {
                             PageTextButton("取消", form::cancelProposal, enabled = !form.busy)
                             PageTextButton("确认提交", { scope.launch { form.confirm() } }, enabled = !form.busy)
                         }
@@ -149,7 +149,7 @@ internal fun SkillImportPage(
             }
         }
         if (form.busy || form.notice != null || pending != null) item {
-            PageListCard {
+            PageFormCard {
                 PageText(if (form.busy) "正在核对管理面…" else form.notice.orEmpty(),
                     Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                     color = if (pending == null && !form.busy) colors.warning else colors.onSurface)

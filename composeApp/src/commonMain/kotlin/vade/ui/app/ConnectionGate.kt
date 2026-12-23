@@ -266,7 +266,7 @@ internal fun ConnectionGate(
     VadeTheme {
         val colors = VadeDesign.colors
         val miuix = LocalMiuixWorkspace.current
-        val inputRadius = if (miuix) 26.dp else TextFieldDefaults.CornerRadius
+        val inputRadius = if (miuix) 14.dp else TextFieldDefaults.CornerRadius
         val inputMargin = if (miuix) DpSize(14.dp, 10.dp) else TextFieldDefaults.InsideMargin
         val inputColors = if (miuix) TextFieldDefaults.textFieldColors(
             labelColor = MiuixTheme.colorScheme.onSecondaryVariant,
@@ -297,7 +297,7 @@ internal fun ConnectionGate(
                 GlassCard(
                     modifier = Modifier.fillMaxWidth(),
                     shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
-                    contentPadding = PaddingValues(20.dp),
+                    contentPadding = if (miuix) PaddingValues(0.dp) else PaddingValues(20.dp),
                 ) {
                     TextField(address, { address = it; notice = null; code = ""; confirmDisconnect = false },
                         enabled = !busy && browserOrigin == null, label = "Core 地址", singleLine = true,
@@ -339,9 +339,11 @@ internal fun ConnectionGate(
                         state is PairingRuntimeState.Unpaired -> connectionNotice(state)
                         else -> null
                     }
-                    if (info != null) Text(info, color = colors.textSecondary, style = VadeDesign.typography.caption)
-                    if (!disconnectFirst && !deviceMode) {
+                    if (info != null) {
+                        Text(info, color = colors.textSecondary, style = VadeDesign.typography.caption)
                         Spacer(Modifier.height(12.dp))
+                    }
+                    if (!disconnectFirst && !deviceMode) {
                         GlassButton(
                             onClick = { if (target != null && code.isNotBlank()) launch { pair(target, code) } },
                             enabled = !busy && target != null && code.isNotBlank(), modifier = Modifier.fillMaxWidth(),

@@ -8,7 +8,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import vade.ui.chat.ChatRole
 import vade.ui.chat.ChatState
@@ -24,24 +23,24 @@ internal fun MiuixWorkspaceSessions(
     val failed by directory.membersFailed.collectAsState()
     val scope = rememberCoroutineScope()
     val page = listing?.takeIf { it.scope == active }
-    Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (page == null) {
             Text(if (failed) "当前无法读取工作区会话" else "正在读取工作区会话…")
-            if (failed) TextButton(text = "重试", onClick = { scope.launch { directory.loadMembers(active) } })
+            if (failed) WorkspaceButton(text = "重试", onClick = { scope.launch { directory.loadMembers(active) } })
         } else {
             if (page.rows.isEmpty()) {
                 Text("还没有加入会话")
-                TextButton(text = "查看共享会话", onClick = { directory.setShared(true) })
+                WorkspaceButton(text = "查看共享会话", onClick = { directory.setShared(true) })
             }
             LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 items(page.rows, key = { it.id }) { row ->
                     MiuixSessionRow(SessionItem(row.id, row.title), current = row.id == selected) { onOpen(row.id) }
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (page.offset > 0) TextButton(text = "上一页",
+            WorkspaceActions {
+                if (page.offset > 0) WorkspaceButton(text = "上一页",
                     onClick = { scope.launch { directory.loadMembers(active, page.offset - WorkspaceDirectory.PAGE_SIZE) } })
-                if (page.more && page.offset < 10000) TextButton(text = "下一页",
+                if (page.more && page.offset < 10000) WorkspaceButton(text = "下一页",
                     onClick = { scope.launch { directory.loadMembers(active, page.offset + WorkspaceDirectory.PAGE_SIZE) } })
             }
         }
@@ -73,8 +72,8 @@ internal fun MiuixWorkspaceChatActions(
     }
     if (!canAdd && last == null) return
     Column {
-        TextButton(text = if (canAdd) "加入工作区" else "保存回答为产物", enabled = !busy && directory.mayChoose,
-            minHeight = 44.dp, onClick = {
+        WorkspaceButton(text = if (canAdd) "加入工作区" else "保存回答为产物", enabled = !busy && directory.mayChoose,
+            onClick = {
                 busy = true
                 scope.launch {
                     try {

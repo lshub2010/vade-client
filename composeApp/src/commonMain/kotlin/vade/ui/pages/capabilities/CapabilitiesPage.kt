@@ -161,11 +161,11 @@ fun CapabilitiesPage(
                 }
                 val groups = capabilityGroups(matches)
                 if (workspace) item(key = "catalog-filter") {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         vade.ui.pages.PageSearchField(query, { query = it }, "查找模块、工具或模型")
-                        top.yukonga.miuix.kmp.basic.TabRow(
+                        vade.ui.app.WorkspaceTabs(
                             tabs = listOf("全部", "可用", "不可用"), selectedTabIndex = filter,
-                            onTabSelected = { filter = it }, height = 42.dp, minWidth = 76.dp)
+                            onTabSelected = { filter = it }, minWidth = 76.dp)
                         if (matches.isEmpty()) PageText("未找到符合条件的模块。")
                     }
                 }
@@ -188,7 +188,7 @@ fun CapabilitiesPage(
                     item(key = "group-${group.kind.name}", contentType = "group-header") {
                         PageSectionLabel(
                             text = "${group.kind.label()}（${group.modules.size}）",
-                            modifier = Modifier.padding(top = VadeDesign.spacing.space8, bottom = VadeDesign.spacing.space4),
+                            modifier = Modifier.padding(top = VadeDesign.spacing.space4),
                         )
                     }
                     item(key = "group-card-${group.kind.name}", contentType = "group-card") {

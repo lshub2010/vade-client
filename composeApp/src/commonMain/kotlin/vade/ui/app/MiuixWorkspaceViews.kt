@@ -37,7 +37,6 @@ import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Surface
 import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -90,7 +89,7 @@ internal fun MiuixSessionList(
                 is SessionsState.Unpaired -> Text(if (current.lostRealData) "连接失效，暂时无法读取会话" else "还没有配对")
                 is SessionsState.Failed -> {
                     Text(if (current.kind == FailureKind.Unsupported) "当前 Core 不支持读取会话" else "无法读取会话")
-                    if (current.retryable) TextButton(text = "重试", onClick = { scope.launch { source.refresh() } })
+                    if (current.retryable) WorkspaceButton(text = "重试", onClick = { scope.launch { source.refresh() } })
                 }
                 is SessionsState.Loaded -> Unit
             }
@@ -113,7 +112,7 @@ internal fun MiuixSessionRow(session: SessionItem, current: Boolean, onOpen: (Se
         modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).miuixKeyboardFocusRing().semantics { selected = current },
     ) {
         Row(Modifier.heightIn(min = 44.dp).padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             val ink = if (current) palette.primary else palette.onBackground
             VadeIcon(if (session.pinned) VadeIcons.Pin else if (session.archived) VadeIcons.Archive else VadeIcons.Chat,
                 null, size = 18.dp, tint = if (current) ink else palette.onSurfaceVariantSummary)
@@ -143,11 +142,11 @@ internal fun MiuixSessionSearch(
     val requester = remember { FocusRequester() }
     OverlayDialog(show = true, title = "搜索已加载的会话", onDismissRequest = onDismiss, renderInRootScaffold = false) {
         LaunchedEffect(requester) { requester.requestFocus() }
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             TextField(value = query, onValueChange = { query = it },
                 modifier = Modifier.fillMaxWidth().focusRequester(requester)
                     .semantics { contentDescription = "搜索已加载的会话" },
-                insideMargin = DpSize(14.dp, 10.dp), cornerRadius = 26.dp, singleLine = true)
+                insideMargin = DpSize(14.dp, 10.dp), cornerRadius = 14.dp, singleLine = true)
             val token = query.trim()
             if (token.isNotEmpty()) {
                 val rows = (state as? SessionsState.Loaded)?.groups.orEmpty()
@@ -159,7 +158,7 @@ internal fun MiuixSessionSearch(
                     items(rows, key = { it.id }) { MiuixSessionRow(it, false, onOpen) }
                 }
             }
-            TextButton(text = "关闭", onClick = onDismiss)
+            WorkspaceButton(text = "关闭", modifier = Modifier.fillMaxWidth(), onClick = onDismiss)
         }
     }
 }

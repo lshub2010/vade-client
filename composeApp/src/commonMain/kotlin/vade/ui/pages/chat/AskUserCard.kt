@@ -201,7 +201,27 @@ private fun AskUserCard(state: ChatState, input: PendingInput) {
                     horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (input.kind == InputKind.CONFIRM) {
+                    if (vade.ui.app.LocalMiuixWorkspace.current) {
+                        val confirm = input.kind == InputKind.CONFIRM
+                        vade.ui.pages.PageTextButton(
+                            label = if (confirm) "否，不继续" else "取消",
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                if (confirm) state.submitConfirm(input.inputId, false)
+                                else state.cancelInput(input.inputId)
+                            },
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        vade.ui.pages.PagePrimaryButton(
+                            label = if (confirm) "是，继续" else "提交",
+                            enabled = confirm || state.canSubmitInput(input.inputId),
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                if (confirm) state.submitConfirm(input.inputId, true)
+                                else scope.launch { state.submitInput(input.inputId) }
+                            },
+                        )
+                    } else if (input.kind == InputKind.CONFIRM) {
                         GlassButton(
                             onClick = { state.submitConfirm(input.inputId, false) },
                         ) {

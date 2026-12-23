@@ -1,12 +1,10 @@
 package vade.ui.pages.activity
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -68,7 +66,7 @@ private fun OpenActivityLog(source: ActivitySource, entry: ActivityEntry, logTog
         following = true
         attempt++
     }
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+    ActivityActions {
         PageTextButton(
             if (following) "暂停跟随" else "恢复跟随",
             onClick = { if (window.unseen || error) latest() else following = !following },

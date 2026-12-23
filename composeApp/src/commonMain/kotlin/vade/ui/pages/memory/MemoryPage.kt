@@ -256,26 +256,28 @@ private fun MemoryBrowser(
             }
 
             item(key = "memory-tools", contentType = "filters") {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    PageTextButton(if (expanded) "收起筛选" else "更多筛选", { expanded = !expanded }, enabled = !writing)
-                    PageTextButton("刷新", { cursors = emptyList(); reload++ }, enabled = !writing)
-                    if (filtered) PageTextButton("重置", {
-                        text = ""; layer = null; status = null; namespace = ""; since = ""; until = ""; days = 0
-                    }, enabled = !writing)
-                }
-                if (expanded) {
-                    PageSearchField(namespace, { namespace = it }, placeholder = "命名空间（精确匹配）",
-                        modifier = Modifier.semantics { contentDescription = "记忆命名空间" }, enabled = !writing)
-                    FilterBlock("创建时间", listOf(0, 1, 7, 30, 90, -1).map { n ->
-                        val title = when (n) { -1 -> "自定义日期"; 0 -> "不限"; else -> "近 $n 天" }
-                        FilterOption(title, days == n) { if (!writing) days = n }
-                    })
-                    if (days == -1) {
-                        PageText("日期按 UTC 计算，包含截止当天；至少填一端。", style = VadeDesign.typography.caption)
-                        PageSearchField(since, { since = it }, "从 YYYY-MM-DD 起",
-                            modifier = Modifier.semantics { contentDescription = "记忆开始日 UTC" }, enabled = !writing)
-                        PageSearchField(until, { until = it }, "至 YYYY-MM-DD 止",
-                            modifier = Modifier.semantics { contentDescription = "记忆截止日 UTC" }, enabled = !writing)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    vade.ui.app.WorkspaceActions {
+                        PageTextButton(if (expanded) "收起筛选" else "更多筛选", { expanded = !expanded }, enabled = !writing)
+                        PageTextButton("刷新", { cursors = emptyList(); reload++ }, enabled = !writing)
+                        if (filtered) PageTextButton("重置", {
+                            text = ""; layer = null; status = null; namespace = ""; since = ""; until = ""; days = 0
+                        }, enabled = !writing)
+                    }
+                    if (expanded) {
+                        PageSearchField(namespace, { namespace = it }, placeholder = "命名空间（精确匹配）",
+                            modifier = Modifier.semantics { contentDescription = "记忆命名空间" }, enabled = !writing)
+                        FilterBlock("创建时间", listOf(0, 1, 7, 30, 90, -1).map { n ->
+                            val title = when (n) { -1 -> "自定义日期"; 0 -> "不限"; else -> "近 $n 天" }
+                            FilterOption(title, days == n) { if (!writing) days = n }
+                        })
+                        if (days == -1) {
+                            PageText("日期按 UTC 计算，包含截止当天；至少填一端。", style = VadeDesign.typography.caption)
+                            PageSearchField(since, { since = it }, "从 YYYY-MM-DD 起",
+                                modifier = Modifier.semantics { contentDescription = "记忆开始日 UTC" }, enabled = !writing)
+                            PageSearchField(until, { until = it }, "至 YYYY-MM-DD 止",
+                                modifier = Modifier.semantics { contentDescription = "记忆截止日 UTC" }, enabled = !writing)
+                        }
                     }
                 }
             }
@@ -355,7 +357,7 @@ private fun MemoryBrowser(
 
                 is MemoryState.Loaded -> {
                     if (cursors.isNotEmpty() || current.next != null) item(key = "pages") {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        vade.ui.app.WorkspaceActions {
                             PageTextButton("上一页", { cursors = cursors.dropLast(1) },
                                 enabled = !writing && cursors.isNotEmpty())
                             PageText("第 ${cursors.size + 1} 页", style = VadeDesign.typography.caption)
@@ -391,21 +393,25 @@ private fun MemoryBrowser(
                             }
                         }
                         items(items = items, key = { "record:" + it.id }, contentType = { "memory-row" }) { item ->
-                            MemoryRow(
-                                item = item,
-                                readOnly = readOnly || writing,
-                                inspection = source.inspection,
-                                onPromote = {
-                                    actionError = null
-                                    promotingId = item.id
-                                },
-                                onArchive = {
-                                    actionError = null
-                                    archiveReason = ""
-                                    archivingId = item.id
-                                },
-                                onRestore = { actionError = null; restoringId = item.id },
-                            )
+                            val record: @Composable () -> Unit = {
+                                MemoryRow(
+                                    item = item,
+                                    readOnly = readOnly || writing,
+                                    inspection = source.inspection,
+                                    onPromote = {
+                                        actionError = null
+                                        promotingId = item.id
+                                    },
+                                    onArchive = {
+                                        actionError = null
+                                        archiveReason = ""
+                                        archivingId = item.id
+                                    },
+                                    onRestore = { actionError = null; restoringId = item.id },
+                                )
+                            }
+                            if (vade.ui.app.LocalMiuixWorkspace.current) PageListCard { record() }
+                            else record()
                         }
                     }
                     item(key = "tail", contentType = "tail") {
@@ -511,7 +517,7 @@ private fun MemoryBrowser(
                 PageText(restoreTarget.text, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 PageText("恢复后可能重新参与召回。容量不足时服务端可能归档其他条目；已遗忘的内容不能恢复。",
                     style = VadeDesign.typography.caption, color = colors.warning)
-                Row {
+                vade.ui.app.WorkspaceActions(Modifier.padding(top = 16.dp)) {
                     PageTextButton("取消", { restoringId = null })
                     PagePrimaryButton("确认恢复", { submitRestore(restoreTarget.id) }, enabled = !writing && !readOnly)
                 }
@@ -560,12 +566,12 @@ private fun MemoryBrowser(
 private fun FilterBlock(label: String, options: List<FilterOption>) {
     if (vade.ui.app.LocalMiuixWorkspace.current) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            PageSectionLabel(label, Modifier.width(74.dp))
-            top.yukonga.miuix.kmp.basic.TabRow(
+            PageSectionLabel(label, Modifier.width(84.dp))
+            vade.ui.app.WorkspaceTabs(
                 tabs = options.map { it.label },
                 selectedTabIndex = options.indexOfFirst { it.selected }.coerceAtLeast(0),
                 onTabSelected = { options[it].onClick() }, modifier = Modifier.weight(1f),
-                minWidth = 94.dp, height = 40.dp, itemSpacing = 4.dp)
+                minWidth = if (label == "创建时间") 92.dp else 68.dp)
         }
         return
     }

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -25,6 +26,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import top.yukonga.miuix.kmp.basic.Button
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -157,26 +163,49 @@ fun ProfilePage(
         androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
             val side = workspace && maxWidth >= 760.dp
             Row(Modifier.fillMaxSize()) {
-                if (side) LazyColumn(Modifier.width(206.dp).padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (side) LazyColumn(
+                    modifier = Modifier.width(206.dp).padding(horizontal = 12.dp),
+                    contentPadding = PaddingValues(vertical = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     items(categories.size) { i ->
-                        val palette = top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
-                        top.yukonga.miuix.kmp.basic.TextButton(text = categories[i], onClick = { section = i },
-                            modifier = Modifier.fillMaxWidth(), cornerRadius = 14.dp,
-                            colors = top.yukonga.miuix.kmp.basic.ButtonDefaults.textButtonColors(
-                                color = if (section == i) palette.primary.copy(alpha = .13f) else palette.background,
-                                textColor = if (section == i) palette.primary else palette.onBackground))
+                        val palette = MiuixTheme.colorScheme
+                        val selected = section == i
+                        val ink = if (selected) palette.primary else palette.onBackground
+                        val icon = when (i) {
+                            0 -> VadeIcons.Refresh
+                            1 -> VadeIcons.Palette
+                            2 -> VadeIcons.Grid
+                            3 -> VadeIcons.Activity
+                            else -> VadeIcons.PageFile
+                        }
+                        Button(
+                            onClick = { section = i },
+                            modifier = Modifier.fillMaxWidth().semantics { this.selected = selected },
+                            minHeight = 44.dp, cornerRadius = 14.dp,
+                            insideMargin = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                color = if (selected) palette.primary.copy(alpha = .13f) else palette.background,
+                                contentColor = ink,
+                            ),
+                        ) {
+                            VadeIcon(icon, null, size = 20.dp, tint = ink)
+                            Spacer(Modifier.width(12.dp))
+                            PageText(categories[i], Modifier.weight(1f).offset(y = (-1).dp), style = MiuixTheme.textStyles.body1, color = ink)
+                        }
                     }
                     item {
-                        PageSectionLabel("内容管理", modifier = Modifier.padding(top = 20.dp))
-                        PageRow(title = "技能", icon = VadeIcons.Star, onClick = { subpage = ProfileSubpage.Skills })
-                        PageRow(title = "记忆", icon = VadeIcons.PageList, onClick = { subpage = ProfileSubpage.Memory })
+                        PageSectionLabel("内容管理", modifier = Modifier.padding(top = 12.dp))
+                        Column(Modifier.padding(horizontal = 10.dp)) {
+                            PageRow(title = "技能", icon = VadeIcons.Star, onClick = { subpage = ProfileSubpage.Skills })
+                            PageRow(title = "记忆", icon = VadeIcons.PageList, onClick = { subpage = ProfileSubpage.Memory })
+                        }
                     }
                 }
                 Column(Modifier.weight(1f)) {
-                    if (workspace && !side) top.yukonga.miuix.kmp.basic.TabRow(
+                    if (workspace && !side) vade.ui.app.WorkspaceTabs(
                         tabs = categories, selectedTabIndex = section, onTabSelected = { section = it },
-                        modifier = Modifier.padding(12.dp), minWidth = 64.dp, height = 40.dp, itemSpacing = 4.dp)
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp), minWidth = 50.dp)
                     LazyColumn(
                         state = listState,
                         // The dock is drawn above the list. End-of-list padding alone still lets
@@ -186,7 +215,7 @@ fun ProfilePage(
                         contentPadding = PaddingValues(
                             start = VadeDesign.spacing.space16,
                             end = VadeDesign.spacing.space16,
-                            top = contentPadding.calculateTopPadding() + VadeDesign.spacing.space8,
+                            top = contentPadding.calculateTopPadding() + if (side) 16.dp else VadeDesign.spacing.space8,
                             bottom = VadeDesign.spacing.space24,
                         ),
                         verticalArrangement = Arrangement.spacedBy(VadeDesign.spacing.space8),
@@ -204,7 +233,7 @@ fun ProfilePage(
                             item(key = "appearance-label", contentType = "label") {
                                 PageSectionLabel(
                                     text = "外观",
-                                    modifier = Modifier.padding(top = VadeDesign.spacing.space12),
+                                    modifier = Modifier.padding(top = if (workspace) 0.dp else VadeDesign.spacing.space12),
                                 )
                             }
                             item(key = "appearance", contentType = "appearance") {
@@ -221,7 +250,7 @@ fun ProfilePage(
                             item(key = "services-label", contentType = "label") {
                                 PageSectionLabel(
                                     text = "内容与服务",
-                                    modifier = Modifier.padding(top = VadeDesign.spacing.space12),
+                                    modifier = Modifier.padding(top = if (workspace) 0.dp else VadeDesign.spacing.space12),
                                 )
                             }
                             item(key = "services", contentType = "services") {
@@ -253,7 +282,7 @@ fun ProfilePage(
                             item(key = "notify-label", contentType = "label") {
                                 PageSectionLabel(
                                     text = "通知",
-                                    modifier = Modifier.padding(top = VadeDesign.spacing.space12),
+                                    modifier = Modifier.padding(top = if (workspace) 0.dp else VadeDesign.spacing.space12),
                                 )
                             }
                             item(key = "notify", contentType = "notify") {
@@ -321,7 +350,7 @@ fun ProfilePage(
                             item(key = "about-label", contentType = "label") {
                                 PageSectionLabel(
                                     text = "关于",
-                                    modifier = Modifier.padding(top = VadeDesign.spacing.space12),
+                                    modifier = Modifier.padding(top = if (workspace) 0.dp else VadeDesign.spacing.space12),
                                 )
                             }
                             item(key = "about", contentType = "about") {
@@ -503,13 +532,14 @@ internal fun AppearanceCard(
     systemDark: Boolean,
 ) {
     val colors = VadeDesign.colors
+    if (vade.ui.app.LocalMiuixWorkspace.current) {
+        val temporary = LocalAppearance.current?.temporary == true
+        PageListCard { MiuixAppearanceOptions(themeMode, onThemeModeChange, temporary) }
+        return
+    }
     GlassCard(modifier = Modifier.fillMaxWidth()) {
         val appearance = LocalAppearance.current
         val workspace = LocalWorkspaceMode.current
-        if (vade.ui.app.LocalMiuixWorkspace.current) {
-            MiuixAppearanceOptions(themeMode, onThemeModeChange, appearance?.temporary == true)
-            return@GlassCard
-        }
         if (appearance != null) {
             AppearanceChoices("皮肤", Skin.entries, appearance.skin, { it.label }, appearance::chooseSkin)
             AppearanceChoices("底部导航", NavigationStyle.entries, appearance.bar, { it.label }, appearance::chooseBar)

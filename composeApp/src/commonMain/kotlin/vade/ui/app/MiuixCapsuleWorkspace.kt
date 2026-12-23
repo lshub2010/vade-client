@@ -27,7 +27,6 @@ import androidx.compose.ui.unit.dp
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import vade.ui.icon.VadeIcon
@@ -171,7 +170,7 @@ internal fun MiuixCapsuleWorkspace(
                                 style = MiuixTheme.textStyles.title4, color = palette.onBackground,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
                             headerActions()
-                            if (selectedTab == 3 && onManage != null) TextButton(text = "连接管理", onClick = onManage)
+                            if (selectedTab == 3 && onManage != null) WorkspaceButton(text = "连接管理", onClick = onManage)
                             if (chat && !library) {
                                 CapsuleAction(VadeIcons.Search, "搜索会话", onSearch)
                                 CapsuleAction(VadeIcons.Compose, "新建会话", onNew)
@@ -207,7 +206,7 @@ internal fun MiuixCapsuleWorkspace(
                 }
             }
             Text("Esc · 返回或关闭浮层", color = palette.onSurfaceVariantSummary)
-            TextButton(text = "关闭", onClick = { shortcuts = false }, modifier = Modifier.align(Alignment.End))
+            WorkspaceButton(text = "关闭", onClick = { shortcuts = false }, modifier = Modifier.align(Alignment.End))
         }
     }
 }

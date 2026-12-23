@@ -96,10 +96,10 @@ internal fun SessionFilters(source: RealSessionsSource, refresh: () -> Unit) {
     val view = source.view
     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         if (vade.ui.app.LocalMiuixWorkspace.current) {
-            top.yukonga.miuix.kmp.basic.TabRow(
+            vade.ui.app.WorkspaceTabs(
                 tabs = View.entries.map { it.label }, selectedTabIndex = view.ordinal,
                 onTabSelected = { source.view = View.entries[it] }, modifier = Modifier.weight(1f),
-                minWidth = 52.dp, itemSpacing = 3.dp, height = 40.dp,
+                minWidth = 52.dp,
             )
         } else Row(Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
             View.entries.forEach { filter ->

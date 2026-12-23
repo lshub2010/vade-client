@@ -27,7 +27,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -63,14 +62,14 @@ internal fun MiuixWorkspaceChooser(directory: WorkspaceDirectory) {
     }
     if (!open) return
     OverlayDialog(show = true, title = "工作区", onDismissRequest = { open = false }, renderInRootScaffold = false) {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (index != null) {
                 if (index.choices.isEmpty()) Text("没有可用的工作区")
-                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(index.choices, key = { it.id }) { row ->
                         val current = !showShared && row.id == active?.id
-                        TextButton(text = (if (current) "当前 · " else "") + row.title,
-                            enabled = !current && directory.mayChoose, minHeight = 44.dp,
+                        WorkspaceButton(text = (if (current) "当前 · " else "") + row.title,
+                            enabled = !current && directory.mayChoose,
                             modifier = Modifier.fillMaxWidth().semantics { selected = current },
                             onClick = {
                                 if (directory.state.value === state) scope.launch {
@@ -85,13 +84,19 @@ internal fun MiuixWorkspaceChooser(directory: WorkspaceDirectory) {
                 if (directory.mayChoose) {
                     TextField(value = name, onValueChange = { if (it.length <= 100) name = it },
                         modifier = Modifier.fillMaxWidth().semantics { contentDescription = "新工作区名称" },
-                        label = "新工作区名称", singleLine = true, cornerRadius = 24.dp)
-                    TextButton(text = "创建工作区", minHeight = 44.dp, enabled = validWorkspaceName(name),
+                        label = "新工作区名称", singleLine = true, cornerRadius = 14.dp,
+                        insideMargin = androidx.compose.ui.unit.DpSize(14.dp, 10.dp))
+                    WorkspaceButton(text = "创建工作区", enabled = validWorkspaceName(name),
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = top.yukonga.miuix.kmp.basic.ButtonDefaults.textButtonColorsPrimary(),
                         onClick = { scope.launch { directory.create(name); if (directory.state.value is DirectoryView.Ready) name = "" } })
                 }
-                TextButton(text = "查看共享会话", minHeight = 44.dp, onClick = { directory.setShared(true); open = false })
             } else DirectoryNotice(state) { scope.launch { directory.refresh() } }
-            TextButton(text = "关闭", onClick = { open = false }, minHeight = 44.dp)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (index != null) WorkspaceButton(text = "查看共享会话", modifier = Modifier.weight(1f),
+                    onClick = { directory.setShared(true); open = false })
+                WorkspaceButton(text = "关闭", modifier = Modifier.weight(1f), onClick = { open = false })
+            }
         }
     }
 }
@@ -132,7 +137,7 @@ internal fun MiuixWorkspaceArtifacts(directory: WorkspaceDirectory) {
                 Column(Modifier.heightIn(max = 540.dp).verticalScroll(rememberScrollState())) {
                     doc?.let { WorkspaceDocument(it.content) }
                 }
-                TextButton(text = "返回产物列表", minHeight = 44.dp, onClick = directory::closeDocument)
+                WorkspaceButton(text = "返回产物列表", onClick = directory::closeDocument)
             } else if (ready == null) DirectoryNotice(state) { scope.launch { directory.refresh() } }
             else if (active == null) Text("请先选择工作区")
             else {
@@ -142,7 +147,7 @@ internal fun MiuixWorkspaceArtifacts(directory: WorkspaceDirectory) {
                     ready.loadingProducts -> Text("正在读取产物…")
                     ready.productError -> {
                         Text("无法读取这个工作区的产物")
-                        TextButton(text = "重新读取", onClick = { scope.launch { directory.loadPage(ready.offset) } })
+                        WorkspaceButton(text = "重新读取", onClick = { scope.launch { directory.loadPage(ready.offset) } })
                     }
                     ready.entries.isEmpty() -> Text("这个工作区还没有产物")
                     else -> LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp),
@@ -164,14 +169,14 @@ internal fun MiuixWorkspaceArtifacts(directory: WorkspaceDirectory) {
                         }
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (ready.offset > 0 && !ready.loadingProducts) TextButton(text = "上一页", minHeight = 44.dp,
+                WorkspaceActions {
+                    if (ready.offset > 0 && !ready.loadingProducts) WorkspaceButton(text = "上一页",
                         onClick = { scope.launch { directory.loadPage(ready.offset - WorkspaceDirectory.PAGE_SIZE) } })
-                    if (ready.more && ready.offset < 10000 && !ready.loadingProducts) TextButton(text = "下一页", minHeight = 44.dp,
+                    if (ready.more && ready.offset < 10000 && !ready.loadingProducts) WorkspaceButton(text = "下一页",
                         onClick = { scope.launch { directory.loadPage(ready.offset + WorkspaceDirectory.PAGE_SIZE) } })
                 }
             }
-            TextButton(text = "关闭", onClick = ::dismiss, minHeight = 44.dp)
+            WorkspaceButton(text = "关闭", modifier = Modifier.fillMaxWidth(), onClick = ::dismiss)
         }
     }
 }
@@ -185,5 +190,5 @@ internal fun DirectoryNotice(view: DirectoryView, refresh: () -> Unit) {
         DirectoryView.Failed -> "工作区未确认，请重新读取"
         is DirectoryView.Ready -> return
     })
-    if (view == DirectoryView.Failed) TextButton(text = "重新读取", minHeight = 44.dp, onClick = refresh)
+    if (view == DirectoryView.Failed) WorkspaceButton(text = "重新读取", onClick = refresh)
 }

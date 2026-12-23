@@ -365,7 +365,7 @@ private fun DesktopPolicies(access: PolicyAccess, enabled: Boolean, current: () 
         else -> {
             val sections = model.rows.map { it.group }.distinct()
             val shown = section.takeIf { it in sections } ?: sections.firstOrNull()
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            WorkspaceActions {
                 sections.forEach { item ->
                     vade.ui.ds.components.GlassButton(onClick = { section = item }, enabled = ready && shown != item) {
                         Text(item)

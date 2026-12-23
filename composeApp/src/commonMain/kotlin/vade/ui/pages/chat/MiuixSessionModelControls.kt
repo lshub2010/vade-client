@@ -13,7 +13,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TextButton
+import vade.ui.app.WorkspaceButton
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import vade.ui.app.BackLayer
@@ -98,13 +98,13 @@ internal fun MiuixInferencePicker(settings: WorkspaceInference?, readOnly: Boole
                     val visible = model.entries.filter(filter::matches)
                     Text(if (filter == SessionModelFilter.LongContext) "上下文至少 128k" else model.label,
                         style = MiuixTheme.textStyles.footnote1)
-                    top.yukonga.miuix.kmp.basic.TabRow(
+                    vade.ui.app.WorkspaceTabs(
                         tabs = SessionModelFilter.entries.map { if (it == SessionModelFilter.LongContext) "长文" else it.label },
                         selectedTabIndex = filter.ordinal,
-                        onTabSelected = { filter = SessionModelFilter.entries[it] }, minWidth = 64.dp, height = 40.dp, itemSpacing = 5.dp,
+                        onTabSelected = { filter = SessionModelFilter.entries[it] }, minWidth = 56.dp,
                     )
                     LazyColumn(Modifier.fillMaxWidth().heightIn(max = 264.dp),
-                        verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         item {
                             Choice("跟随 Core 默认模型", model.overrideId == null,
                                 canWrite && model.canSelect(null)) {
@@ -128,7 +128,7 @@ internal fun MiuixInferencePicker(settings: WorkspaceInference?, readOnly: Boole
                 } else if (!choosingModel && settings != null && effort != null && effort.options.isNotEmpty()) {
                     Text("更改从下一回合生效。", style = MiuixTheme.textStyles.footnote1)
                     LazyColumn(Modifier.fillMaxWidth().heightIn(max = 264.dp),
-                        verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         item {
                             Choice("跟随模型默认强度", effort.effort == null, canWrite && effort.effort != null) {
                                 scope.launch { if (settings.selectEffort(null)) dismiss() }
@@ -142,13 +142,13 @@ internal fun MiuixInferencePicker(settings: WorkspaceInference?, readOnly: Boole
                     }
                 }
                 if (choosingModel && settings != null && settings.discoverySupported) {
-                    TextButton(text = "发现上游模型", enabled = !settings.busy,
+                    WorkspaceButton(text = "发现上游模型", enabled = !settings.busy,
                         onClick = { scope.launch { settings.discover() } }, modifier = Modifier.fillMaxWidth())
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (settings != null) TextButton(text = "刷新", enabled = !settings.busy,
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (settings != null) WorkspaceButton(text = "刷新", modifier = Modifier.weight(1f), enabled = !settings.busy,
                         onClick = { scope.launch { settings.refresh() } })
-                    TextButton(text = "关闭", onClick = ::dismiss)
+                    WorkspaceButton(text = "关闭", modifier = Modifier.weight(1f), onClick = ::dismiss)
                 }
             }
         }
@@ -169,7 +169,7 @@ private fun InferenceChip(label: String, value: String?, modifier: Modifier, com
 
 @Composable
 private fun Choice(label: String, current: Boolean, enabled: Boolean, activate: () -> Unit) {
-    TextButton(text = if (current) "当前 · $label" else label, enabled = enabled,
+    WorkspaceButton(text = if (current) "当前 · $label" else label, enabled = enabled,
         modifier = Modifier.fillMaxWidth().miuixKeyboardFocusRing().semantics { selected = current },
-        onClick = activate, minHeight = 44.dp, cornerRadius = 9.dp)
+        onClick = activate)
 }
