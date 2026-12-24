@@ -13,13 +13,15 @@ import vade.android.design.tokens.VadeTokens
 class ControlLayoutTest {
     private val themes = listOf(VadeTokens.light(), VadeTokens.dark())
 
-    @Test fun preferencesFitThreeFourCharacterOptionsAndAllowBiggerTypeToScroll() {
+    @Test fun preferencesFitThreeFourCharacterOptionsAndUseMenuForBiggerType() {
         for (t in themes) {
             // 16dp outer and inner gutters on either side; two gaps and Miuix contour insets.
-            val gutters = t.spacing.space16 * 4 + t.spacing.space4 * 2 + 10.dp
+            val gutters = t.spacing.space16 * 4
+            assertEquals(246.dp, t.segmentStripWidth(3, 60.dp))
+            assertTrue(t.segmentStripWidth(6, 60.dp) > 360.dp)
             for (width in listOf(360.dp, 375.dp)) {
-                assertTrue(t.segmentWidth(15.dp * 4) * 3 + gutters <= width)
-                assertTrue(t.segmentWidth(30.dp * 4) * 3 + gutters > width)
+                assertTrue(t.segmentStripWidth(3, 15.dp * 4) + gutters <= width)
+                assertTrue(t.segmentStripWidth(3, 30.dp * 4) + gutters > width)
             }
             assertEquals(t.metrics.touchTargetMin, t.segmentWidth(0.dp))
             assertEquals(t.metrics.segmentMaxWidth, t.segmentWidth(1000.dp))

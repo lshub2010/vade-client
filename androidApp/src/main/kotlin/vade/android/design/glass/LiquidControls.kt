@@ -25,6 +25,9 @@ import com.kyant.backdrop.catalog.components.LiquidButton
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filterIsInstance
+import androidx.compose.ui.text.style.TextAlign
+import top.yukonga.miuix.kmp.basic.Button
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Text
 import vade.android.design.motion.VadeMotion
 import vade.android.design.tokens.VadeDesign
@@ -77,6 +80,7 @@ fun VadeLiquidButton(
     primary: Boolean = false,
     selected: Boolean? = null,
     destructive: Boolean = false,
+    outlined: Boolean = false,
     content: @Composable RowScope.() -> Unit,
 ) {
     val t = VadeDesign.tokens
@@ -91,9 +95,26 @@ fun VadeLiquidButton(
     )
     val target = modifier.sizeIn(minWidth = t.metrics.touchTargetMin, minHeight = t.metrics.touchTargetMin)
         .then(if (selected != null) Modifier.semantics { this.selected = selected } else Modifier)
+        .then(if (outlined) Modifier.border(t.metrics.strokeHairline, t.colors.border, shape) else Modifier)
         .then(if (enabled && focused) Modifier.border(t.metrics.strokeBold, colors.ink, shape) else Modifier)
     CompositionLocalProvider(LocalContentColor provides colors.ink) {
-        if (tier == VadeGlassTier.Refraction) {
+        if (skin == Skin.Miuix) {
+            Button(
+                onClick = onClick, modifier = target, enabled = enabled, interactionSource = source,
+                minWidth = t.metrics.touchTargetMin, minHeight = t.metrics.touchTargetMin,
+                cornerRadius = t.radii.md,
+                colors = ButtonDefaults.buttonColors(
+                    color = colors.fill, disabledColor = colors.fill,
+                    contentColor = colors.ink, disabledContentColor = colors.ink,
+                ),
+                insideMargin = PaddingValues(horizontal = t.spacing.space12, vertical = t.spacing.space8),
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(t.spacing.space8, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically, content = content,
+                )
+            }
+        } else if (tier == VadeGlassTier.Refraction) {
             LiquidButton(
                 onClick = onClick,
                 backdrop = controlBackdrop(),
@@ -134,12 +155,13 @@ internal fun VadeLiquidTextButton(
     primary: Boolean = false,
     selected: Boolean? = null,
     destructive: Boolean = false,
+    outlined: Boolean = false,
 ) {
     VadeLiquidButton(
         onClick = onClick, modifier = modifier, enabled = enabled, primary = primary,
-        selected = selected, destructive = destructive,
+        selected = selected, destructive = destructive, outlined = outlined,
     ) {
-        Text(text, color = LocalContentColor.current, style = VadeDesign.typography.body)
+        Text(text, color = LocalContentColor.current, textAlign = TextAlign.Center)
     }
 }
 

@@ -39,7 +39,7 @@ internal data class Link(
         Card(Modifier.fillMaxWidth(), cornerRadius = t.radii.lg, insideMargin = PaddingValues(t.metrics.zero)) {
             items.filterNotNull().forEachIndexed { index, link ->
                 if (index > 0) HorizontalDivider(
-                    Modifier.padding(start = t.spacing.space16 + t.metrics.iconMd + t.spacing.space12),
+                    Modifier.padding(start = t.spacing.space16 + t.metrics.iconMd + t.spacing.space8),
                     thickness = t.metrics.strokeHairline, color = t.colors.border)
                 BasicComponent(
                     title = link.title,
@@ -63,7 +63,7 @@ internal data class Link(
     }
 }
 
-/** Use Miuix’s own scrollable selector and selection semantics, including at large font scales. */
+/** Keep one selection across the tab and compact menu layouts. */
 @Composable internal fun <T> Segments(
     items: List<Pair<T, String>>,
     selected: T,

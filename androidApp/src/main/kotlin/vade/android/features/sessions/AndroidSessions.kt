@@ -115,7 +115,7 @@ fun AndroidSessions(
         CompositionLocalProvider(LocalConversations provides memory) {
         SessionListFrame(modifier.fillMaxSize().padding(top = insets.calculateTopPadding())) { stackTime ->
             Row(Modifier.fillMaxWidth().padding(horizontal = gap.space16, vertical = gap.space4),
-                verticalAlignment = Alignment.CenterVertically) {
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(gap.space8)) {
                 VadeSegments(listOf("最近", "分组", "归档"), workspace.tab, Modifier.weight(1f)) {
                     workspace.tab = it
                 }
@@ -305,7 +305,7 @@ private fun SessionEntry(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(t.spacing.space4)) {
                     if (item.pinned) Icon(VadeIcons.Pin, "已置顶", Modifier.size(t.metrics.iconSm), tint = t.colors.textSecondary)
                     if (item.archived) Icon(VadeIcons.Archive, "已归档", Modifier.size(t.metrics.iconSm), tint = t.colors.textSecondary)
-                    Text(title, Modifier.weight(1f), maxLines = if (stackTime) 2 else 1, overflow = TextOverflow.Ellipsis,
+                    Text(title, Modifier.weight(1f).offset(y = -t.metrics.titleLift), maxLines = if (stackTime) 2 else 1, overflow = TextOverflow.Ellipsis,
                         style = t.typography.body, color = t.colors.textPrimary,
                         fontWeight = if (active || locallyUnread || item.unreadCount > 0) FontWeight.SemiBold else FontWeight.Medium)
                     if (!stackTime && item.updatedLabel.isNotBlank()) {
@@ -330,7 +330,7 @@ private fun SessionEntry(
             ) {
                 Text(if (item.unreadCount > 99) "99+" else item.unreadCount.toString(), style = t.typography.caption)
             }
-            VadeAction(VadeIcons.More, "会话操作：$title") { manage(item) }
+            VadeAction(VadeIcons.More, "会话操作：$title", secondary = true) { manage(item) }
         }
         if (!last) HorizontalDivider(Modifier.padding(start = t.spacing.space16), color = t.colors.border, thickness = t.metrics.strokeHairline)
     }

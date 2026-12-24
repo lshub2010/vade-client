@@ -18,6 +18,21 @@ internal data class ComposerTools(
     val scrollTools: Boolean,
 )
 
+private fun VadeTokens.modelNameMinimum(scale: Float) =
+    spacing.space12 * 2 + metrics.iconSm + spacing.space8 + spacing.space32 * scale.coerceAtLeast(1f)
+
+/** Reserve the model label and all fixed buttons before spending spare width on gaps. */
+internal fun VadeTokens.composerGap(width: Dp, fontScale: Float, tools: ComposerTools, stopAndSend: Boolean): Dp {
+    val gaps = 3 + (if (tools.inlineSpeech) 1 else 0) + (if (stopAndSend) 1 else 0)
+    val model = if (tools.showModelName) modelNameMinimum(fontScale) else metrics.touchTargetMin
+    val spare = width - model - metrics.touchTargetMin * gaps
+    return when {
+        spare >= spacing.space8 * gaps -> spacing.space8
+        spare >= spacing.space4 * gaps -> spacing.space4
+        else -> metrics.zero
+    }
+}
+
 /** Measure the *inner* width, not the screen. The send and stop slots never scroll;
  * only tools can scroll on exceptionally small split panes. */
 internal fun VadeTokens.composerTools(
@@ -30,6 +45,6 @@ internal fun VadeTokens.composerTools(
     val inlineSpeech = hasSpeech && remainder >= target + metrics.modelPillMinWidth * scale
     val modelWidth = if (inlineSpeech) remainder - target else remainder
     // Kyant pill padding, chevron and gap plus space for at least a short name.
-    val nameMinimum = spacing.space12 * 2 + metrics.iconSm + spacing.space8 + spacing.space32 * scale
+    val nameMinimum = modelNameMinimum(scale)
     return ComposerTools(inlineSpeech, modelWidth >= nameMinimum, modelWidth < target)
 }

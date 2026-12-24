@@ -199,7 +199,8 @@ internal fun SessionDialogs(
                     }
                 }
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(t.spacing.space12)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(t.spacing.space8)) {
                 VadeLiquidTextButton(text = "取消", enabled = visible && !busy, onClick = ::dismiss,
                     modifier = Modifier.weight(1f))
                 if (deletion) {
