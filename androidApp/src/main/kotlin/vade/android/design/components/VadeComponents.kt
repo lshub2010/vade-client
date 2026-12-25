@@ -1,7 +1,5 @@
 package vade.android.design.components
 
-import androidx.compose.foundation.border
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -13,14 +11,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import top.yukonga.miuix.kmp.basic.Card
-import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Text
 import vade.android.design.glass.VadeLiquidButton
 import vade.android.design.tokens.VadeDesign
@@ -78,23 +73,10 @@ fun VadeAction(
         !enabled || (secondary && !focused) -> t.colors.textSecondary
         else -> t.colors.textPrimary
     }
-    if (secondary) {
-        val outline = if (enabled && focused) {
-            Modifier.border(t.metrics.strokeBold, ink, RoundedCornerShape(t.radii.md))
-        } else Modifier
-        IconButton(
-            onClick = onClick, enabled = enabled,
-            modifier = modifier.onFocusChanged { focused = it.hasFocus }.then(outline)
-                .then(if (selected != null) Modifier.semantics { this.selected = selected } else Modifier),
-            minWidth = t.metrics.touchTargetMin, minHeight = t.metrics.touchTargetMin,
-            cornerRadius = t.radii.md,
-            backgroundColor = if (selected == true) t.colors.accent else Color.Transparent,
-        ) {
-            VadeIcon(icon, label, size = t.metrics.iconMd, tint = ink)
-        }
-    } else {
-        VadeLiquidButton(onClick = onClick, enabled = enabled, selected = selected, modifier = modifier) {
-            VadeIcon(icon, label, size = t.metrics.iconLg, tint = ink)
-        }
+    val focus = if (secondary) Modifier.onFocusChanged { focused = it.hasFocus } else Modifier
+    VadeLiquidButton(
+        onClick = onClick, enabled = enabled, selected = selected, modifier = modifier.then(focus),
+    ) {
+        VadeIcon(icon, label, size = if (secondary) t.metrics.iconMd else t.metrics.iconLg, tint = ink)
     }
 }

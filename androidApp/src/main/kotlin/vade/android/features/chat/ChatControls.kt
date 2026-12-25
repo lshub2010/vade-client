@@ -74,7 +74,6 @@ internal fun ChatDialog(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(t.spacing.space8, Alignment.End),
                 verticalArrangement = Arrangement.spacedBy(t.spacing.space8),
-                itemVerticalAlignment = Alignment.CenterVertically,
             ) { actions() }
         }
     }

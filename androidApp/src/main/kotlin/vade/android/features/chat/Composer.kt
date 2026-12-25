@@ -251,9 +251,7 @@ internal fun ChatComposer(
                         Column(Modifier.fillMaxWidth().padding(horizontal = t.spacing.space12)) {
                             Text(review.name, style = t.typography.caption, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(review.prompt, style = t.typography.caption, color = t.colors.textSecondary)
-                            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(t.spacing.space8)) {
+                            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
                                 val canAct = ready && !switching && checking == 0
                                 ChatButton("切换模型", enabled = canAct) { showModels = true }
                                 if (review.asFileAllowed || review.canResume) ChatButton(review.button, enabled = canAct) {
@@ -342,10 +340,9 @@ internal fun ChatComposer(
                 maxWidth - t.spacing.space24 * (scale - 1f).coerceAtLeast(0f)
             val tools = t.composerTools(room, scale,
                 hasSpeech = speech != null, stopAndSend = streaming && showSend)
-            val arrangement = Arrangement.spacedBy(t.composerGap(room, scale, tools, streaming && showSend))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = arrangement, verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 val strip = if (tools.scrollTools) Modifier.horizontalScroll(rememberScrollState()) else Modifier
-                Row(Modifier.weight(1f).then(strip), horizontalArrangement = arrangement, verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.weight(1f).then(strip), verticalAlignment = Alignment.CenterVertically) {
                     AttachmentMenu(chat, connection, ready && !editing && !awaitingInput && checking == 0) { checking = it }
                     val name = model?.displayName?.ifBlank { null } ?: selection?.id ?: "模型"
                     val pill = if (tools.scrollTools) Modifier.size(t.metrics.touchTargetMin) else Modifier.weight(1f)

@@ -44,23 +44,4 @@ class AdaptiveLayoutTest {
         assertTrue(t.composerTools(fiveTargets - 1.dp, 1f, false, true).scrollTools)
         assertEquals(ComposerTools(false, true, false), t.composerTools(288.dp, 1.45f, false, true))
     }
-
-    @Test fun toolbarSpendsOnlySpareWidthOnGaps() {
-        fun gap(width: Int, streaming: Boolean = true, scale: Float = 1f, speech: Boolean = false) =
-            t.composerGap(width.dp, scale, t.composerTools(width.dp, scale, speech, streaming), streaming)
-        assertEquals(0.dp, gap(240))
-        assertEquals(4.dp, gap(256))
-        assertEquals(0.dp, gap(272)) // The model name becomes visible at this width.
-        assertEquals(8.dp, gap(304))
-        assertEquals(0.dp, gap(288, scale = 1.45f))
-        assertEquals(8.dp, gap(360, streaming = false, speech = true))
-        for (width in 192..480) for (scale in listOf(1f, 1.3f, 2f)) {
-            for (streaming in listOf(false, true)) {
-                val tools = t.composerTools(width.dp, scale, true, streaming)
-                val slots = 4 + (if (streaming) 1 else 0) + (if (tools.inlineSpeech) 1 else 0)
-                val gap = t.composerGap(width.dp, scale, tools, streaming)
-                if (!tools.scrollTools) assertTrue(t.metrics.touchTargetMin * slots + gap * (slots - 1) <= width.dp)
-            }
-        }
-    }
 }

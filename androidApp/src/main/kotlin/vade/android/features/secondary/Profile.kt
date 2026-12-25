@@ -149,17 +149,17 @@ import androidx.compose.ui.platform.LocalView
             Section("已连接")
             TransportLabel(connection.transport)
             connection.endpoint?.let { Text(it) }
-            VadeLiquidButton(modifier = Modifier.fillMaxWidth(), enabled = ready, selected = switching, onClick = { switching = !switching; code = ""; connection.clearNotice() }) {
+            VadeLiquidButton(enabled = ready, selected = switching, onClick = { switching = !switching; code = ""; connection.clearNotice() }) {
                 Text(if (switching) "取消切换" else "切换内核")
             }
             if (switching) Hint("新配对成功后将尝试撤销旧会话。配对失败不影响现有连接。")
         }
     }
     if (connection.connected || connection.canRetryStored || connection.endpoint != null)
-        VadeLiquidButton(modifier = Modifier.fillMaxWidth(), enabled = ready, onClick = { disconnect = true }) { Text("断开并移除配对", color = VadeDesign.colors.textPrimary) }
+        VadeLiquidButton(enabled = ready, onClick = { disconnect = true }) { Text("断开并移除配对", color = VadeDesign.colors.textPrimary) }
     if (!connection.connected || switching) {
         if (!connection.connected && (connection.canRetryStored || connection.endpoint != null))
-            VadeLiquidButton(modifier = Modifier.fillMaxWidth(), enabled = ready, onClick = { connection.retry() }) { Text("使用已有凭据重连") }
+            VadeLiquidButton(enabled = ready, onClick = { connection.retry() }) { Text("使用已有凭据重连") }
         Panel {
             Section("配对设备")
             Hint("在内核生成一次性配对码。服务器地址不包含协议、端口或路径。")

@@ -1,8 +1,6 @@
 package vade.android.features.chat
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
@@ -10,10 +8,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -28,7 +23,6 @@ import top.yukonga.miuix.kmp.basic.Checkbox
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.RadioButton
 import top.yukonga.miuix.kmp.basic.Text
-import vade.android.design.glass.VadeLiquidTextButton
 import vade.android.design.glass.vadeLiquidField
 import vade.android.design.tokens.VadeDesign
 import vade.ui.chat.*
@@ -123,106 +117,23 @@ internal fun InputRequest(chat: ChatState, input: PendingInput, ready: Boolean, 
 internal fun ToolGroup(chat: ChatState, calls: List<ToolCall>, collapse: Boolean, canApprove: Boolean) {
     val t = VadeDesign.tokens
     val failed = calls.any { it.isError }
-    val pending = calls.any { it.state == ToolRunState.PendingApproval && chat.approvalOutcome(it.id) == ApprovalOutcome.Pending }
-    val pinned = pending || calls.any { it.isHighRisk }
+    val pinned = calls.any { it.isHighRisk }
     var open by remember { mutableStateOf(!collapse) }
-    ToolCard(pending) {
-        if (calls.size > 1 && !failed && !pinned) {
-            Row(Modifier.fillMaxWidth().heightIn(min = t.metrics.touchTargetMin).clickable { open = !open },
-                verticalAlignment = Alignment.CenterVertically) {
-                Icon(VadeIcons.PageTool, null, Modifier.size(t.metrics.iconSm))
-                Text("${calls.size} 次工具调用", Modifier.weight(1f).padding(start = t.spacing.space8), style = t.typography.caption)
-                if (calls.any { it.state == ToolRunState.Running }) Text("运行中", style = t.typography.caption)
-                Icon(if (open) VadeIcons.ChevronDown else VadeIcons.ChevronRight, null)
+    Card(cornerRadius = t.radii.lg, colors = CardDefaults.defaultColors(color = t.colors.surface)) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = t.spacing.space12)) {
+            if (calls.size > 1 && !failed && !pinned) {
+                Row(Modifier.fillMaxWidth().heightIn(min = t.metrics.touchTargetMin).clickable { open = !open },
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Icon(VadeIcons.PageTool, null, Modifier.size(t.metrics.iconSm))
+                    Text("${calls.size} 次工具调用", Modifier.weight(1f).padding(start = t.spacing.space8), style = t.typography.caption)
+                    if (calls.any { it.state == ToolRunState.Running }) Text("运行中", style = t.typography.caption)
+                    Icon(if (open) VadeIcons.ChevronDown else VadeIcons.ChevronRight, null)
+                }
+            }
+            if (open || calls.size == 1 || failed || pinned) calls.forEach { call ->
+                key(call.id) { ToolRow(chat, call, collapse, canApprove) }
             }
         }
-        if (open || calls.size == 1 || failed || pinned) calls.forEach { call ->
-            key(call.id) { ToolRow(chat, call, collapse, canApprove) }
-        }
-    }
-}
-
-@Composable
-internal fun ToolCard(pending: Boolean, content: @Composable ColumnScope.() -> Unit) {
-    val t = VadeDesign.tokens
-    val elevation = if (pending) Modifier.padding(vertical = t.spacing.space4)
-        .shadow(t.spacing.space4, RoundedCornerShape(t.radii.lg), clip = false) else Modifier
-    Card(
-        modifier = elevation, cornerRadius = t.radii.lg,
-        colors = CardDefaults.defaultColors(color = if (pending) t.colors.surfaceElevated else t.colors.surface),
-    ) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = if (pending) t.spacing.space16 else t.spacing.space12),
-            content = content)
-    }
-}
-
-@Composable
-internal fun ApprovalDetails(tool: String, risk: String, deadlineUtc: String, args: String) {
-    val t = VadeDesign.tokens
-    Text(tool, style = t.typography.subtitle)
-    val riskLabel = when (risk) {
-        "high" -> "高风险"
-        "medium" -> "中风险"
-        "low" -> "低风险"
-        else -> "风险：$risk"
-    }
-    Text(riskLabel, style = t.typography.section,
-        color = if (risk == "high") t.colors.danger else t.colors.textSecondary)
-    Text("截止（UTC）  $deadlineUtc", style = t.typography.caption, color = t.colors.textSecondary)
-    Column(Modifier.fillMaxWidth().background(t.colors.background, RoundedCornerShape(t.radii.md))
-        .padding(t.spacing.space12), verticalArrangement = Arrangement.spacedBy(t.spacing.space4)) {
-        Text("完整参数", style = t.typography.caption, color = t.colors.textSecondary)
-        Text(args, style = t.typography.body)
-    }
-}
-
-@Composable
-internal fun ApprovalButtons(expanded: Boolean, deny: () -> Unit, approve: () -> Unit) {
-    val t = VadeDesign.tokens
-    val allow = "仅允许一次"
-    val density = LocalDensity.current
-    val measurer = rememberTextMeasurer()
-    val labelWidth = remember(measurer, density, t.typography.body) {
-        with(density) { measurer.measure(allow, style = t.typography.body, softWrap = false).size.width.toDp() }
-    }
-    val gap = Arrangement.spacedBy(t.spacing.space8)
-    BoxWithConstraints(Modifier.fillMaxWidth().padding(bottom = t.spacing.space16)) {
-        val minButtonWidth = maxOf(t.metrics.touchTargetMin, labelWidth + t.spacing.space12 * 2)
-        if (maxWidth >= minButtonWidth * 2 + t.spacing.space8) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = gap, verticalAlignment = Alignment.CenterVertically) {
-                VadeLiquidTextButton("拒绝", deny, Modifier.weight(1f), outlined = true)
-                VadeLiquidTextButton(allow, approve, Modifier.weight(1f), enabled = expanded, primary = true)
-            }
-        } else {
-            Column(verticalArrangement = gap) {
-                VadeLiquidTextButton("拒绝", deny, Modifier.fillMaxWidth(), outlined = true)
-                VadeLiquidTextButton(allow, approve, Modifier.fillMaxWidth(), enabled = expanded, primary = true)
-            }
-        }
-    }
-}
-
-@Composable
-internal fun ToolHeader(
-    title: String, status: String, approval: Boolean, pending: Boolean, seconds: Int?,
-    error: Boolean, expanded: Boolean, collapsible: Boolean, toggle: () -> Unit,
-) {
-    val t = VadeDesign.tokens
-    Row(Modifier.fillMaxWidth().heightIn(min = t.metrics.touchTargetMin)
-        .semantics { stateDescription = if (expanded) "已展开" else "已折叠" }
-        .clickable(enabled = collapsible, onClick = toggle),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(t.spacing.space8)) {
-        Icon(if (approval) VadeIcons.Pending else VadeIcons.PageTool, null, Modifier.size(t.metrics.iconSm))
-        Text(title, Modifier.weight(1f), style = t.typography.body, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(status, modifier = Modifier.semantics {
-            if (pending || error) liveRegion = LiveRegionMode.Assertive
-        }, color = when {
-            error -> t.colors.danger
-            pending -> t.colors.warning
-            else -> t.colors.textSecondary
-        }, style = t.typography.caption)
-        if (pending && seconds != null) Text("${seconds} 秒", style = t.typography.caption, color = t.colors.textSecondary)
-        if (collapsible) Icon(if (expanded) VadeIcons.ChevronDown else VadeIcons.ChevronRight, null)
     }
 }
 
@@ -249,24 +160,29 @@ private fun ToolRow(chat: ChatState, call: ToolCall, collapse: Boolean, canAppro
         call.state == ToolRunState.Running -> "运行中"
         else -> "状态未知"
     }
-    ToolHeader(
-        title = if (pending && review != null) "请求执行" else call.name, status = status,
-        approval = approval, pending = pending, seconds = seconds,
-        error = call.isError || outcome == ApprovalOutcome.Denied,
-        expanded = expanded, collapsible = collapsible, toggle = { expanded = !expanded },
-    )
+    Row(Modifier.fillMaxWidth().heightIn(min = t.metrics.touchTargetMin).semantics { stateDescription = if (expanded) "已展开" else "已折叠" }.clickable(enabled = collapsible) { expanded = !expanded },
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(t.spacing.space8)) {
+        Icon(if (approval) VadeIcons.Pending else VadeIcons.PageTool, null, Modifier.size(t.metrics.iconSm))
+        Text(call.name, Modifier.weight(1f), style = t.typography.body, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(status, modifier = Modifier.semantics {
+            if (pending || call.isError) liveRegion = LiveRegionMode.Assertive
+        }, color = when {
+            call.isError || outcome == ApprovalOutcome.Denied -> t.colors.danger
+            pending -> t.colors.warning
+            else -> t.colors.textSecondary
+        }, style = t.typography.caption)
+        if (collapsible) Icon(if (expanded) VadeIcons.ChevronDown else VadeIcons.ChevronRight, null)
+    }
     if (expanded) {
         SelectionContainer {
             Column(Modifier.padding(bottom = t.spacing.space12), verticalArrangement = Arrangement.spacedBy(t.spacing.space8)) {
+                if (approval) Text("请求执行：" + (review?.tool ?: call.name), style = t.typography.subtitle)
                 if (review != null) {
-                    ApprovalDetails(review.tool, review.risk, review.deadlineUtc, review.args.toString())
-                } else if (approval) {
-                    Text("请求执行：${call.name}", style = t.typography.subtitle)
+                    Text("风险：" + review.risk + " · 截止（UTC）：" + review.deadlineUtc, style = t.typography.caption)
+                    Text("完整参数：" + review.args, style = t.typography.body)
                 }
-                if (review?.risk != call.risk) {
-                    Text("风险：${call.risk}", color = if (call.isHighRisk) t.colors.danger else t.colors.textSecondary,
-                        style = t.typography.caption)
-                }
+                Text("风险：${call.risk}", color = if (call.isHighRisk) t.colors.danger else t.colors.textSecondary,
+                    style = t.typography.caption)
                 toolMetaRows(call, chat.batchSize(call.batchId)).forEach { row ->
                     Text("${row.label}  ${row.value}", style = t.typography.caption, color = t.colors.textSecondary)
                 }
@@ -277,16 +193,21 @@ private fun ToolRow(chat: ChatState, call: ToolCall, collapse: Boolean, canAppro
         }
     }
     if (pending) {
+        seconds?.let {
+            top.yukonga.miuix.kmp.basic.LinearProgressIndicator(
+                progress = { (it / 60f).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
+            Text("剩余 $it 秒", style = t.typography.caption)
+        }
         if (chat.approvalInFlight(id)) {
             Text("已提交，等待服务端确认", style = t.typography.caption)
         } else if (!canApprove || review == null || !chat.canDecideApproval(id)) {
             Text("此连接无法审批，请在有审批权限的设备上处理。", Modifier.padding(vertical = t.spacing.space12),
                 color = t.colors.textSecondary, style = t.typography.caption)
         } else {
-            ApprovalButtons(expanded,
-                deny = { chat.decideApproval(id, Decision.Deny, review) },
-                approve = { chat.decideApproval(id, Decision.Approve, review) },
-            )
+            Row(Modifier.fillMaxWidth().padding(bottom = t.spacing.space12), horizontalArrangement = Arrangement.spacedBy(t.spacing.space8, Alignment.End)) {
+                ChatButton("拒绝") { chat.decideApproval(id, Decision.Deny, review) }
+                ChatButton("仅允许一次", enabled = expanded, primary = true) { chat.decideApproval(id, Decision.Approve, review) }
+            }
         }
     }
 }

@@ -17,7 +17,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import top.yukonga.miuix.kmp.basic.SnackbarHost
 import top.yukonga.miuix.kmp.basic.SnackbarHostState
@@ -399,7 +398,7 @@ private fun ApprovalBanner(
                 openSession(row.sessionId)
             }
         },
-        modifier = Modifier.fillMaxWidth().padding(horizontal = spacing.space16, vertical = spacing.space4),
+        modifier = Modifier.padding(horizontal = spacing.space16, vertical = spacing.space4),
     )
 }
 

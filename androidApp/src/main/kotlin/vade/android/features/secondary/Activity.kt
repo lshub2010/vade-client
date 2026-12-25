@@ -220,8 +220,7 @@ internal fun elapsedLabel(ms: Long): String {
         val t = VadeDesign.tokens
         val stacked = t.metrics.stackMetadata(maxWidth, LocalDensity.current.fontScale)
         Column(verticalArrangement = Arrangement.spacedBy(t.spacing.space8)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(t.spacing.space8)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f)) { Section("后台任务") }
                 if (sessionId != null && !stacked) TaskScope(onlyCurrent) { onlyCurrent = it }
                 VadeAction(VadeIcons.Refresh, "刷新任务") { refresh++ }
@@ -328,7 +327,8 @@ private fun TaskScope(onlyCurrent: Boolean, select: (Boolean) -> Unit) {
     val scopes = listOf("全部会话", "当前会话")
     var expanded by remember { mutableStateOf(false) }
     Box {
-        VadeLiquidButton(selected = expanded, onClick = { expanded = true }) {
+        VadeLiquidButton(modifier = Modifier.heightIn(min = t.metrics.choiceMinHeight),
+            selected = expanded, onClick = { expanded = true }) {
             Text(scopes[if (onlyCurrent) 1 else 0], style = t.typography.body)
             vade.ui.icon.VadeIcon(VadeIcons.ChevronDown, null, size = t.metrics.iconSm, tint = if (expanded) t.colors.onAccent else t.colors.accent)
         }
@@ -478,8 +478,9 @@ private fun TaskScope(onlyCurrent: Boolean, select: (Boolean) -> Unit) {
     Panel {
         Section("日志 · 最近 200 行")
         Actions {
-            VadeLiquidTextButton("跟随新日志", selected = follow, onClick = { follow = !follow })
-            VadeLiquidTextButton("刷新", onClick = { refresh() })
+            VadeLiquidTextButton("跟随新日志", selected = follow, onClick = { follow = !follow },
+                modifier = Modifier.heightIn(min = VadeDesign.metrics.choiceMinHeight))
+            VadeLiquidButton(onClick = { refresh() }) { Text("刷新") }
         }
         if (problem == null && window == null) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (window?.truncated == true) Hint("部分日志已截断或过期。")
@@ -520,7 +521,7 @@ internal fun remainingSeconds(expires: Long, now: Long): Long {
             if (!granted) Hint("当前连接仅可查看，请在获授权的原生设备上处理。")
             else Hint("请在会话内核对完整工具、风险和参数后决定。")
             if (openSession != null && seconds > 0) VadeLiquidTextButton(
-                text = if (granted) "前往会话审阅" else "查看会话", modifier = Modifier.fillMaxWidth(),
+                text = if (granted) "前往会话审阅" else "查看会话",
                 onClick = {
                     if (row in client.approvalNotices.value && !row.expired(System.currentTimeMillis()))
                         openSession(row.sessionId)

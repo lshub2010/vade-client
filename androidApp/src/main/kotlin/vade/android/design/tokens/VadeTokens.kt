@@ -303,8 +303,6 @@ data class VadeMetrics(
     val touchTargetMin: Dp = 48.dp,
     /** 分段选择器外轨包含 Miuix 的上下内边距。 */
     val segmentTrackHeight: Dp = 64.dp,
-    val segmentInset: Dp = 5.dp,
-    val titleLift: Dp = 1.dp,
     val segmentMaxWidth: Dp = 240.dp,
     val choiceMinHeight: Dp = 56.dp,
     val switchTrackHeight: Dp = 34.dp,

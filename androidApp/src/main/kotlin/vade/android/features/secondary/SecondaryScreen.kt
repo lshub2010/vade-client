@@ -274,13 +274,11 @@ fun SecondaryScreen(
         Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(gap),
         verticalArrangement = Arrangement.spacedBy(gap),
-        itemVerticalAlignment = Alignment.CenterVertically,
     ) { content() }
 }
 
 @Composable internal fun FilterStrip(content: @Composable RowScope.() -> Unit) {
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup(),
-        verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(VadeDesign.spacing.space8), content = content)
 }
 
@@ -453,8 +451,7 @@ internal fun <T> AdminResult<T>.valueOrThrow(): T = when (this) {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(t.spacing.space16)) {
             Text(message, modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
                 style = t.typography.body)
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(t.spacing.space8)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(t.spacing.space12)) {
                 VadeLiquidTextButton(text = if (decline == null) "取消" else "拒绝", onClick = {
                     if (visible) { visible = false; decline?.invoke() }
                 }, enabled = visible,

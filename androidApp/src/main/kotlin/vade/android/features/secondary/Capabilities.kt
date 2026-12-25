@@ -12,7 +12,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import vade.android.design.glass.VadeLiquidTextButton
-import vade.android.design.components.VadeSegments
+import vade.android.design.components.VadeChoice
 import vade.android.design.tokens.VadeDesign
 import vade.android.design.glass.VadeLiquidButton
 import vade.android.design.components.VadeAction
@@ -102,8 +102,8 @@ internal fun modelSourceLabel(source: ModelSource): String = when (source) {
             cursorBrush = SolidColor(VadeDesign.colors.accent), singleLine = true)
         VadeAction(VadeIcons.Refresh, "刷新模型", enabled = !op.working) { revision++ }
     }
-    VadeSegments(ModelFilter.entries.map { it.label }, filter.ordinal) {
-        filter = ModelFilter.entries[it]
+    FilterStrip {
+        ModelFilter.entries.forEach { option -> VadeChoice(option.label, filter == option) { filter = option } }
     }
     Remote(discover to revision, fetch = {
         if (discover) try {
@@ -259,8 +259,8 @@ private fun SkillDifference(diff: String) {
         VadeLiquidButton(enabled = !op.working, onClick = { refresh++ }) { Text("刷新", color = VadeDesign.colors.textPrimary) }
     }
     if (name == null) {
-        if (!pendingOnly) VadeSegments(SkillFilter.entries.map { it.label }, filter.ordinal) {
-            filter = SkillFilter.entries[it]
+        if (!pendingOnly) FilterStrip {
+            for (choice in SkillFilter.entries) VadeChoice(choice.label, filter == choice) { filter = choice }
         }
         TextField(search, { search = it }, label = "搜索技能", singleLine = true, modifier = Modifier.fillMaxWidth().editorSurface(),
             colors = editorColors(),
@@ -428,18 +428,6 @@ private val memoryLayers = listOf(null to "全部", "global" to "全局", "sessi
 private val memoryStates = listOf(null to "常规", "staging" to "暂存", "active" to "生效",
     "archived" to "归档", "superseded" to "已替代")
 
-private val memoryPeriods = listOf(
-    0 to "不限时间", 1 to "近 1 天", 7 to "近 7 天", 30 to "近 30 天", 90 to "近 90 天", -1 to "自定义日期（UTC）",
-)
-
-@Composable
-internal fun MemoryFilters(status: String?, days: Int, changeStatus: (String?) -> Unit, changeDays: (Int) -> Unit) {
-    Hint("状态")
-    Segments(memoryStates, status, changeStatus)
-    Hint("时间范围")
-    Segments(memoryPeriods, days, changeDays)
-}
-
 @Composable internal fun Memories(admin: AdminApi, go: (Destination) -> Unit, current: () -> Boolean) {
     val inspector = admin.memoryInspection
     var showCapacity by remember { mutableStateOf(false) }
@@ -496,8 +484,7 @@ internal fun MemoryFilters(status: String?, days: Int, changeStatus: (String?) -
     }
     BackHandler(selected != null && !op.working) { selected = null }
     Panel {
-        Row(verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(VadeDesign.spacing.space8)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
             TextField(search, { search = it }, label = "搜索记忆", singleLine = true,
                 enabled = !op.working, modifier = Modifier.weight(1f).editorSurface(),
                 colors = editorColors(),
@@ -507,36 +494,37 @@ internal fun MemoryFilters(status: String?, days: Int, changeStatus: (String?) -
             VadeAction(VadeIcons.Search, "查询记忆", enabled = !op.working) { applyFilters(query) }
         }
         Segments(memoryLayers, query.layer) { if (!op.working) applyFilters(query.copy(layer = it)) }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(VadeDesign.spacing.space8)) {
-            VadeLiquidTextButton(modifier = Modifier.weight(1f), selected = filters, text = if (filters) "收起筛选" else "更多筛选",
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            VadeLiquidTextButton(selected = filters, text = if (filters) "收起筛选" else "更多筛选",
                 enabled = !op.working, onClick = { filters = !filters })
-            VadeLiquidTextButton("重置", modifier = Modifier.weight(1f), enabled = !op.working, onClick = {
+            Spacer(Modifier.weight(1f))
+            VadeLiquidButton(enabled = !op.working, onClick = {
                 search = ""; namespace = ""; since = ""; until = ""; filters = false; days = 0; reset(MemoryQuery(limit = MEMORY_PAGE_SIZE))
-            })
+            }) { Text("重置", color = VadeDesign.colors.textPrimary) }
         }
         if (filters) {
             TextField(namespace, { namespace = it }, label = "命名空间（可选）",
                 singleLine = true, enabled = !op.working, modifier = Modifier.fillMaxWidth().editorSurface(),
                 colors = editorColors(),
                 cursorBrush = SolidColor(VadeDesign.colors.accent))
-            MemoryFilters(query.status, days,
-                changeStatus = { if (!op.working) applyFilters(query.copy(status = it)) },
-                changeDays = {
-                    if (!op.working) {
-                        days = it
-                        if (it != -1) applyFilters(query)
-                    }
-                },
-            )
+            FilterStrip {
+                for ((value, label) in memoryStates)
+                    VadeChoice(label, query.status == value) { if (!op.working) applyFilters(query.copy(status = value)) }
+            }
+            FilterStrip {
+                for (n in listOf(0, 1, 7, 30, 90)) VadeChoice(if (n == 0) "不限时间" else "近 $n 天", days == n) {
+                    if (!op.working) { days = n; applyFilters(query) }
+                }
+            }
+            VadeChoice("自定义日期（UTC）", selected = days == -1, enabled = !op.working,
+                onClick = { days = -1 })
             if (days == -1) {
                 TextField(since, { since = it }, label = "从 YYYY-MM-DD 起", singleLine = true,
                     enabled = !op.working, modifier = Modifier.fillMaxWidth().editorSurface(), colors = editorColors())
                 TextField(until, { until = it }, label = "至 YYYY-MM-DD 止（含当天）", singleLine = true,
                     enabled = !op.working, modifier = Modifier.fillMaxWidth().editorSurface(), colors = editorColors())
             }
-            VadeLiquidTextButton("应用筛选", modifier = Modifier.fillMaxWidth(), primary = true, enabled = !op.working,
-                onClick = { applyFilters(query); if (filterError == null) filters = false })
+            VadeLiquidButton(primary = true, enabled = !op.working, onClick = { applyFilters(query); if (filterError == null) filters = false }) { Text("应用筛选", color = VadeDesign.colors.onAccent) }
         }
     }
     filterError?.let { Hint(it) }

@@ -73,9 +73,7 @@ fun VadeTheme(
 
     MiuixTheme(
         controller = controller,
-        textStyles = remember(tokens.typography) {
-            defaultTextStyles(main = tokens.typography.body, button = tokens.typography.body)
-        },
+        textStyles = remember { defaultTextStyles() },
     ) {
         val c = tokens.colors
         val scheme = remember(tokens) {

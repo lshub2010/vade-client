@@ -107,7 +107,7 @@ internal fun Header(
                 if (title != null) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            title, Modifier.weight(1f, fill = false).offset(y = -t.metrics.titleLift).then(titleMotion), color = t.colors.textPrimary,
+                            title, Modifier.weight(1f, fill = false).then(titleMotion), color = t.colors.textPrimary,
                             style = t.typography.subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                         if (onList != null) {
