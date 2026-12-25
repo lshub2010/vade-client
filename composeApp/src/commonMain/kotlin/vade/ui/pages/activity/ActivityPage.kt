@@ -81,11 +81,13 @@ fun ActivityPage(
 ) {
     val colors = VadeDesign.colors
     val state by source.activities.collectAsState()
+    val workspace = vade.ui.app.LocalMiuixWorkspace.current
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val active = LocalWindowInfo.current.isWindowFocused
     var retryIndex by remember(source) { mutableStateOf(0) }
     var view by remember(source) { mutableStateOf(source.lastView) }
+    var statusFilter by remember(source, view) { mutableStateOf<ActivityStatus?>(null) }
     var expanded by remember(source, view) { mutableStateOf<String?>(null) }
     var message by remember(source, view, active) { mutableStateOf<String?>(null) }
     var cancelling by remember(source, view, active) { mutableStateOf(false) }
@@ -130,11 +132,13 @@ fun ActivityPage(
         val index = page?.entries?.indexOfFirst { it.id == jump.id } ?: -1
         if (index >= 0 && page?.grant?.let(source::isCurrent) == true) {
             message = null
+            statusFilter = null
             expanded = jump.id
             withFrameNanos { }
             if (notices.jump === jump && source.isCurrent(page.grant)) {
-                // This real, non-demo page has a filters row and summary before the tasks.
-                listState.scrollToItem(2 + index)
+                // A notice always targets an unfiltered recent page. Account for the workspace status tabs.
+                val firstTask = 2 + (if (workspace) 1 else 0) + page.runs.size
+                listState.scrollToItem(firstTask + index)
             }
         } else {
             message = "这条任务不在最近 50 条中，或重读失败。请在全部任务中核对。"
@@ -213,6 +217,16 @@ fun ActivityPage(
                         total = current.entries.size + current.runs.size,
                         refresh = if (!source.isFake) retry else null)
                 }
+                if (workspace && current.entries.isNotEmpty()) item(key = "status-filter") {
+                    val statuses = ActivityStatus.entries
+                    vade.ui.app.WorkspaceTabs(
+                        tabs = listOf("全部") + statuses.map { it.label() },
+                        selectedTabIndex = statusFilter?.let { it.ordinal + 1 } ?: 0,
+                        onTabSelected = { statusFilter = statuses.getOrNull(it - 1); expanded = null },
+                        minWidth = 66.dp)
+                }
+                val matching = current.entries.filter { statusFilter == null || it.status == statusFilter }
+                if (matching.isEmpty() && current.entries.isNotEmpty()) item { PageText("本页没有匹配的任务。") }
                 items(current.runs, key = { "run:" + it.run.runId }, contentType = { "run" }) { run ->
                     val id = "run:" + run.run.runId
                     ActivityRunCard(source, run, active && id in visibleIds, expanded == id) {
@@ -220,7 +234,7 @@ fun ActivityPage(
                     }
                 }
                 items(
-                    items = current.entries,
+                    items = matching,
                     key = { "task:" + it.id },
                     contentType = { "activity-row" },
                 ) { entry ->
@@ -259,6 +273,38 @@ fun ActivityPage(
 /** 顶部汇总：每个状态一枚药丸，数量为 0 的不画（0 不是信息，是噪音）。 */
 @Composable
 private fun ActivitySummary(view: ActivityView, counts: Map<ActivityStatus, Int>, total: Int, refresh: (() -> Unit)?) {
+    if (vade.ui.app.LocalMiuixWorkspace.current) {
+        val palette = top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
+        val labels = listOf("本页记录" to total) + ActivityStatus.entries.mapNotNull {
+            val count = counts[it] ?: 0
+            if (count > 0) it.label() to count else null
+        }
+        androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val minCell = 96.dp * androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceAtLeast(1f)
+            val columns = ((maxWidth + 8.dp) / (minCell + 8.dp)).toInt().coerceIn(1, labels.size)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                labels.chunked(columns).forEachIndexed { row, group ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        group.forEachIndexed { index, (label, count) ->
+                            top.yukonga.miuix.kmp.basic.Card(
+                                modifier = Modifier.weight(1f),
+                                colors = top.yukonga.miuix.kmp.basic.CardDefaults.defaultColors(
+                                    color = palette.surface, contentColor = palette.onSurface),
+                                insideMargin = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                            ) {
+                                PageText(label, style = VadeDesign.typography.caption)
+                                top.yukonga.miuix.kmp.basic.Text(count.toString(),
+                                    style = top.yukonga.miuix.kmp.theme.MiuixTheme.textStyles.title2,
+                                    color = if (row == 0 && index == 0) palette.primary else palette.onSurface)
+                            }
+                        }
+                    }
+                }
+                if (refresh != null) PageTextButton("刷新活动", refresh, Modifier.align(Alignment.End))
+            }
+        }
+        return
+    }
     Row(
         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = VadeDesign.spacing.space4),
         horizontalArrangement = Arrangement.spacedBy(VadeDesign.spacing.space8),
@@ -381,8 +427,16 @@ private fun ActivityRow(
                         color = colors.danger,
                     )
                 }
-                if (visible && source.views) TaskControls(source, entry, cancelling, confirm)
-                if (entry.logAvailable) ActivityLog(source, entry, visible)
+                if ((visible && source.views) || entry.logAvailable) {
+                    val controls: @Composable () -> Unit = {
+                        if (visible && source.views) TaskControls(source, entry, cancelling, confirm)
+                        if (entry.logAvailable) ActivityLog(source, entry, visible)
+                    }
+                    if (vade.ui.app.LocalMiuixWorkspace.current) {
+                        Column(Modifier.fillMaxWidth().padding(top = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)) { controls() }
+                    } else controls()
+                }
                 if (entry.steps.isNotEmpty()) {
                     PageText(
                         text = "步骤",

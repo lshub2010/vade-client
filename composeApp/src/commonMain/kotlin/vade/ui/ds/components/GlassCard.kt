@@ -10,6 +10,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Shape
+import top.yukonga.miuix.kmp.basic.Card
+import vade.ui.app.LocalMiuixWorkspace
 import vade.ui.ds.motion.pressScale
 import vade.ui.ds.tokens.VadeDesign
 
@@ -37,6 +39,13 @@ fun GlassCard(
     contentPadding: PaddingValues = PaddingValues(VadeDesign.spacing.space16),
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    if (LocalMiuixWorkspace.current) {
+        Card(
+            modifier = modifier, insideMargin = contentPadding, onClick = onClick.takeIf { enabled },
+            showIndication = true, content = content,
+        )
+        return
+    }
     val interaction = remember { MutableInteractionSource() }
     val clickable = if (onClick != null) {
         Modifier.clickable(

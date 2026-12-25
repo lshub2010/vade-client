@@ -37,3 +37,18 @@ internal fun AnnounceBrowserReady() {
         document.documentElement?.setAttribute("data-ready", "true")
     }
 }
+
+/** Read both flags: OS enforcement may change while the effective solid preference stays true. */
+@Composable
+internal fun rememberRailTransparency(): vade.ui.app.RailTransparency {
+    fun button() = document.getElementById("contrast") as? org.w3c.dom.HTMLButtonElement
+    fun snapshot() = (button()?.getAttribute("aria-pressed") == "true") to (button()?.disabled != false)
+    var flags by remember { mutableStateOf(snapshot()) }
+    DisposableEffect(Unit) {
+        val refresh: (Event) -> Unit = { flags = snapshot() }
+        document.addEventListener("vade-glass-change", refresh)
+        flags = snapshot()
+        onDispose { document.removeEventListener("vade-glass-change", refresh) }
+    }
+    return vade.ui.app.RailTransparency(flags.first, flags.second) { button()?.takeUnless { it.disabled }?.click() }
+}

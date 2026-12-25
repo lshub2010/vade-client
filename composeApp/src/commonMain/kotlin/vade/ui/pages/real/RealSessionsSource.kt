@@ -281,13 +281,13 @@ class RealSessionsSource internal constructor(
     }
 
     /** Route by the id minted for this request, not by newest title, timestamp or isDraft. */
-    internal suspend fun createAndResolve(): String? = lock.withLock {
+    internal suspend fun createAndResolve(workspaceOrigin: Boolean = false): String? = lock.withLock {
         if (ended) return@withLock null
         try {
             val client = link.client()
             val token = owner(client)
             if (token.readOnly.value) return@withLock null
-            val id = link.real.createSession()
+            val id = link.real.createSession(workspaceOrigin)
             if (!current(token)) return@withLock null
             view = View.Recent
             if (id.isNotBlank()) {

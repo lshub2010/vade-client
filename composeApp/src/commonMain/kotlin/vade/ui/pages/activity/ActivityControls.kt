@@ -20,7 +20,20 @@ import vade.ui.subagent.*
 internal val LocalActivitySession = staticCompositionLocalOf<(suspend (ActivitySource, ActivityGrant, String) -> Boolean)?> { null }
 
 @Composable
+internal fun ActivityActions(content: @Composable () -> Unit) {
+    if (vade.ui.app.LocalMiuixWorkspace.current) vade.ui.app.WorkspaceActions(content = content)
+    else Row(Modifier.horizontalScroll(rememberScrollState())) { content() }
+}
+
+@Composable
 internal fun ActivityFilters(current: ActivityView, change: (ActivityView) -> Unit) {
+    if (vade.ui.app.LocalMiuixWorkspace.current) {
+        vade.ui.app.WorkspaceTabs(
+            tabs = ActivityView.entries.map { it.label }, selectedTabIndex = current.ordinal,
+            onTabSelected = { change(ActivityView.entries[it]) }, minWidth = 92.dp,
+        )
+        return
+    }
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
         for (view in ActivityView.entries) {
@@ -60,7 +73,7 @@ internal fun ActivityLinks(source: ActivitySource, grant: ActivityGrant?, parent
                 finally { busy = false }
             }
         }
-        Row(Modifier.horizontalScroll(rememberScrollState())) {
+        ActivityActions {
             if (!parent.isNullOrBlank()) PageTextButton("打开所属会话", { open(parent) }, enabled = !busy)
             if (!child.isNullOrBlank() && child != parent)
                 PageTextButton("打开子会话", { open(child) }, enabled = !busy)
@@ -89,6 +102,9 @@ internal fun TaskControls(
         hint.code?.let { PageText("错误码 $it", style = VadeDesign.typography.caption, color = VadeDesign.colors.danger) }
     }
     if (!entry.cancellable) return
+    if (entry.acceptsMessages && vade.ui.app.LocalMiuixWorkspace.current) {
+        key(entry.grant, entry.id, entry.childSessionId, entry.startedAt) { TaskMessage(source, entry) }
+    }
     var request by remember(entry.grant, entry.id, entry.title, entry.startedAt) { mutableStateOf<CancelTask?>(null) }
     var stale by remember(entry.grant, entry.id) { mutableStateOf(false) }
     val pending = request
@@ -99,7 +115,7 @@ internal fun TaskControls(
         }, enabled = !cancelling, dangerous = true)
     } else {
         PageText(pending.question, style = VadeDesign.typography.caption, color = VadeDesign.colors.danger)
-        Row(Modifier.horizontalScroll(rememberScrollState())) {
+        ActivityActions {
             PageTextButton("继续执行", { request = null })
             PageTextButton("确认取消任务", {
                 request = null
@@ -196,7 +212,7 @@ internal fun RecentVisibility(source: ActivitySource, page: ActivityState.Loaded
             else {
                 PageText("在当前工作区隐藏这 ${page.entries.size} 条？Core 记录、任务日志和审计均会保留。",
                     style = type.caption)
-                Row(Modifier.horizontalScroll(rememberScrollState())) {
+                ActivityActions {
                     PageTextButton("保留记录", { review = false })
                     PageTextButton("确认隐藏", {
                         review = false
@@ -208,5 +224,42 @@ internal fun RecentVisibility(source: ActivitySource, page: ActivityState.Loaded
         if (page.hiddenCount > 0) {
             PageTextButton("恢复显示已隐藏的 ${page.hiddenCount} 条", { scope.launch { source.restoreRecent(page) } })
         }
+    }
+}
+
+/** Task messages target a reviewed child. RFC-0012 runs remain read-only. */
+@Composable
+private fun TaskMessage(source: ActivitySource, entry: ActivityEntry) {
+    var open by remember { mutableStateOf(false) }
+    var draft by remember { mutableStateOf("") }
+    var sending by remember { mutableStateOf(false) }
+    var notice by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    if (!open) {
+        PageTextButton("给子代理发消息", { open = true })
+        return
+    }
+    PageText("发送到「${entry.title}」的子会话，作为新回合排队。", style = VadeDesign.typography.caption)
+    top.yukonga.miuix.kmp.basic.TextField(
+        value = draft, onValueChange = { if (it.length <= 2000) draft = it },
+        label = "补充说明", enabled = !sending, maxLines = 4, modifier = Modifier.fillMaxWidth(),
+    )
+    notice?.let { PageText(it, style = VadeDesign.typography.caption) }
+    ActivityActions {
+        PageTextButton("收起", { open = false }, enabled = !sending)
+        PageTextButton(if (sending) "发送中" else "发送到子会话", {
+            if (!sending && draft.isNotBlank()) {
+                val message = draft
+                sending = true
+                notice = null
+                scope.launch {
+                    try {
+                        val result = source.sendToChild(entry, message)
+                        notice = result?.label ?: "任务或连接已变更，请重新核对。"
+                        if (result == ChildDelivery.Queued) draft = ""
+                    } finally { sending = false }
+                }
+            }
+        }, enabled = !sending && draft.isNotBlank())
     }
 }

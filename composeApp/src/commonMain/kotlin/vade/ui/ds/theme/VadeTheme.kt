@@ -3,6 +3,8 @@ package vade.ui.ds.theme
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.ui.graphics.Color
 import vade.ui.app.LocalWorkspaceMode
+import vade.ui.app.LocalMiuixWorkspace
+import vade.ui.app.LocalMiuixAppearance
 import vade.ui.platform.VadeFonts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -45,15 +47,16 @@ import vade.ui.ds.tokens.withSkin
  */
 @Composable
 fun VadeTheme(
-    darkTheme: Boolean = LocalAppearance.current?.dark(isSystemInDarkTheme()) ?: isSystemInDarkTheme(),
+    darkTheme: Boolean = preferredVadeDarkTheme(),
     dynamicColor: Boolean = false,
     appearance: AppearanceState? = LocalAppearance.current,
     content: @Composable () -> Unit,
 ) {
     val workspace = LocalWorkspaceMode.current != null
-    val skin = appearance?.skin ?: Skin.Glass
+    val stock = LocalMiuixWorkspace.current
+    val skin = if (stock) Skin.Miuix else appearance?.skin ?: Skin.Glass
     val defaults = remember(skin, darkTheme) { VadeTokens.of(darkTheme).withSkin(skin) }
-    val lightPalette = remember(workspace, skin) {
+    val lightPalette = if (stock) null else remember(workspace, skin) {
         val base = VadeColors.light()
         val palette = if (!workspace) base else base.copy(
             background = Color(0xFFF6F7F9), surfaceElevated = Color(0xFFF0F2F6),
@@ -63,7 +66,7 @@ fun VadeTheme(
         )
         VadeTokens.light().copy(colors = palette).withSkin(skin).colors
     }
-    val darkPalette = remember(workspace, skin) {
+    val darkPalette = if (stock) null else remember(workspace, skin) {
         val base = VadeColors.dark()
         val palette = if (!workspace) base else base.copy(
             background = Color(0xFF0E1014), surface = Color(0xFF181B21),
@@ -75,12 +78,16 @@ fun VadeTheme(
     }
     val base = if (darkTheme) darkPalette else lightPalette
 
-    // 两条路径共用一套 MiuixTheme 调用：dynamicColor 只切换 colorSchemeMode。
-    val controller = remember(darkTheme, dynamicColor, workspace, skin) {
+    val controller = if (stock) {
+        remember(darkTheme) {
+            // Do not provide colors, a seed, or a Monet mode: read the library defaults unmodified.
+            ThemeController(colorSchemeMode = if (darkTheme) ColorSchemeMode.Dark else ColorSchemeMode.Light)
+        }
+    } else remember(darkTheme, dynamicColor, workspace, skin) {
         ThemeController(
             colorSchemeMode = if (dynamicColor) ColorSchemeMode.MonetSystem else ColorSchemeMode.System,
-            lightColors = lightPalette.toMiuixColors(dark = false),
-            darkColors = darkPalette.toMiuixColors(dark = true),
+            lightColors = requireNotNull(lightPalette).toMiuixColors(dark = false),
+            darkColors = requireNotNull(darkPalette).toMiuixColors(dark = true),
             isDark = darkTheme,
         )
     }
@@ -114,8 +121,15 @@ fun VadeTheme(
         // dynamicColor 打开时，miuix 可能已经把强调色换成了 Monet 色；Vade 令牌要跟着走，
         // 否则玻璃按钮和它内部的 miuix 文本会各说各话。静态模式直接用字面量，零推导。
         val miuixColors = MiuixTheme.colorScheme
-        val derived = remember(miuixColors, base) { base.derivedFrom(miuixColors) }
-        val effective = if (dynamicColor) derived else base
+        val effective = if (stock) {
+            // Only status colors without Miuix counterparts stay product semantics.
+            // Construct from the live roles: Miuix mutates one Colors instance on mode changes.
+            (if (darkTheme) VadeColors.dark() else VadeColors.light()).derivedFrom(miuixColors)
+        } else {
+            val legacy = requireNotNull(base)
+            val derived = remember(miuixColors, legacy) { legacy.derivedFrom(miuixColors) }
+            if (dynamicColor) derived else legacy
+        }
         val typography = remember(fontGeneration, defaults) {
             val styles = defaults.typography
             if (fontGeneration == 0) styles else styles.copy(
@@ -143,6 +157,12 @@ fun VadeTheme(
             content()
         }
     }
+}
+
+@Composable
+private fun preferredVadeDarkTheme(): Boolean {
+    val systemDark = isSystemInDarkTheme()
+    return LocalMiuixAppearance.current?.dark(systemDark) ?: LocalAppearance.current?.dark(systemDark) ?: systemDark
 }
 
 /**

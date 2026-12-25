@@ -9,6 +9,8 @@
 
 This repository is the **client**: one Compose Multiplatform UI shared by Android, desktop (JVM) and Web (wasmJs). The protocol core, contracts and design docs live in **[lshub2010/Vade](https://github.com/lshub2010/Vade)**. The client contains no model of its own — **it must connect to a core**.
 
+Desktop and Web now open the [Miuix workspace](docs/miuix-workspace-preview.md) by default. Live Web pairing requires a top-level, same-origin HTTPS page.
+
 > [!WARNING]
 > **Alpha software.** Features are incomplete, and the protocol, data formats and UI behaviour may change between releases. Do not use it in production, and do not store important data that cannot be recovered. Back up before upgrading.
 

@@ -91,6 +91,8 @@ fun SkillsPage(
 ) {
     val colors = VadeDesign.colors
     val state by source.skills.collectAsState()
+    val workspace = vade.ui.app.LocalMiuixWorkspace.current
+    var query by remember(source) { mutableStateOf("") }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     var busy by remember(source) { mutableStateOf<Set<String>>(emptySet()) }
@@ -184,15 +186,15 @@ fun SkillsPage(
 
         if (access != null && (state is SkillsState.Empty || state is SkillsState.Loaded)) {
             item(key = "manage", contentType = "manage") {
-                Column {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     PageText(access.target, style = VadeDesign.typography.micro, color = colors.textSecondary)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    vade.ui.app.WorkspaceActions {
                         PageTextButton("导入技能", { importing = true }, enabled = busy.isEmpty())
                         PageTextButton(if (pendingOnly) "全部" else "待审", { pendingOnly = !pendingOnly })
                         PageTextButton("刷新", { scope.launch { refresh() } }, enabled = busy.isEmpty())
+                        if (archives != null && !readOnly) PageTextButton("导入本地 ZIP",
+                            { archiveEntry = null; archive = true }, enabled = busy.isEmpty())
                     }
-                    if (archives != null && !readOnly) PageTextButton("导入本地 ZIP",
-                        { archiveEntry = null; archive = true }, enabled = busy.isEmpty())
                 }
             }
         }
@@ -269,9 +271,15 @@ fun SkillsPage(
                         if (unavailable > 0) PagePill(text = "不可用 $unavailable", tone = PageTone.Warning)
                     }
                 }
-                val visible = current.skills.filter { !pendingOnly || it.awaitingReview }
+                if (workspace) item(key = "skill-search") {
+                    vade.ui.pages.PageSearchField(query, { query = it }, "按技能名称或说明搜索")
+                }
+                val visible = current.skills.filter {
+                    (!pendingOnly || it.awaitingReview) && (it.title.contains(query.trim(), true) ||
+                        it.description.contains(query.trim(), true) || it.id.contains(query.trim(), true))
+                }
                     .sortedByDescending { it.awaitingReview }
-                if (visible.isEmpty()) item { PageText("暂无待审提案。") }
+                if (visible.isEmpty()) item { PageText(if (query.isBlank()) "暂无待审提案。" else "未找到匹配的技能。") }
                 items(visible, contentType = { "skill" }) { skill ->
                     PageListCard {
                         SkillRow(
@@ -289,7 +297,7 @@ fun SkillsPage(
                         )
                         if (archives?.eligible(skill) == true && !readOnly)
                             PageTextButton("若为本地 ZIP，单独复核", { archiveEntry = skill; archive = true },
-                                enabled = busy.isEmpty())
+                                modifier = Modifier.padding(start = 32.dp, top = 8.dp), enabled = busy.isEmpty())
                     }
                 }
                 item(key = "tail", contentType = "tail") {
@@ -332,14 +340,17 @@ private fun SkillRow(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     PageText(
                         text = skill.title,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                         style = VadeDesign.typography.body.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.onSurface,
                         maxLines = 1,
                     )
                     Spacer(Modifier.width(VadeDesign.spacing.space8))
-                    if (skill.awaitingReview && skill.status != SkillStatus.Pending)
+                    if (skill.awaitingReview && skill.status != SkillStatus.Pending) {
                         PagePill(text = "待审核", tone = PageTone.Info)
+                        Spacer(Modifier.width(4.dp))
+                    }
                     PagePill(text = skill.status.label(), tone = skill.status.tone())
                 }
                 val meta = buildString {
@@ -394,7 +405,7 @@ private fun SkillRow(
         }
         if (onOpen != null) PageTextButton(
             if (skill.awaitingReview) "审核 r${skill.revision}" else "查看详情",
-            onOpen, enabled = !busy,
+            onOpen, enabled = !busy, modifier = Modifier.padding(start = 32.dp, top = 8.dp),
         )
         if (busy) {
             PageText(

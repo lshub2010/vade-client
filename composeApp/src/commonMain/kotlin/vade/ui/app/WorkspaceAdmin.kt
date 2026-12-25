@@ -30,7 +30,8 @@ internal fun AdminSecret(label: String, value: String, enabled: Boolean, change:
 
 @Composable
 internal fun AdminButton(label: String, enabled: Boolean, click: () -> Unit) {
-    GlassButton(onClick = click, enabled = enabled, modifier = Modifier.fillMaxWidth()) { Text(label) }
+    if (LocalMiuixWorkspace.current) WorkspaceButton(label, click, Modifier.fillMaxWidth(), enabled)
+    else GlassButton(onClick = click, enabled = enabled, modifier = Modifier.fillMaxWidth()) { Text(label) }
 }
 
 @Composable

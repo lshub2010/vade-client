@@ -1,8 +1,15 @@
 package vade.ui
 
+import vade.ui.pages.chat.WorkspaceDocuments
+
+import androidx.compose.foundation.isSystemInDarkTheme
+import vade.ui.app.MiuixAppearance
+import vade.ui.ds.theme.AppearanceState
+
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import vade.ui.app.LocalDesktopConsolePane
 import vade.ui.app.LocalCloseDesktopConsole
@@ -10,6 +17,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.FrameWindowScope
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
@@ -40,7 +48,8 @@ import java.awt.GraphicsEnvironment
  *                                  Normal launch follows the system when available.
  *   --verify-install               check the packaged providers and link envelope offline, then exit
  *   --vade-open <uri>              isolated external session/settings hint; no other flags
- *   --demo                         use a labelled, isolated fixture instead of pairing
+ *   --demo                        use a labelled, isolated fixture instead of pairing
+ *   --legacy-workspace            use the previous manual docking layout
  *   --gallery                      w2-icons: the IconGallery grid (every VadeIcons vector on
  *                                  the §2 dark canvas) instead of the app shell. `--light`
  *                                  flips it to the §2 light canvas. Screenshot-only branch.
@@ -85,18 +94,19 @@ fun main(args: Array<String>) {
     val gallery = args.has("--gallery")
     val galleryLight = args.has("--light")
 
+    val miuixWorkspace = !gallery && !args.has("--legacy-workspace")
+    val reduceTransparency = args.has("--reduce-transparency")
+
     application {
-        Window(
-            onCloseRequest = ::exitApplication,
-            title = WINDOW_TITLE,
-            icon = remember { BitmapPainter(DesktopBrand.image.toComposeImageBitmap()) },
-            state = rememberWindowState(width = width.dp, height = height.dp),
-        ) {
+        val icon = remember { BitmapPainter(DesktopBrand.image.toComposeImageBitmap()) }
+        val state = rememberWindowState(width = width.dp, height = height.dp)
+        val previewAppearance = if (miuixWorkspace) remember {
+            MiuixAppearance(AppearanceState(vade.ui.app.SkinPreferenceBackend),
+                if (dark) VadeThemeMode.Dark else VadeThemeMode.FollowSystem)
+        } else null
+        val windowBody: @Composable FrameWindowScope.(Boolean) -> Unit = { useOpaqueUi ->
             if (gallery) {
-                // w2-icons: the icon vocabulary page. Colours are the documented §2 tokens
-                // (dark 0x0E0E10/0xEDEDF0/0x9A9AA3, light 0xF7F7F8/0x17171A/0x6B6B73) — the
-                // gallery is a shape-verification page, not a product surface, so it reads
-                // no theme. See shots/w2-icons/RESULT.md.
+                // The established icon validation branch is independent of the preview shell/theme.
                 IconGallery(
                     tint = if (galleryLight) Color(0xFF17171A) else Color(0xFFEDEDF0),
                     labelColor = if (galleryLight) Color(0xFF6B6B73) else Color(0xFF9A9AA3),
@@ -105,26 +115,23 @@ fun main(args: Array<String>) {
             } else DesktopMotionProvider {
                 WorkspaceHost(
                     browser = false,
-                    reduceTransparency = args.has("--reduce-transparency"),
-                    picker = remember(window) { DesktopWorkspacePicker(window) },
-                    imageDownloader = remember(window) { DesktopStoredImages(window) },
+                    reduceTransparency = useOpaqueUi,
+                    miuixWorkspace = miuixWorkspace,
+                    miuixAppearance = previewAppearance,
+                    picker = if (demo) null else remember(window) { DesktopWorkspacePicker(window) },
+                    imageDownloader = if (demo) null else remember(window) { DesktopStoredImages(window) },
                     bell = remember(window) { DesktopWorkspaceBell(window) },
                 ) {
                     ConnectionGate(
                         demo = demo,
                         desktopLaunch = if (navigation == null) ::rawSourceStrings else null,
                         navigation = navigation,
-                        deviceVault = remember { desktopDeviceVault() },
-                        admin = remember { DesktopWorkspaceAdmin() },
+                        deviceVault = if (demo) null else remember { desktopDeviceVault() },
+                        admin = if (demo) null else remember { DesktopWorkspaceAdmin() },
                         diagnosticSave = remember(window) { DesktopDiagnosticSave(window) },
+                        allowLegacyAdmin = !miuixWorkspace,
                     ) { sources ->
-                        val consoleScope = rememberCoroutineScope()
-                        val localConsole = remember(sources) { DesktopLocalConsole(consoleScope) }
-                        DisposableEffect(localConsole) { onDispose { localConsole.stop(clear = true) } }
-                        CompositionLocalProvider(
-                            LocalDesktopConsolePane provides { DesktopLocalConsolePane(localConsole) },
-                            LocalCloseDesktopConsole provides { localConsole.stop(clear = true) },
-                        ) {
+                        val workspaceBody: @Composable () -> Unit = {
                             VadeApp(
                                 initialDest = dest,
                                 navigation = navigation,
@@ -133,8 +140,33 @@ fun main(args: Array<String>) {
                                 realSources = sources,
                             )
                         }
+                        val consoleScope = rememberCoroutineScope()
+                        val localConsole = remember(sources) { DesktopLocalConsole(consoleScope) }
+                        DisposableEffect(localConsole) { onDispose { localConsole.stop(clear = true) } }
+                        CompositionLocalProvider(
+                            LocalDesktopConsolePane provides { DesktopLocalConsolePane(localConsole) },
+                            LocalCloseDesktopConsole provides { localConsole.stop(clear = true) },
+                        ) {
+                            if (miuixWorkspace) WorkspaceDocuments(content = workspaceBody)
+                            else workspaceBody()
+                        }
                     }
                 }
+            }
+        }
+        if (miuixWorkspace) {
+            VadeDesktopWindow(
+                onCloseRequest = ::exitApplication,
+                title = WINDOW_TITLE,
+                forceDark = previewAppearance?.dark(isSystemInDarkTheme()),
+                reduceTransparency = reduceTransparency,
+                icon = icon,
+                state = state,
+                content = windowBody,
+            )
+        } else {
+            Window(onCloseRequest = ::exitApplication, title = WINDOW_TITLE, icon = icon, state = state) {
+                windowBody(reduceTransparency)
             }
         }
     }

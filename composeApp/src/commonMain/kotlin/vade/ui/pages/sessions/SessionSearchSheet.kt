@@ -133,7 +133,21 @@ internal fun SearchEntrySheet(
         val colors = VadeDesign.colors
         val focus = remember { FocusRequester() }
         LaunchedEffect(visible) { if (visible) focus.requestFocus() }
-        BasicTextField(
+        if (vade.ui.app.LocalMiuixWorkspace.current) {
+            top.yukonga.miuix.kmp.basic.InputField(
+                query = query, onQueryChange = { query = it.take(SEARCH_MAX_CHARS + 1) },
+                expanded = true, onExpandedChange = { if (!it) onDismiss() },
+                onSearch = {
+                    matches?.hits?.firstOrNull()?.session?.id?.let(rows::get)?.let { first ->
+                        onDismiss()
+                        onOpen(first)
+                    }
+                },
+                label = "搜索标题或消息内容",
+                modifier = Modifier.fillMaxWidth().focusRequester(focus)
+                    .semantics { contentDescription = "输入会话标题或消息内容" },
+            )
+        } else BasicTextField(
             value = query, singleLine = true, onValueChange = { query = it.take(SEARCH_MAX_CHARS + 1) },
             textStyle = VadeDesign.typography.body.copy(color = colors.onSurface),
             cursorBrush = SolidColor(colors.primary),

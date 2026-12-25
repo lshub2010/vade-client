@@ -11,12 +11,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import vade.ui.pages.profile.PreferenceBackend
+import vade.ui.pages.profile.VadeThemeMode
 import androidx.compose.runtime.remember
 import vade.ui.ds.theme.AppearanceState
 import vade.ui.ds.theme.LocalAppearance
@@ -28,16 +30,19 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.PathFillType
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import top.yukonga.miuix.kmp.basic.SmallTopAppBar
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.theme.LocalContentColor
 import vade.ui.data.BlobHttpChannel
 import vade.ui.ds.components.GlassButton
 import vade.ui.ds.components.GlassSurface
@@ -51,6 +56,28 @@ internal enum class WorkspaceMode { Desktop, Browser }
 internal val LocalRequestComposerFocus = staticCompositionLocalOf<((String) -> Boolean)?> { null }
 internal val LocalComposerImeGuard = staticCompositionLocalOf<(@Composable () -> Unit)?> { null }
 internal val LocalWorkspaceMode = staticCompositionLocalOf<WorkspaceMode?> { null }
+internal val LocalMiuixWorkspace = staticCompositionLocalOf { false }
+internal val LocalMiuixAppearance = staticCompositionLocalOf<MiuixAppearance?> { null }
+
+/** Shared by Miuix shell, connection and workbench. A launch override never writes preferences. */
+@Stable
+internal class MiuixAppearance(
+    val preferences: AppearanceState,
+    initialMode: VadeThemeMode = VadeThemeMode.FollowSystem,
+) {
+    private var launchMode by mutableStateOf(initialMode.takeUnless { it == VadeThemeMode.FollowSystem })
+    val mode: VadeThemeMode get() = launchMode ?: preferences.theme
+    fun choose(mode: VadeThemeMode) {
+        launchMode = null
+        preferences.chooseTheme(mode)
+    }
+    fun dark(systemDark: Boolean): Boolean = when (mode) {
+        VadeThemeMode.FollowSystem -> systemDark
+        VadeThemeMode.Light -> false
+        VadeThemeMode.Dark -> true
+    }
+}
+
 internal val LocalReduceTransparency = staticCompositionLocalOf { false }
 
 // The bundled Web font has no U+2318 glyph. Keep the symbol on native hosts.
@@ -67,12 +94,21 @@ internal fun WorkspaceHost(
     imageDownloader: WorkspaceImageDownloader? = null,
     bell: WorkspaceBell? = null,
     composerImeGuard: (@Composable () -> Unit)? = null,
+    miuixWorkspace: Boolean = false,
+    miuixAppearance: MiuixAppearance? = null,
     content: @Composable () -> Unit,
 ) {
+    val appearance = if (miuixWorkspace && miuixAppearance != null) miuixAppearance.preferences
+        else remember { AppearanceState(SkinPreferenceBackend) }
+    val previewAppearance = if (miuixWorkspace) {
+        miuixAppearance ?: remember(appearance) { MiuixAppearance(appearance) }
+    } else null
     CompositionLocalProvider(
-        LocalAppearance provides remember { AppearanceState(SkinPreferenceBackend) },
+        LocalAppearance provides appearance,
+        LocalMiuixAppearance provides previewAppearance,
         LocalWorkspaceMode provides if (browser) WorkspaceMode.Browser else WorkspaceMode.Desktop,
         LocalReduceTransparency provides reduceTransparency,
+        LocalMiuixWorkspace provides miuixWorkspace,
         LocalWorkspacePicker provides picker,
         LocalBrowserUploads provides browserUploads,
         LocalWorkspaceImageDownloader provides imageDownloader,
@@ -177,21 +213,20 @@ internal fun WorkspaceBackdrop() {
     }
 }
 
-/** A single bent ribbon with a detached endpoint. Draw in logical coordinates at every scale. */
+// Same even-odd outline as Android drawable-v26/vade_agent_foreground.xml.
+// Omit the launcher's adaptive-mask padding when displaying the glyph in a toolbar.
+private const val WorkspaceMarkPath = "M0,52 H136 L249,257 L375,68 C405,23 446,0 496,0 C545,0 582,24 607,70 L739,313 C750,333 756,354 756,376 C756,446 704,504 638,504 H476 C455,504 445,512 437,528 L424,553 H680 C700,553 707,563 697,579 L677,610 C669,623 660,628 644,628 H433 C412,628 401,636 393,652 L382,673 H694 C716,673 722,684 711,701 L689,736 C680,751 667,760 646,760 H176 C94.262,760 28,693.738 28,612 V468 C28,423 62,386 108,386 C166,386 177,424 258,424 H576 V459 L666,385 L576,311 V346 H387 L450,249 H566 L495,119 L353,338 C328,376 291,390 250,390 C206,390 174,368 153,329 Z M116,490 H204 C261,490 307,530 307,586 C307,642 261,682 204,682 H180 C144.654,682 116,653.346 116,618 Z"
+
 @Composable
 internal fun WorkspaceMark(size: Dp) {
-    val colors = VadeDesign.colors
+    val ink = if (VadeDesign.colors.background.luminance() < .5f) Color.White else Color.Black
+    val glyph = remember {
+        PathParser().parsePathString(WorkspaceMarkPath).toPath().apply { fillType = PathFillType.EvenOdd }
+    }
     Canvas(Modifier.size(size)) {
-        val u = this.size.width / 40f
-        val stroke = Stroke(width = 5.6f * u, cap = StrokeCap.Round)
-        val path = Path().apply {
-            moveTo(5f * u, 10f * u)
-            lineTo(16.5f * u, 31f * u)
-            cubicTo(18f * u, 34f * u, 21f * u, 34f * u, 23f * u, 30f * u)
-            lineTo(30f * u, 17f * u)
+        scale(this.size.minDimension / 760f, pivot = Offset.Zero) {
+            drawPath(glyph, ink)
         }
-        drawPath(path, colors.primary, style = stroke)
-        drawCircle(colors.primary, 3.2f * u, Offset(34.5f * u, 8.5f * u))
     }
 }
 
@@ -200,6 +235,13 @@ internal fun WorkspaceTopBar(
     title: String, subtitle: String?, navigationIcon: (@Composable () -> Unit)?,
     actions: @Composable RowScope.() -> Unit, modifier: Modifier,
 ) {
+    if (LocalMiuixWorkspace.current) {
+        SmallTopAppBar(
+            title = title, subtitle = subtitle.orEmpty(), modifier = modifier.fillMaxWidth(),
+            navigationIcon = { navigationIcon?.invoke() }, actions = actions,
+        )
+        return
+    }
     val colors = VadeDesign.colors
     GlassSurface(
         modifier = modifier.fillMaxWidth(),
@@ -231,6 +273,10 @@ internal fun WorkspaceTopBar(
 
 @Composable
 internal fun CommandPill(onClick: () -> Unit) {
+    if (LocalMiuixWorkspace.current) {
+        WorkspaceButton(text = "搜索会话", onClick = onClick)
+        return
+    }
     val colors = VadeDesign.colors
     Row(
         Modifier.height(40.dp).clip(CircleShape)
@@ -268,7 +314,11 @@ internal fun WorkspaceEmpty(
             Spacer(Modifier.height(24.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 GlassButton(onClick = { onNew?.invoke() }, enabled = onNew != null) {
-                    VadeIcon(VadeIcons.Plus, null, size = 17.dp, tint = if (onNew == null) colors.textDisabled else colors.onPrimary)
+                    VadeIcon(
+                        VadeIcons.Plus, null, size = 17.dp,
+                        tint = if (LocalMiuixWorkspace.current) LocalContentColor.current
+                            else if (onNew == null) colors.textDisabled else colors.onPrimary,
+                    )
                     Text("新建会话", style = VadeDesign.typography.body)
                 }
                 CommandPill(onSearch)
@@ -283,14 +333,28 @@ internal fun WorkspaceWelcome(form: @Composable () -> Unit) {
     val colors = VadeDesign.colors
     val desktop = LocalWorkspaceMode.current == WorkspaceMode.Desktop
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        val wide = desktop && maxWidth >= 900.dp
+        val redesigned = LocalMiuixWorkspace.current
+        val wide = (desktop || redesigned) && maxWidth >= 900.dp
         val margin = if (maxWidth >= 496.dp) 24.dp else 12.dp
         Row(
             Modifier.widthIn(max = if (wide) 1008.dp else 516.dp).fillMaxWidth()
                 .verticalScroll(rememberScrollState()).padding(margin),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (wide) {
+            if (wide && redesigned) {
+                top.yukonga.miuix.kmp.basic.Card(modifier = Modifier.weight(1f).padding(end = 30.dp)) {
+                    Box(Modifier.fillMaxWidth().height(360.dp)) {
+                        VadeHorizon(Modifier.matchParentSize())
+                        Column(Modifier.padding(28.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                            WorkspaceMark(48.dp)
+                            Text("Vade", style = VadeDesign.typography.display)
+                            Text("打开你的工作区", style = VadeDesign.typography.title)
+                            Text(if (desktop) "使用配对码或设备密钥连接 Core。" else "从 Core 终端获取一次性配对码。",
+                                style = VadeDesign.typography.body)
+                        }
+                    }
+                }
+            } else if (wide) {
                 Column(Modifier.weight(1f).padding(end = 56.dp)) {
                     WorkspaceMark(68.dp)
                     Spacer(Modifier.height(24.dp))
@@ -314,7 +378,7 @@ internal fun WorkspaceWelcome(form: @Composable () -> Unit) {
                 if (wide) Modifier.width(448.dp) else Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                if (desktop && !wide) {
+                if ((desktop || redesigned) && !wide) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         WorkspaceMark(32.dp)
                         Text("Vade · 偕行", style = VadeDesign.typography.subtitle, color = colors.onSurface)

@@ -169,13 +169,18 @@ fun VadeApp(
     realSources: RealSources? = null,
     navigation: NavigationRequest? = null,
 ) {
+    val miuix = LocalMiuixWorkspace.current
+    val previewAppearance = LocalMiuixAppearance.current
     // CLI overrides are per launch, not persistent writes. Keep the tree and its stores mounted.
     val appearance = LocalAppearance.current ?: remember { AppearanceState(SkinPreferenceBackend) }
     var launchTheme by remember { mutableStateOf(initialThemeMode.takeUnless { it == VadeThemeMode.FollowSystem }) }
-    val themeMode = launchTheme ?: appearance.theme
+    val themeMode = previewAppearance?.mode ?: launchTheme ?: appearance.theme
     val changeTheme: (VadeThemeMode) -> Unit = {
-        launchTheme = null
-        appearance.chooseTheme(it)
+        if (previewAppearance != null) previewAppearance.choose(it)
+        else {
+            launchTheme = null
+            appearance.chooseTheme(it)
+        }
     }
     var dynamicColorOn by remember { mutableStateOf(dynamicColor) }
     val systemDark = isSystemInDarkTheme()
@@ -189,7 +194,10 @@ fun VadeApp(
         // 内部状态永远 remember 一次（哪怕外部注入了 navState）：条件调用 remember 会让
         // 组合规则随参数漂移，这里用「先建后选」避免。
         val internalState = remember {
-            AppNavState(initialTab = initialDest, panelOpen = initialPanelOpen)
+            AppNavState(
+                initialTab = if (miuix && !miuixDestinationAllowed(initialDest)) 0 else initialDest,
+                panelOpen = initialPanelOpen && !miuix,
+            )
         }
         val state = navState ?: internalState
         val backStack = remember { AppBackStack() }
@@ -205,6 +213,11 @@ fun VadeApp(
         val source: SessionsSource = sessionsSource ?: realSources?.sessions ?: fixtureSource
         val sessionsState by source.sessions.collectAsState()
         val scope = rememberCoroutineScope()
+        // The scoped rail waits for the authenticated directory before composing any
+        // list. Do not rely on a list's first read to start the paired transport.
+        if (miuix && realSources != null) LaunchedEffect(realSources.session) {
+            realSources.session.connect()
+        }
 
         // 第 12 棒 · 会话连接可用性：真源订阅 `RealSessionState`，夹具路径恒为 true。
         //
@@ -229,6 +242,32 @@ fun VadeApp(
         val realList = (source as? RealSessionsSource)?.takeIf { source === realSources?.sessions }
         val catalog by (realList?.catalog ?: source.sessions).collectAsState()
         val owner = client?.catalogOwner?.collectAsState()?.value
+        val workspaceDemo = realSources == null && source.isFake
+        val directory = if (miuix) rememberWorkspaceDirectory(client, owner, source.takeIf { workspaceDemo }) else null
+        val directoryState = directory?.state?.collectAsState()?.value
+        val directoryReady = directoryState as? DirectoryView.Ready
+        val activeWorkspace = directoryReady?.index?.activeId
+        val explicitlyShared = directory?.showShared?.collectAsState()?.value == true
+        val memberPage = directory?.members?.collectAsState()?.value
+        val sharedCatalog = !miuix || directoryState == DirectoryView.Unsupported ||
+            directoryReady != null && (explicitlyShared || activeWorkspace == null)
+        val scopedWorkspace = activeWorkspace.takeUnless { sharedCatalog }
+        val scopedMembers = memberPage?.takeIf { it.scope == scopedWorkspace }?.rows.orEmpty()
+        val scopedCatalog = if (scopedMembers.isEmpty()) SessionsState.Empty else SessionsState.Loaded(listOf(
+            vade.ui.pages.sessions.SessionGroup("workspace", "工作区会话", sessions = scopedMembers.map { SessionItem(it.id, it.title) }),
+        ))
+        LaunchedEffect(directory, scopedWorkspace) {
+            if (directory != null && scopedWorkspace != null) directory.loadMembers(scopedWorkspace)
+        }
+        var previousScope by remember { mutableStateOf<Pair<String?, Boolean>?>(null) }
+        LaunchedEffect(miuix, directory, activeWorkspace, sharedCatalog) {
+            if (miuix) {
+                val now = activeWorkspace to sharedCatalog
+                val before = previousScope
+                if (before != null && before != now) state.clearSelection()
+                previousScope = now
+            }
+        }
         val denied = owner?.readOnly?.collectAsState()
         val controls = remember(realList, owner, state, state.selectedItemId, state.selectedTab, state.detailOpen) {
             val focus = state.selectedItemId
@@ -269,19 +308,28 @@ fun VadeApp(
         // 被选中的会话行：导航状态只记 id，行本身在列表状态里查。查不到（刷新把它读走了 /
         // 还没加载）按「没选中」画，不编一行出来。
         val selectedSession = state.selectedItemId?.let { id ->
-            (catalog as? SessionsState.Loaded)
+            ((if (sharedCatalog) catalog else scopedCatalog) as? SessionsState.Loaded)
                 ?.groups
                 ?.firstNotNullOfOrNull { group -> group.sessions.firstOrNull { it.id == id } }
+                ?.let { row ->
+                    if (workspaceDemo && !sharedCatalog) (catalog as? SessionsState.Loaded)?.groups.orEmpty()
+                        .firstNotNullOfOrNull { group -> group.sessions.firstOrNull { it.id == id } } ?: row
+                    else row
+                }
         }
         // 每个被选中的会话一只 ChatState：id 变才重建，离开（id → null）就 dispose
         // （dispose 会把草稿落盘，见 ChatState.dispose）。草稿在「退回列表再点回来」时由
         // DraftStore 按会话 id 找回，所以这个状态不必跨页存活。
         // 第 9 棒：真源时把聊天通道换成真 gateway（同一条连接，见 RealChatTurnGateway）。
         val mode = LocalWorkspaceMode.current
-        val desktopDock = remember(mode) {
-            if (mode == WorkspaceMode.Desktop) DesktopDockState(SkinPreferenceBackend) else null
+        val desktopDock = remember(mode, miuix) {
+            if (mode == WorkspaceMode.Desktop && !miuix) DesktopDockState(SkinPreferenceBackend) else null
         }
         val closeDesktopConsole = LocalCloseDesktopConsole.current
+        var tool by remember(state.selectedItemId, state.detailOpen, state.selectedTab, scopedWorkspace) {
+            mutableStateOf<ChatTool?>(null)
+        }
+        var autoInspector by remember { mutableStateOf(true) }
         LaunchedEffect(desktopDock, DockPane.Terminal in desktopDock?.layout?.visible.orEmpty()) {
             if (desktopDock != null && DockPane.Terminal !in desktopDock.layout.visible) closeDesktopConsole?.invoke()
         }
@@ -304,25 +352,27 @@ fun VadeApp(
         }
         val picker = LocalWorkspacePicker.current
         val browserUploads = LocalBrowserUploads.current
-        val attachments = remember(realSources, mode, picker, browserUploads) {
+        val attachments = remember(realSources, mode, picker, browserUploads, miuix) {
             if (realSources != null && mode != null) WorkspaceAttachments(picker, mode, realSources, browserUploads)
             else null
         }
-        val detailChat = rememberSessionChat(selectedSession, realSources, attachments)
-        if (desktopDock != null && detailChat != null && state.detailOpen) {
+        val workspaceOrigin = miuix && sharedCatalog && directoryReady != null && realSources != null
+        val detailChat = rememberSessionChat(selectedSession, realSources, attachments, miuix,
+            scopedWorkspace, workspaceOrigin)
+        if ((miuix || desktopDock != null) && detailChat != null && state.detailOpen) {
             vade.ui.pages.chat.ChatRuntime(detailChat)
         }
 
         // 搜索与详情复用当前会话连接；显式注入的源（例如测试夹具）不触发远端查询。
         var searchOpen by remember(source) { mutableStateOf(false) }
-        val searchClient = if (sessionsSource == null && connected) realSources?.session?.client else null
+        val searchClient = if (sharedCatalog && sessionsSource == null && connected) realSources?.session?.client else null
         val searchRemote = remember(searchClient) { searchClient?.let { RemoteSearchReal(it) } }
 
         // FR-8.74 · 侧栏开合（`⌘/Ctrl + \`）与「顶栏徽标 → 技能子页」的请求号。
         val workspace = LocalWorkspaceMode.current != null
         var listHidden by remember { mutableStateOf(false) }
         LaunchedEffect(searchOpen, realList, owner) {
-            if (searchOpen && realList != null && owner != null) realList.loadArchive()
+            if (searchOpen && sharedCatalog && realList != null && owner != null) realList.loadArchive()
         }
         LaunchedEffect(searchOpen, source) {
             if (desktopDock == null && searchOpen && state.selectedTab != 0 &&
@@ -333,7 +383,7 @@ fun VadeApp(
         var openSkillsRequest by remember { mutableIntStateOf(0) }
         // FR-8.70 · 通知四开关的读写器：一只 App 一只（切 tab 不重建，设置不会互相覆盖）。
         val notificationPrefs = rememberNotificationPrefs()
-        val notices = remember(realSources, mode) {
+        val notices = remember(realSources, mode, miuix) {
             if (realSources != null && mode != null) WorkspaceNotices() else null
         }
 
@@ -348,15 +398,22 @@ fun VadeApp(
                 requested
             }
         }
+        // The preview checks the current catalog socket/proof; Core remains authoritative.
+        fun canCreateSession() = (sharedCatalog || workspaceDemo && scopedWorkspace != null) && !creating && connected && sessionsState !is SessionsState.Unpaired &&
+            if (miuix && realSources != null) {
+                owner != null && client?.ownsCatalog(owner) == true && realList?.loadedOwner === owner && denied?.value == false
+            } else controls?.readOnly != true
         val newSession: () -> Unit = {
-            if (!creating && connected && controls?.readOnly != true && sessionsState !is SessionsState.Unpaired) {
+            if (canCreateSession()) {
                 creating = true
                 val initialTab = state.selectedTab
                 val initialId = state.selectedItemId
                 scope.launch {
                     try {
-                        val createdId = createSessionForNavigation(source)
+                        val createdId = if (workspaceOrigin && realList != null)
+                            realList.createAndResolve(workspaceOrigin = true) else createSessionForNavigation(source)
                         if (createdId != null && initialTab == state.selectedTab && initialId == state.selectedItemId) {
+                            if (workspaceDemo && scopedWorkspace != null) directory?.noteDemoSession(scopedWorkspace, createdId)
                             if (workspace) focusDraftId = createdId
                             state.openSession(createdId)
                         }
@@ -370,25 +427,44 @@ fun VadeApp(
         GlassBackdropHost(
             backdrop = backdrop,
             modifier = Modifier.fillMaxSize(),
-            background = { if (workspace) WorkspaceBackdrop() else VadeBackground() },
+            background = {
+                when {
+                    miuix -> Box(Modifier.fillMaxSize().background(VadeDesign.colors.background))
+                    workspace -> WorkspaceBackdrop()
+                    else -> VadeBackground()
+                }
+            },
         ) {
             // 根预览键：Esc = 返回（桌面 / Web 的系统返回形态）。焦点放在根节点上，
             // 预览阶段先于子节点收到按键，所以即使某个子节点后来拿了焦点，Esc 仍然
             // 先落到返回栈（旧壳 `handleShellKeys` 的同一条规则）。
             val rootFocus = remember { FocusRequester() }
+            val miuixKeyboard = if (miuix) remember { mutableStateOf(true) } else null
 
             BoxWithConstraints(Modifier.fillMaxSize()) {
+                // A passive wide-screen inspector never blocks links or takes a Back layer.
+                val passive = miuix && autoInspector && tool == null && state.detailOpen && state.selectedTab == 0 &&
+                    maxWidth >= 1240.dp && maxHeight >= 660.dp
+                val displayedTool = tool ?: ChatTool.Files.takeIf { passive }
+                val chooseTool: (ChatTool?) -> Unit = { autoInspector = false; tool = it }
+                val toggleTools: () -> Unit = { chooseTool(if (displayedTool == null) ChatTool.Overview else null) }
                 val dockColumns = desktopDockSupportsColumns(maxWidth, maxHeight)
                 fun isDockPaneVisible(dock: DesktopDockState, pane: DockPane) =
                     pane in dock.layout.visible && (dock.maximized == null || dock.maximized == pane) &&
                         (dockColumns || dock.selected == pane)
-                val normalLayout = if (workspace) workspaceLayoutFor(
-                    maxWidth, maxHeight, mode == WorkspaceMode.Desktop, panelPrefs?.width ?: PanelWidth.Normal,
-                ).navigationFor(appearance.skin, appearance.bar) else shellLayoutFor(maxWidth)
-                val canHideList = workspace && normalLayout.twoPane && state.detailOpen && state.selectedTab == 0
+                val normalLayout = when {
+                    miuix -> workspaceLayoutFor(maxWidth, maxHeight, desktop = false).let {
+                        it.copy(twoPane = it.showsRail, hasRightPanel = false, panelWidth = 0.dp)
+                    }
+                    workspace -> workspaceLayoutFor(
+                        maxWidth, maxHeight, mode == WorkspaceMode.Desktop, panelPrefs?.width ?: PanelWidth.Normal,
+                    ).navigationFor(appearance.skin, appearance.bar)
+                    else -> shellLayoutFor(maxWidth)
+                }
+                val canHideList = workspace && normalLayout.twoPane && (miuix || state.detailOpen && state.selectedTab == 0)
                 val layout = if (listHidden && canHideList) normalLayout.copy(twoPane = false, listWidth = 0.dp)
                     else normalLayout
-                val expandedCommands = workspace && maxWidth >= 860.dp
+                val expandedCommands = workspace && !miuix && maxWidth >= 860.dp
                 val panelOpen = desktopDock == null && state.rightPanelOpen && layout.hasRightPanel
                 var moduleSession by remember(realSources, navigation) { mutableStateOf<NavigationRequest?>(null) }
                 val modules = rememberModuleHost(
@@ -425,25 +501,29 @@ fun VadeApp(
                     if (workspace) rootFocus.requestFocus()
                     state.back(layout)
                 }
+                // A side tool can coexist with the composer. A full-width tool replaces it.
+                var composerMounted by remember { mutableStateOf(false) }
                 val intake = rememberWorkspaceIntake(
                     detailChat, attachments,
-                    active = connected && (if (desktopDock != null) {
+                    active = connected && (tool == null || composerMounted) && (if (desktopDock != null) {
                         state.detailOpen && isDockPaneVisible(desktopDock, DockPane.Chat)
                     } else state.selectedTab == 0 && (state.detailOpen || layout.twoPane)) &&
-                        !searchOpen && backStack.layerDepth <= (if (panelOpen) 1 else 0) &&
+                        !searchOpen && backStack.layerDepth <= (if (panelOpen || tool != null) 1 else 0) &&
                         detailChat?.phase == vade.ui.chat.ChatPhase.Ready &&
                         detailChat.currentInput == null && detailChat.preview == null,
                     // The desktop picker hooks the whole native window; don't let it listen
                     // when an unrelated dock pane occupies part of the hit surface.
-                    listenToWindowDrop = desktopDock == null || desktopDock.maximized == DockPane.Chat ||
+                    listenToWindowDrop = if (miuix) listHidden && canHideList && displayedTool == null else
+                        desktopDock == null || desktopDock.maximized == DockPane.Chat ||
                         desktopDock.layout.visible == listOf(DockPane.Chat) ||
                         (!dockColumns && desktopDock.selected == DockPane.Chat),
                 )
 
                 val editableDock = listOf(DockPane.Skills, DockPane.Memory, DockPane.Settings, DockPane.Terminal)
                 WorkspaceNavigation(moduleSession ?: navigation, realSources, modules, state, layout, desktopDock,
+                    allowSession = { id -> sharedCatalog || scopedMembers.any { it.id == id } },
                     blocked = {
-                        creating || searchOpen || routeSafety.blocked || controls?.blocksInboundRoute == true ||
+                        tool != null || creating || searchOpen || routeSafety.blocked || controls?.blocksInboundRoute == true ||
                             state.selectedItemId?.let(pendingRouteQueue) == true ||
                             detailChat?.blocksIncomingRoute == true || intake?.preparing != null ||
                             intake?.hovering == true || state.selectedTab == 3 ||
@@ -453,7 +533,7 @@ fun VadeApp(
                     },
                     pending = pendingRouteQueue,
                     focus = { rootFocus.requestFocus() })
-                val account = remember(realSources, connected, source, management, access) {
+                val account = remember(realSources, connected, source, management, access, miuix) {
                     val config = realSources?.session?.config
                     when {
                         config != null -> ProfileAccount(
@@ -461,6 +541,7 @@ fun VadeApp(
                             connected = connected,
                             coreLabel = "${if (config.tls) "https" else "http"}://${config.host}:${config.port}",
                             admin = when {
+                                miuix && management == null -> vade.ui.pages.profile.AdminBinding.Unbound
                                 management == null -> activeAdminBinding()
                                 access == null -> vade.ui.pages.profile.AdminBinding.Unbound
                                 else -> vade.ui.pages.profile.AdminBinding.Bound(access.address, access.deviceId)
@@ -480,7 +561,8 @@ fun VadeApp(
                                 state.selectTab(3, layout)
                                 openSkillsRequest += 1
                             }
-                            alert.session != null && (source.sessions.value as? SessionsState.Loaded)?.groups?.any {
+                            alert.session != null && (sharedCatalog || scopedMembers.any { it.id == alert.session }) &&
+                                (source.sessions.value as? SessionsState.Loaded)?.groups?.any {
                                 group -> group.sessions.any { it.id == alert.session && !it.archived }
                             } == true -> state.openSession(alert.session)
                         }
@@ -494,7 +576,8 @@ fun VadeApp(
                 }
                 CompositionLocalProvider(
                     LocalWorkspaceImageSource provides imageSource,
-                    LocalSessionControls provides controls,
+                    LocalMiuixKeyboardFocus provides miuixKeyboard,
+                    LocalSessionControls provides controls.takeIf { sharedCatalog },
                     LocalWorkspaceNotices provides notices,
                     LocalRouteSafety provides routeSafety,
                     LocalAppBackStack provides backStack,
@@ -505,7 +588,7 @@ fun VadeApp(
                     LocalRequestComposerFocus provides consumeDraftFocus,
                     LocalNewSession provides newSession,
                     vade.ui.chat.LocalRunReading provides runReading,
-                    vade.ui.pages.activity.LocalActivitySession provides { origin, grant, id ->
+                    vade.ui.pages.activity.LocalActivitySession provides openActivity@{ origin, grant, id ->
                         val parent = (origin as? vade.ui.pages.real.RealActivitySource)?.runParent
                         fun current(): Boolean = origin.isCurrent(grant) && if (parent == null) {
                             origin === activitySource
@@ -515,6 +598,7 @@ fun VadeApp(
                         }
                         fun available(): Boolean = (source.sessions.value as? SessionsState.Loaded)
                             ?.groups?.any { group -> group.sessions.any { it.id == id } } == true
+                        if (!sharedCatalog && scopedMembers.none { it.id == id }) return@openActivity false
                         if (!available() && current()) source.refresh()
                         when {
                             !current() || !available() -> false
@@ -523,7 +607,7 @@ fun VadeApp(
                         }
                     },
                     LocalWorkspaceSearch provides { searchOpen = true },
-                    LocalCanCreate provides (!creating && connected && controls?.readOnly != true && sessionsState !is SessionsState.Unpaired),
+                    LocalCanCreate provides canCreateSession(),
                 ) {
                     // 返回栈注册顺序不重要（层永远先于页面），但都必须在组合根这一层：
                     // 层 = 右面板；页面 = 详情。栈空之后 BackHost 才会把返回交还系统。
@@ -540,9 +624,11 @@ fun VadeApp(
                         onBack = closeDetail)
                     BackHost(backStack)
 
-                    Box(
-                        Modifier
+                    MiuixWorkspaceOverlayLayout(
+                        enabled = miuix,
+                        modifier = Modifier
                             .fillMaxSize()
+                            .then(if (miuixKeyboard == null) Modifier else Modifier.observeMiuixFocusInput(miuixKeyboard))
                             .onPreviewKeyEvent { event ->
                                 if (event.type != KeyEventType.KeyDown) {
                                     return@onPreviewKeyEvent false
@@ -569,7 +655,8 @@ fun VadeApp(
                                             if (desktopDock != null) {
                                                 rootFocus.requestFocus()
                                                 desktopDock.toggleContext(dockColumns)
-                                            } else if (workspace && layout.hasRightPanel) togglePanel()
+                                            } else if (miuix && state.detailOpen) toggleTools()
+                                            else if (workspace && layout.hasRightPanel) togglePanel()
                                             else if (!workspace && layout.showsRail) navRailVisible = !navRailVisible
                                         },
                                         onToggleList = {
@@ -580,8 +667,10 @@ fun VadeApp(
                                             else if (!workspace) state.togglePanel()
                                         },
                                         onSearch = { searchOpen = true },
-                                        selectTab = if (desktopDock == null) null else { tab ->
-                                            desktopDock.reveal(desktopPaneForTab(tab))
+                                        selectTab = when {
+                                            miuix -> { tab -> if (miuixDestinationAllowed(tab)) state.selectTab(tab, layout) }
+                                            desktopDock != null -> { tab -> desktopDock.reveal(desktopPaneForTab(tab)) }
+                                            else -> null
                                         },
                                     )
                                 }
@@ -671,6 +760,106 @@ fun VadeApp(
                                     showPanelWidthControl = false,
                                 )
                             }
+                        } else if (miuix) MiuixCapsuleWorkspace(
+                            selectedTab = state.selectedTab, detailOpen = state.detailOpen,
+                            sessionTitle = selectedSession?.title,
+                            status = when {
+                                realSources == null && source.isFake -> "演示工作区"
+                                connected -> "Core 已连接"
+                                else -> "Core 未连接"
+                            },
+                            showWideRail = !listHidden || !canHideList,
+                            onToggleWideRail = toggleList.takeIf { canHideList },
+                            onSelectTab = { tab ->
+                                if (tab == 1) notices?.request()
+                                state.selectTab(tab, layout)
+                            },
+                            onBack = closeDetail,
+                            onNew = newSession.takeIf { LocalCanCreate.current },
+                            onSearch = { searchOpen = true }, onManage = LocalConnectionManager.current,
+                            headerActions = {
+                                if (state.selectedTab == 0 && state.detailOpen) {
+                                    selectedSession?.let { SessionMore(it, detail = true) }
+                                    CapsuleAction(VadeIcons.PageTool, if (displayedTool == null) "会话工具" else "收起工具", toggleTools)
+                                } else if (state.selectedTab == 1) TaskCompletionBadge { }
+                                else if (state.selectedTab == 3) SkillProposalBadge(
+                                    source = skillsSource, onClick = { openSkillsRequest += 1 },
+                                )
+                            },
+                            chatActions = {
+                                if (state.selectedTab == 0 && detailChat != null && directory != null && state.detailOpen) {
+                                    MiuixWorkspaceChatActions(detailChat, directory, client, activeWorkspace, sharedCatalog) {
+                                        state.detailOpen && state.selectedItemId == detailChat.sessionId &&
+                                            client != null && owner != null && client.ownsCatalog(owner)
+                                    }
+                                }
+                            },
+                            chooser = directory?.let { value -> ({ MiuixWorkspaceChooser(value) }) },
+                            artifacts = directory?.let { value -> ({ MiuixWorkspaceArtifacts(value) }) },
+                            sessions = { afterOpen ->
+                                if (directory != null && scopedWorkspace != null) {
+                                    MiuixWorkspaceSessions(directory, scopedWorkspace, state.selectedItemId) { id ->
+                                        state.openSession(id)
+                                        afterOpen()
+                                    }
+                                } else if (sharedCatalog) Column(Modifier.fillMaxSize()) {
+                                    if (!workspaceDemo && directoryReady != null) {
+                                        top.yukonga.miuix.kmp.basic.Text("共享会话", modifier = Modifier.padding(8.dp))
+                                    }
+                                    Box(Modifier.weight(1f)) {
+                                        MiuixSharedSessions(source, state.selectedItemId, newSession) { item ->
+                                            state.openSession(item.id)
+                                            afterOpen()
+                                        }
+                                    }
+                                } else if (directory != null && directoryState != null) {
+                                    Column(Modifier.padding(16.dp)) {
+                                        DirectoryNotice(directoryState) { scope.launch { directory.refresh() } }
+                                    }
+                                }
+                            },
+                        ) {
+                            if (state.selectedTab == 0) {
+                                if (!state.detailOpen) MiuixWorkspaceHome(
+                                    title = directoryReady?.index?.choices?.firstOrNull { it.id == scopedWorkspace }?.title,
+                                    onNew = newSession.takeIf { canCreateSession() },
+                                    onShared = if (scopedWorkspace != null && directory != null && !workspaceDemo)
+                                        ({ directory.setShared(true) }) else null,
+                                    onSearch = { searchOpen = true },
+                                    onNavigate = { if (it == 1) notices?.request(); state.selectTab(it, layout) },
+                                    sessions = if (sharedCatalog) catalog else scopedCatalog,
+                                    open = { state.openSession(it) },
+                                ) else MiuixChatDesk(
+                                    tool = displayedTool, automatic = passive, select = chooseTool, chat = detailChat.takeIf { state.detailOpen },
+                                    width = panelPrefs?.width ?: PanelWidth.Normal,
+                                    context = {
+                                        SessionContextPanel(
+                                            selectedSession, if (sharedCatalog) catalog else scopedCatalog,
+                                            source.isFake, connected, panelPrefs,
+                                            onSearch = { searchOpen = true }, onClose = { chooseTool(null) },
+                                        )
+                                    },
+                                ) {
+                                    DisposableEffect(Unit) {
+                                        composerMounted = true
+                                        onDispose { composerMounted = false }
+                                    }
+                                    DetailPane(
+                                        layout = layout.copy(twoPane = true), insets = PaddingValues(0.dp),
+                                        chat = detailChat.takeIf { state.detailOpen },
+                                        session = selectedSession.takeIf { state.detailOpen }, connected = connected,
+                                        externalChatRuntime = true,
+                                    )
+                                }
+                            } else ListPane(
+                                layout = layout, state = state, insets = PaddingValues(0.dp),
+                                listScroll = listScroll, source = source, activitySource = activitySource,
+                                capabilitiesSource = capabilitiesSource, skillsSource = skillsSource,
+                                memorySource = memorySource, notificationPrefs = notificationPrefs,
+                                openSkillsRequest = openSkillsRequest, themeMode = themeMode,
+                                onThemeModeChange = changeTheme, dynamicColor = dynamicColorOn,
+                                onDynamicColorChange = { dynamicColorOn = it }, systemDark = systemDark,
+                            )
                         } else AppShell(
                             layout = layout,
                             selectedTab = state.selectedTab,
@@ -708,6 +897,8 @@ fun VadeApp(
                                                 )
                                             }
                                         }
+                                    } else if (miuix && !layout.showsRail) {
+                                        { MiuixDestinationDisclosure(state.selectedTab) { state.selectTab(it, layout) } }
                                     } else {
                                         null
                                     },
@@ -715,7 +906,7 @@ fun VadeApp(
                                         // 会话 tab 的页面动作（页面自己的顶栏已关闭，
                                         // 动作必须在这里有等价入口，否则「新建 / 搜索」
                                         // 在新布局里消失）。
-                                        if (state.detailOpen && selectedSession != null) {
+                                        if (!miuix && state.detailOpen && selectedSession != null) {
                                             SessionMore(selectedSession, detail = true)
                                         }
                                         if (canHideList) {
@@ -727,7 +918,14 @@ fun VadeApp(
                                                 )
                                             }
                                         }
-                                        if (workspace || (state.selectedTab == 0 && !state.detailOpen)) {
+                                        if (miuix && state.selectedTab == 3) {
+                                            LocalConnectionManager.current?.let { manage ->
+                                                WorkspaceButton(text = "连接管理", onClick = manage)
+                                            }
+                                        }
+                                        if ((workspace && (!miuix || state.selectedTab == 0)) ||
+                                            (state.selectedTab == 0 && !state.detailOpen)
+                                        ) {
                                             if (expandedCommands) CommandPill { searchOpen = true }
                                             else GlassIconButton(
                                                 onClick = { searchOpen = true },
@@ -760,19 +958,21 @@ fun VadeApp(
                                         }
                                         // FR-8.74 · 技能提案徽标：数量为 0 时组件自己返回，不留空位。
                                         // 点击 = 切到「我的」并打开技能子页（不是装饰性数字）。
-                                        TaskCompletionBadge { state.selectTab(1, layout) }
-                                        SkillProposalBadge(
-                                            source = skillsSource,
-                                            onClick = {
-                                                state.selectTab(3, layout)
-                                                openSkillsRequest += 1
-                                            },
-                                        )
-                                        PanelToggle(
-                                            layout = layout,
-                                            open = panelOpen,
-                                            onToggle = togglePanel,
-                                        )
+                                        if (!miuix) {
+                                            TaskCompletionBadge { state.selectTab(1, layout) }
+                                            SkillProposalBadge(
+                                                source = skillsSource,
+                                                onClick = {
+                                                    state.selectTab(3, layout)
+                                                    openSkillsRequest += 1
+                                                },
+                                            )
+                                            PanelToggle(
+                                                layout = layout,
+                                                open = panelOpen,
+                                                onToggle = togglePanel,
+                                            )
+                                        }
                                     },
                                 )
                             },
@@ -826,7 +1026,7 @@ fun VadeApp(
                             }
                         }
                         if (modules != null) CompactModule(modules)
-                        if (realSources != null && connected && !searchOpen && detailChat?.staged?.isNotEmpty() != true) {
+                        if (sharedCatalog && realSources != null && connected && !searchOpen && detailChat?.staged?.isNotEmpty() != true) {
                             val chatVisible = if (desktopDock != null) {
                                 state.detailOpen && isDockPaneVisible(desktopDock, DockPane.Chat)
                             } else state.selectedTab == 0 && (state.detailOpen || layout.twoPane)
@@ -844,7 +1044,7 @@ fun VadeApp(
                                 }
                             }
                         }
-                        if (controls != null) {
+                        if (sharedCatalog && controls != null) {
                             val pending = LocalPendingSession.current
                             SessionActionPopup(controls, hasPending = { id ->
                                 pending(id) || (detailChat?.sessionId == id && (
@@ -865,7 +1065,12 @@ fun VadeApp(
                             })
                         }
                         BackLayer(enabled = searchOpen, onBack = { searchOpen = false })
-                        androidx.compose.runtime.key(source) {
+                        if (miuix && !sharedCatalog) {
+                            if (searchOpen) MiuixSessionSearch(state = if (sharedCatalog) catalog else scopedCatalog, onOpen = { item ->
+                                state.openSession(item.id)
+                                searchOpen = false
+                            }, onDismiss = { searchOpen = false })
+                        } else androidx.compose.runtime.key(source) {
                             SearchEntrySheet(
                                 visible = searchOpen,
                                 state = catalog,
@@ -989,7 +1194,7 @@ private fun handleAppShortcut(
  * 某个会话行对应的聊天状态。
  *
  * - `null`（没选中）→ 没有状态；
- * - 真源（[realSources] 非空）→ `ChatState(id, turns = RealChatTurnGateway(realSources.session),
+ * - 真源（[realSources] 非空）→ `ChatState(id, turns = RealChatTurnGateway(realSources.session, workspaceId = workspaceId, workspaceOrigin = workspaceOrigin),
  *   uploader = realSources.uploader)`：
  *   读走 `RealSessionSource.chatSnapshot`（`ui/attach`），写走同一条连接上的真 RPC。**新会话
  *   也走这里** —— 真源下新建是 core 的真会话（`ui/attach(session_id = null)` 铸的 id），
@@ -1001,7 +1206,8 @@ private fun handleAppShortcut(
  */
 @Composable
 private fun rememberSessionChat(
-    session: SessionItem?, realSources: RealSources?, attachments: WorkspaceAttachments?,
+    session: SessionItem?, realSources: RealSources?, attachments: WorkspaceAttachments?, miuix: Boolean,
+    workspaceId: String? = null, workspaceOrigin: Boolean = false,
 ): ChatState? {
     val id = session?.id
     val draft = session?.isDraft == true
@@ -1009,12 +1215,14 @@ private fun rememberSessionChat(
     LaunchedEffect(id, realSources) {
         if (id != null && realSources != null && !prepared) prepared = realSources.prepareDrafts(id)
     }
-    val chat = remember(id, draft && realSources == null, realSources, attachments, prepared) {
+    val chat = remember(id, draft && realSources == null, realSources, attachments, prepared, miuix, workspaceId, workspaceOrigin) {
         when {
             id == null || !prepared -> null
             realSources != null -> ChatState(
                 sessionId = id,
-                turns = RealChatTurnGateway(realSources.session),
+                turns = RealChatTurnGateway(
+                    realSources.session, workspaceId = workspaceId, workspaceOrigin = workspaceOrigin,
+                ),
                 drafts = realSources.drafts,
                 // 第 11 棒 · 附件走真 blob 通道（`/ui/blob*`，凭据 = `ui/blob.token`）；
                 // 字节来源仍是 shell 的缝（本棒无文件选择器，见 RealSources.uploader）。
@@ -1355,6 +1563,13 @@ private fun DetailPane(
         )
         return
     }
+    if (LocalMiuixWorkspace.current) {
+        if (chat != null) vade.ui.pages.chat.MiuixWorkspaceChat(chat, connected, Modifier.padding(insets), externalChatRuntime)
+        else Box(Modifier.fillMaxSize().padding(insets), contentAlignment = Alignment.Center) {
+            Text(if (session == null) "没有选中的会话" else "正在准备会话")
+        }
+        return
+    }
     val detailState: SessionDetailState =
         if (session == null) SessionDetailState.NoSelection
         else SessionDetailState.Ready(session = session, messageCount = 0)
@@ -1416,7 +1631,7 @@ private fun SessionContextPanel(
                         style = VadeDesign.typography.caption,
                     )
                 }
-                GlassIconButton(onClick = onClose, size = 44.dp) {
+                if (!LocalMiuixWorkspace.current) GlassIconButton(onClick = onClose, size = 44.dp) {
                     VadeIcon(
                         vector = VadeIcons.Close,
                         contentDescription = if (showPanelWidthControl) "关闭右面板" else "关闭会话详情",
@@ -1435,7 +1650,7 @@ private fun SessionContextPanel(
                 Modifier.weight(1f).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(VadeDesign.spacing.space12),
             ) {
-                if (modules != null) ModuleEntries(modules, panel = true)
+                if (modules != null && !LocalMiuixWorkspace.current) ModuleEntries(modules, panel = true)
                 GlassCard(modifier = Modifier.fillMaxWidth()) {
                     val groups = (sessions as? SessionsState.Loaded)?.groups.orEmpty()
                     val title = when (sessions) {

@@ -19,6 +19,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import vade.ui.ds.theme.LocalAppearance
 import vade.ui.ds.theme.Skin
 import top.yukonga.miuix.kmp.theme.LocalContentColor
+import top.yukonga.miuix.kmp.basic.Button
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import vade.ui.app.LocalMiuixWorkspace
 import vade.ui.app.LocalWorkspaceMode
 import vade.ui.ds.motion.pressScale
 import vade.ui.ds.tokens.VadeDesign
@@ -59,6 +63,19 @@ fun GlassButton(
         !enabled -> colors.textDisabled
         dangerous -> colors.onDanger
         else -> colors.onPrimary
+    }
+
+    if (LocalMiuixWorkspace.current) {
+        val palette = MiuixTheme.colorScheme
+        Button(
+            onClick = onClick, modifier = modifier, enabled = enabled, minHeight = 44.dp,
+            insideMargin = vade.ui.app.WorkspaceButtonPadding, cornerRadius = 14.dp,
+            colors = if (dangerous) ButtonDefaults.buttonColors(
+                color = palette.errorContainer, contentColor = palette.onErrorContainer,
+            ) else ButtonDefaults.buttonColors(),
+            content = content,
+        )
+        return
     }
 
     GlassSurface(

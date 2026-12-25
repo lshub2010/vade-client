@@ -292,6 +292,13 @@ kotlin {
             implementation("dev.whyoleg.cryptography:cryptography-provider-optimal:0.6.0")
         }
 
+        // The opt-in transcript renderer is a non-mobile dependency. Android and
+        // the common legacy UI do not link or initialize it.
+        listOf(desktopMain, wasmJsMain).forEach { target ->
+            target.kotlin.srcDir("src/workspaceDocumentMain/kotlin")
+            target.dependencies { implementation("io.github.huarangmeng:latex-renderer:1.9.1") }
+        }
+
         val nativeClient = rootProject.file("native-client/src")
         desktopMain.kotlin.srcDir(nativeClient.resolve("jvmMain/kotlin"))
         desktopMain.kotlin.srcDir(nativeClient.resolve(if (desktopNoiseEnabled) "withNoise/kotlin" else "withoutNoise/kotlin"))
@@ -300,6 +307,8 @@ kotlin {
             desktopMain.resources.srcDir(desktopNoiseResources)
         }
         desktopMain.dependencies {
+            // Stock Miuix window/caption and native Desktop Acrylic. Keep UI/window versions aligned.
+            implementation("top.yukonga.miuix.kmp:miuix-window:0.9.5-rc06")
             // Desktop reads the Windows animation preference even without optional Noise bindings.
             implementation("net.java.dev.jna:jna:5.18.1")
             implementation(compose.desktop.currentOs)
@@ -365,6 +374,15 @@ tasks.withType<KotlinJsCompile>().configureEach {
 compose.desktop {
     application {
         mainClass = "vade.ui.MainKt"
+        // Required by the official Miuix Linux cursor/touch integrations. Scope these
+        // AWT module opens to the packaged/run Desktop JVM, never Gradle or the Web/Android targets.
+        if (System.getProperty("os.name").startsWith("Linux")) {
+            jvmArgs += listOf(
+                "--add-opens=java.desktop/sun.awt=ALL-UNNAMED",
+                "--add-opens=java.desktop/sun.awt.X11=ALL-UNNAMED",
+                "--add-opens=java.desktop/java.awt=ALL-UNNAMED",
+            )
+        }
         nativeDistributions {
             // jpackage on Windows can only emit Msi/Exe, and BOTH need the WiX 3.x
             // toolset. A5 ships the toolset-free path: `createDistributable` produces the

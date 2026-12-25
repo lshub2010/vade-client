@@ -7,6 +7,27 @@
     const root = document.documentElement;
     const get = (id) => document.getElementById(id);
     const app = get("vade-app");
+    // Match the Wasm entry's first exact raw query key, not a second decoded route.
+    const workspace = location.search.slice(1).split("&")
+        .find(part => part === "workspace" || part.startsWith("workspace="));
+    if (workspace !== "workspace=legacy") {
+        // This classic script runs before the bundle. Restrict browser network
+        // fetches/fonts without changing the legacy deployment or opting in
+        // plaintext pairing. WSS must match this page's HTTPS host and port.
+        const policy = document.createElement("meta");
+        policy.httpEquiv = "Content-Security-Policy";
+        const socket = location.protocol === "https:" ? ` wss://${location.host}` : "";
+        policy.content = `connect-src 'self'${socket}; font-src 'self'`;
+        document.head.appendChild(policy);
+        root.dataset.miuixRail = "true";
+        const tools = get("web-tools");
+        const tray = document.createElement("nav");
+        tray.id = "miuix-entry-tools";
+        tray.setAttribute("aria-label", "浏览器选项");
+        while (tools.firstChild) tray.appendChild(tools.firstChild);
+        get("web-shell").insertBefore(tray, get("stage"));
+        tools.remove();
+    }
     // Compose Web 1.13 captures edits on beforeinput and replays them next frame.
     // Let Compose own replacements: the native echo can shorten its backing node
     // before it restores the old selection. Read only selection ownership, not

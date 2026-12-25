@@ -98,6 +98,12 @@ fun GlassSurface(
     // through a skin switch so fields, focus, popups and chat collectors are not re-created.
     val workspace = LocalWorkspaceMode.current != null
     val solid = if (tint == Color.Unspecified) VadeDesign.colors.surface else tint.over(VadeDesign.colors.surface)
+    if (vade.ui.app.LocalMiuixWorkspace.current) {
+        top.yukonga.miuix.kmp.basic.Surface(modifier = modifier, shape = shape, color = solid) {
+            Box(Modifier.padding(contentPadding), content = content)
+        }
+        return
+    }
     val material = if (!frosted) {
         val outlined = LocalAppearance.current?.skin != Skin.Material
         Modifier.clip(shape).background(solid)

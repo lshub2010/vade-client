@@ -11,6 +11,7 @@ import vade.ui.pages.activity.ActivityGrant
 import vade.ui.pages.activity.ActivityRun
 import vade.ui.pages.activity.ActivityView
 import vade.ui.pages.activity.CancelTask
+import vade.ui.pages.activity.ChildDelivery
 import vade.ui.protocol.SubagentGetParams
 import vade.ui.protocol.SubagentListParams
 import vade.ui.protocol.SubagentResult
@@ -298,6 +299,41 @@ class RealActivitySource internal constructor(
         } == true
     }
 
+    override suspend fun sendToChild(entry: ActivityEntry, text: String): ChildDelivery? {
+        val owner = active ?: return null
+        val client = owner.client
+        val catalog = client.catalogOwner.value ?: return null
+        fun eligible() = entry.acceptsMessages && cancellable(owner, entry) &&
+            (_state.value as? ActivityState.Loaded)?.entries?.any {
+                it.id == entry.id && it.acceptsMessages
+            } == true
+        if (!eligible() || text.isBlank() || text.length > 2000 || !owner.pending.add(entry.id)) return null
+        return try {
+            val result = client.sendReviewedTaskMessage(
+                vade.ui.protocol.SubagentMessageParams(entry.id, text), catalog, ::eligible,
+            )
+            when {
+                !owns(owner) || owner.grant !== entry.grant -> null
+                result.ok && result.delivery == "queued" -> ChildDelivery.Queued
+                else -> ChildDelivery.Unknown
+            }
+        } catch (failure: Exception) {
+            currentCoroutineContext().ensureActive()
+            when ((failure as? VadeException)?.code) {
+                VadeErrorCodes.UNSUPPORTED -> ChildDelivery.Unsupported
+                VadeErrorCodes.READ_ONLY_SESSION -> {
+                    owner.readOnly = true
+                    ChildDelivery.ReadOnly
+                }
+                VadeErrorCodes.ORIGIN_MISMATCH -> ChildDelivery.Stale
+                VadeErrorCodes.NOT_FOUND -> ChildDelivery.Missing
+                else -> ChildDelivery.Unknown
+            }
+        } finally {
+            owner.pending.remove(entry.id)
+        }
+    }
+
     override fun reviewCancel(entry: ActivityEntry): CancelTask? {
         val owner = active ?: return null
         return if (cancellable(owner, entry) && entry.id !in owner.pending) CancelTask(entry) else null
@@ -393,6 +429,7 @@ class RealActivitySource internal constructor(
             startedAt = startedAt,
             clock = elapsedMs?.takeIf { it >= 0 && status == ActivityStatus.Running }
                 ?.let { vade.ui.pages.activity.ActivityElapsed(it) },
+            acceptsMessages = kind == "subagent" && !childSessionId.isNullOrBlank() && childSessionId != sessionId,
             cancellable = !owner.readOnly && state in setOf(TaskState.RUNNING, TaskState.QUEUED, TaskState.WAITING_APPROVAL),
             timeLabel = startedAt?.let { relativeLabel(updatedAtMs = it, nowMs = nowMs) }.orEmpty(),
             durationLabel = duration?.let { durationLabel(it, running = status == ActivityStatus.Running) }.orEmpty(),

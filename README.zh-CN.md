@@ -9,6 +9,8 @@
 
 本仓库是它的**客户端**：Android、桌面（JVM）与 Web（wasmJs）共用同一套 Compose Multiplatform UI。协议内核、契约与设计文档在 **[lshub2010/Vade](https://github.com/lshub2010/Vade)**。客户端自身不包含模型，**必须连接一个 core** 才能工作。
 
+桌面与 Web 默认使用 [Miuix 工作区](docs/miuix-workspace-preview.md)。Web 真实配对需要在顶层标签页打开同源 HTTPS 站点。
+
 > [!WARNING]
 > **项目处于 alpha 阶段。** 功能尚不完整，协议、数据格式与界面行为都可能随版本变化。不要用于生产环境，也不要用它存放不可恢复的重要数据；升级前请自行备份。
 

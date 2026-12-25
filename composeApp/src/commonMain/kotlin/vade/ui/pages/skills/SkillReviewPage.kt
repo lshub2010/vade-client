@@ -55,7 +55,7 @@ internal fun SkillReviewPage(
             PageText("管理面 · ${form.target}", style = caption)
         }
         if (form.busy || form.notice != null) item {
-            PageListCard {
+            PageFormCard {
                 PageText(if (form.busy) "正在核对版本…" else form.notice.orEmpty(),
                     Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                     color = if (form.success || form.busy) colors.onSurface else colors.warning)
@@ -63,17 +63,17 @@ internal fun SkillReviewPage(
             }
         }
         if (receipt != null) item {
-            PageListCard {
+            PageFormCard {
                 PageText(receipt.message, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                     color = if (receipt.verified) colors.onSurface else colors.warning)
                 PageTextButton("返回列表并刷新", back)
             }
         } else if (proposal != null) item {
-            PageListCard {
+            PageFormCard {
                 PageText(proposal.description)
                 PageText("提交前会重新读取。管理面不锁定版本，请勿同时在其他设备修改。",
                     style = caption, color = colors.warning)
-                Row {
+                vade.ui.app.WorkspaceActions {
                     PageTextButton("取消", { maintenance = null; removing = false; typed = "" }, enabled = !working)
                     PageTextButton(if (working) "正在核对…" else proposal.confirmLabel, {
                         if (!working) {
@@ -89,7 +89,7 @@ internal fun SkillReviewPage(
         } else if (detail != null) {
             val pending = detail.pending_revision
             item {
-                PageListCard {
+                PageFormCard {
                     PageText(detail.name)
                     PageText("${detail.origin} · r${detail.revision} · ${detail.status} · 失败 ${detail.fail_count} 次",
                         style = caption, color = colors.textSecondary)
@@ -128,12 +128,12 @@ internal fun SkillReviewPage(
                     SelectionContainer { PageText(line, style = caption, color = color) }
                 }
                 item {
-                    PageListCard {
+                    PageFormCard {
                         val decision = form.decision
                         if (decision != null) {
                             PageText(decision.label)
                             PageText("仅作用于上方管理面与指定版本。", style = caption)
-                            Row {
+                            vade.ui.app.WorkspaceActions {
                                 PageTextButton("取消", form::cancel)
                                 PageTextButton("确认操作", { scope.launch { form.confirm() } }, dangerous = true)
                             }
@@ -158,13 +158,13 @@ internal fun SkillReviewPage(
             if (pending != null) item {
                 PageText("处理待审版本后才可回滚或卸载。", style = caption, color = colors.textSecondary)
             } else if (SkillMaintenance.eligible(detail)) item {
-                PageListCard {
+                PageFormCard {
                     if (!removing) PageTextButton("卸载技能…", { removing = true }, dangerous = true)
                     else {
                         PageText("请输入完整技能名「${detail.name}」。不再使用时也可以先停用。", style = caption)
                         TextField(typed, { if (it.length <= 255) typed = it },
                             label = "确认技能名", singleLine = true, modifier = Modifier.fillMaxWidth())
-                        Row {
+                        vade.ui.app.WorkspaceActions {
                             PageTextButton("取消", { removing = false; typed = "" })
                             PageTextButton("核对卸载范围", {
                                 maintenance = SkillMaintenance.uninstall(access, detail, typed) { owner() }

@@ -11,7 +11,7 @@ import vade.ui.admin.MemoryInspection
 import vade.ui.admin.MemoryInspectionResult
 import vade.ui.data.epochNowMs
 import vade.ui.ds.tokens.VadeDesign
-import vade.ui.pages.PageListCard
+import vade.ui.pages.PageFormCard
 import vade.ui.pages.PageSectionLabel
 import vade.ui.pages.PageText
 import vade.ui.pages.PageTextButton
@@ -25,7 +25,7 @@ internal fun MemoryQuota(reader: MemoryInspection, version: Int, organize: () ->
         if (invoked) result = reader.capacity()
     }
     val capacity = (result as? AdminResult.Ok)?.value
-    PageListCard {
+    PageFormCard {
         PageTextButton(if (invoked) "刷新容量" else "查看记忆容量", {
             if (invoked) refresh++ else invoked = true
         }, enabled = !invoked || result != null)
@@ -46,7 +46,7 @@ internal fun MemoryInspectionPanel(reader: MemoryInspection, row: MemoryItem) {
     LaunchedEffect(reader, row, opened) {
         if (opened) result = reader.detail(row.id) else result = null
     }
-    PageTextButton(if (opened) "收起详情" else "查看详情", { opened = !opened })
+    PageTextButton(if (opened) "收起详情" else "查看详情", { opened = !opened }, Modifier.padding(top = 8.dp))
     if (!opened) return
     val snapshot = (result as? AdminResult.Ok)?.value
     val item = snapshot?.item

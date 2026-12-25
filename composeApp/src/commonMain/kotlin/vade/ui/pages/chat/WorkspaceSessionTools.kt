@@ -19,7 +19,6 @@ import kotlinx.coroutines.launch
 import vade.ui.app.LocalWorkspaceSession
 import vade.ui.chat.ChatPhase
 import vade.ui.chat.ChatState
-import vade.ui.ds.components.GlassButton
 import vade.ui.ds.tokens.VadeDesign
 import vade.ui.chat.SessionModelFilter
 
@@ -50,10 +49,10 @@ internal fun TerminalTranscriptFooter(
                     color = colors.textSecondary, style = VadeDesign.typography.caption)
             }
         }
-        if (chat.closeNeedsReload) GlassButton(
-            enabled = enabled && chat.phase != ChatPhase.Loading,
+        if (chat.closeNeedsReload) vade.ui.pages.PagePrimaryButton(
+            label = "重新载入", enabled = enabled && chat.phase != ChatPhase.Loading,
             onClick = { scope.launch { chat.loadHistory() } },
-        ) { DsText("重新载入", color = colors.onPrimary) }
+        )
     }
 }
 
@@ -67,7 +66,7 @@ private fun SessionAction(
         danger -> colors.danger
         else -> colors.primary
     }
-    Box(Modifier.fillMaxWidth().heightIn(min = 42.dp).clickable(
+    Box(Modifier.fillMaxWidth().heightIn(min = 44.dp).clickable(
         enabled = enabled, role = Role.Button, onClick = click,
     ).padding(horizontal = 12.dp, vertical = 6.dp), contentAlignment = Alignment.CenterStart) {
         Column {
@@ -127,7 +126,7 @@ internal fun WorkspaceSessionTools(
                 else -> "查看可用模型"
             }
             Row(Modifier.fillMaxWidth()) {
-                Box(Modifier.weight(1f)) {
+                if (!vade.ui.app.LocalMiuixWorkspace.current) Box(Modifier.weight(1f)) {
                     SessionAction("会话模型 · $selected", active && !changing && models != null) {
                         onChoosing(!choosing)
                     }
@@ -191,10 +190,11 @@ internal fun WorkspaceSessionTools(
                 style = VadeDesign.typography.caption, color = colors.textSecondary)
             chat.closeNotice?.let { DsText(it, Modifier.padding(12.dp), style = VadeDesign.typography.caption, color = colors.danger) }
             SessionAction("取消", !chat.closingSession) { confirmClose = false }
-            GlassButton(onClick = { scope.launch { chat.confirmSessionClose() } },
-                enabled = active && chat.canCloseSession, dangerous = true, modifier = Modifier.fillMaxWidth()) {
-                DsText(if (chat.closingSession) "正在结束…" else "确认永久结束", color = colors.onDanger)
-            }
+            vade.ui.pages.PagePrimaryButton(
+                label = if (chat.closingSession) "正在结束…" else "确认永久结束",
+                onClick = { scope.launch { chat.confirmSessionClose() } },
+                enabled = active && chat.canCloseSession, dangerous = true, modifier = Modifier.fillMaxWidth(),
+            )
         }
     }
 }

@@ -113,6 +113,23 @@ fun AppShell(
     navRailVisible: Boolean = true,
     hideBottomBar: Boolean = false,
 ) {
+    if (LocalMiuixWorkspace.current) {
+        Column(Modifier.fillMaxSize()) {
+            topBar()
+            Row(Modifier.weight(1f).fillMaxWidth()) {
+                if (layout.showsRail) {
+                    Box(
+                        Modifier.width(layout.railWidth).fillMaxHeight().padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        MiuixFloatingDestinations(selectedTab, onSelectTab)
+                    }
+                }
+                Box(Modifier.weight(1f).fillMaxHeight()) { content(PaddingValues(0.dp)) }
+            }
+        }
+        return
+    }
     val colors = VadeDesign.colors
     val workspace = LocalWorkspaceMode.current != null
     val appearance = LocalAppearance.current

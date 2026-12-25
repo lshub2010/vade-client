@@ -108,7 +108,9 @@ fun ChatComposer(
         TerminalTranscriptFooter(state, enabled, modifier, onHeightChanged)
         return
     }
+    val miuix = vade.ui.app.LocalMiuixWorkspace.current
     val workspace = LocalWorkspaceMode.current != null
+    var expanded by remember(state) { mutableStateOf(false) }
     val uploads = LocalWorkspaceIntake.current?.takeIf { it.owner === state }
     val picking = uploads?.preparing != null
     val canAdd = state.canStageFiles && !picking && state.staged.size < ChatState.MAX_PER_TURN &&
@@ -150,7 +152,12 @@ fun ChatComposer(
     LaunchedEffect(state, client, enabled, state.phase) {
         if (workspace && enabled && client != null && state.phase == ChatPhase.Ready) state.models?.watch()
     }
+    var modelRequest by remember(state) { mutableStateOf(0) }
     fun openModels() {
+        if (miuix) {
+            modelRequest++
+            return
+        }
         advanced = true
         choosingModel = true
         showingUsage = false
@@ -326,10 +333,53 @@ fun ChatComposer(
             }
         }
 
+        @Composable
+        fun TurnActions() {
+            if (queueVisible) {
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(VadeDesign.radii.full))
+                        .background(if (queueEnabled) colors.primary else colors.surfaceElevated)
+                        .focusRequester(queueFocus)
+                        .focusProperties { previous = editorFocus; next = sendFocus }
+                        .workspaceFocusRing()
+                        .clickable(enabled = queueEnabled, role = Role.Button) {
+                            // A stale click must never turn into a stop or a different action.
+                            if (state.isStreaming && state.phase == ChatPhase.Ready &&
+                                state.currentInput == null && state.canSend && !blocked
+                            ) send()
+                        }
+                        .padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    DsText(
+                        "排队发送", style = VadeDesign.typography.caption.copy(fontWeight = FontWeight.Medium),
+                        maxLines = 1, color = if (queueEnabled) colors.onPrimary else colors.textDisabled,
+                    )
+                }
+            }
+            Spacer(Modifier.width(VadeDesign.spacing.space12))
+            SendOrStop(
+                streaming = state.isStreaming,
+                enabled = if (state.isStreaming) enabled && outbox?.observed?.writable != false
+                    else textEnabled && field.composition == null && !blocked && state.canSend,
+                modifier = Modifier.focusRequester(sendFocus)
+                    .focusProperties { if (workspace) previous = if (queueEnabled) queueFocus else editorFocus }
+                    .workspaceFocusRing(),
+                progress = if (workspace && finished < state.staged.size) "$finished/${state.staged.size}" else null,
+                onSend = {
+                    if (state.isStreaming) {
+                        if (enabled && outbox?.observed?.writable != false) state.stop()
+                    } else if (!blocked && field.composition == null) send()
+                },
+            )
+        }
         Row(verticalAlignment = Alignment.Bottom) {
             GlassSurface(
                 modifier = Modifier.weight(1f),
-                shape = panelShape,
+                shape = if (miuix) RoundedCornerShape(22.dp) else panelShape,
                 tint = colors.surface.copy(alpha = VadeDesign.glass.tintAlpha),
                 contentPadding = PaddingValues(
                     start = VadeDesign.spacing.space8,
@@ -339,6 +389,51 @@ fun ChatComposer(
                 ),
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(VadeDesign.spacing.space4)) {
+                    val inputModifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 24.dp, max = if (workspace) 240.dp else 132.dp)
+                        .semantics { contentDescription = "输入消息" }
+                        .focusRequester(editorFocus)
+                        .focusProperties {
+                            if (workspace && canAdd) previous = attachmentFocus
+                            if (queueEnabled) next = queueFocus
+                            else if (workspace && ((state.canSend && !blocked) || state.isStreaming)) next = sendFocus
+                        }
+                        .workspaceFocusRing()
+                        .onFocusChanged {
+                            if (inputFocused && !it.isFocused) state.flushDraft()
+                            inputFocused = it.isFocused
+                        }
+                        .onPreviewKeyEvent { event ->
+                            // A multiline BasicTextField otherwise inserts a TAB in the draft.
+                            if (workspace && event.type == KeyEventType.KeyDown && event.key == Key.Tab &&
+                                !event.isCtrlPressed && !event.isMetaPressed && !event.isAltPressed &&
+                                field.composition == null
+                            ) {
+                                focusManager.moveFocus(if (event.isShiftPressed) FocusDirection.Previous else FocusDirection.Next)
+                                true
+                            } else if (event.type == KeyEventType.KeyDown && event.key == Key.V &&
+                                (event.isCtrlPressed || event.isMetaPressed) && !event.isAltPressed &&
+                                !event.isShiftPressed && field.composition == null && uploads?.pasteImage() == true
+                            ) true
+                            else handleComposerKey(
+                                event, state, textEnabled, enterSends, field.composition != null, blocked,
+                                allowQueue = workspace, send = ::send,
+                            )
+                        }
+                    if (miuix) {
+                        top.yukonga.miuix.kmp.basic.TextField(
+                            value = field, enabled = textEnabled,
+                            onValueChange = {
+                                editor = it
+                                if (it.text != state.draft) state.updateDraft(it.text)
+                            },
+                            modifier = inputModifier,
+                            insideMargin = androidx.compose.ui.unit.DpSize(12.dp, 10.dp),
+                            label = if (offline) "输入待发文本" else "输入消息",
+                            cornerRadius = 15.dp, maxLines = if (expanded) 8 else 2,
+                        )
+                    }
                     Row(verticalAlignment = Alignment.Bottom) {
                         ChatIconAction(
                             vector = VadeIcons.Attach,
@@ -359,59 +454,32 @@ fun ChatComposer(
                             iconSize = 20.dp,
                         )
                         Spacer(Modifier.width(VadeDesign.spacing.space4))
-                        Box(Modifier.weight(1f).padding(vertical = 10.dp)) {
-                            if (state.draft.isEmpty()) {
-                                DsText(
-                                    text = if (offline) "输入待发文本…" else if (enabled) "输入消息…" else "未连接，暂时不能发送",
-                                    style = VadeDesign.typography.body,
-                                    color = colors.textDisabled,
+                        if (miuix) {
+                            MiuixSessionModelControls(state, enabled, Modifier.weight(1f), modelRequest)
+                        } else {
+                            Box(Modifier.weight(1f).padding(vertical = 10.dp)) {
+                                if (state.draft.isEmpty()) {
+                                    DsText(
+                                        text = if (offline) "输入待发文本…" else if (enabled) "输入消息…" else "未连接，暂时不能发送",
+                                        style = VadeDesign.typography.body,
+                                        color = colors.textDisabled,
+                                    )
+                                }
+                                BasicTextField(
+                                    value = field,
+                                    onValueChange = {
+                                        editor = it
+                                        if (it.text != state.draft) state.updateDraft(it.text)
+                                    },
+                                    enabled = textEnabled,
+                                    textStyle = VadeDesign.typography.body.copy(
+                                        color = if (textEnabled) colors.onSurface else colors.textDisabled,
+                                    ),
+                                    cursorBrush = SolidColor(colors.primary),
+                                    maxLines = if (workspace) 10 else 6,
+                                    modifier = inputModifier,
                                 )
                             }
-                            BasicTextField(
-                                value = field,
-                                onValueChange = {
-                                    editor = it
-                                    if (it.text != state.draft) state.updateDraft(it.text)
-                                },
-                                enabled = textEnabled,
-                                textStyle = VadeDesign.typography.body.copy(
-                                    color = if (textEnabled) colors.onSurface else colors.textDisabled,
-                                ),
-                                cursorBrush = SolidColor(colors.primary),
-                                maxLines = if (workspace) 10 else 6,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 24.dp, max = if (workspace) 240.dp else 132.dp)
-                                    .semantics { contentDescription = "输入消息" }
-                                    .focusRequester(editorFocus)
-                                    .focusProperties {
-                                        if (workspace && canAdd) previous = attachmentFocus
-                                        if (queueEnabled) next = queueFocus
-                                        else if (workspace && ((state.canSend && !blocked) || state.isStreaming)) next = sendFocus
-                                    }
-                                    .workspaceFocusRing()
-                                    .onFocusChanged {
-                                        if (inputFocused && !it.isFocused) state.flushDraft()
-                                        inputFocused = it.isFocused
-                                    }
-                                    .onPreviewKeyEvent { event ->
-                                        // A multiline BasicTextField otherwise inserts a TAB in the draft.
-                                        if (workspace && event.type == KeyEventType.KeyDown && event.key == Key.Tab &&
-                                            !event.isCtrlPressed && !event.isMetaPressed && !event.isAltPressed &&
-                                            field.composition == null
-                                        ) {
-                                            focusManager.moveFocus(if (event.isShiftPressed) FocusDirection.Previous else FocusDirection.Next)
-                                            true
-                                        } else if (event.type == KeyEventType.KeyDown && event.key == Key.V &&
-                                            (event.isCtrlPressed || event.isMetaPressed) && !event.isAltPressed &&
-                                            !event.isShiftPressed && field.composition == null && uploads?.pasteImage() == true
-                                        ) true
-                                        else handleComposerKey(
-                                            event, state, textEnabled, enterSends, field.composition != null, blocked,
-                                            allowQueue = workspace, send = ::send,
-                                        )
-                                    },
-                            )
                         }
                         ChatIconAction(
                             vector = VadeIcons.PageSettings,
@@ -423,7 +491,16 @@ fun ChatComposer(
                             size = if (workspace) 44.dp else 40.dp,
                             iconSize = 20.dp,
                         )
+                        if (miuix && !queueVisible) TurnActions()
                     }
+                    if (miuix && queueVisible) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically) { TurnActions() }
+                    }
+                    if (miuix && (expanded || '\n' in field.text)) top.yukonga.miuix.kmp.basic.TextButton(
+                        text = if (expanded) "收起输入框" else "展开输入框",
+                        onClick = { expanded = !expanded }, minHeight = 40.dp,
+                    )
                     if (advanced) {
                         if (workspace) {
                             DsText(
@@ -470,46 +547,7 @@ fun ChatComposer(
                     }
                 }
             }
-            if (queueVisible) {
-                Spacer(Modifier.width(8.dp))
-                Box(
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(VadeDesign.radii.full))
-                        .background(if (queueEnabled) colors.primary else colors.surfaceElevated)
-                        .focusRequester(queueFocus)
-                        .focusProperties { previous = editorFocus; next = sendFocus }
-                        .workspaceFocusRing()
-                        .clickable(enabled = queueEnabled, role = Role.Button) {
-                            // A stale click must never turn into a stop or a different action.
-                            if (state.isStreaming && state.phase == ChatPhase.Ready &&
-                                state.currentInput == null && state.canSend && !blocked
-                            ) send()
-                        }
-                        .padding(horizontal = 12.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    DsText(
-                        "排队发送", style = VadeDesign.typography.caption.copy(fontWeight = FontWeight.Medium),
-                        maxLines = 1, color = if (queueEnabled) colors.onPrimary else colors.textDisabled,
-                    )
-                }
-            }
-            Spacer(Modifier.width(VadeDesign.spacing.space12))
-            SendOrStop(
-                streaming = state.isStreaming,
-                enabled = if (state.isStreaming) enabled && outbox?.observed?.writable != false
-                    else textEnabled && field.composition == null && !blocked && state.canSend,
-                modifier = Modifier.focusRequester(sendFocus)
-                    .focusProperties { if (workspace) previous = if (queueEnabled) queueFocus else editorFocus }
-                    .workspaceFocusRing(),
-                progress = if (workspace && finished < state.staged.size) "$finished/${state.staged.size}" else null,
-                onSend = {
-                    if (state.isStreaming) {
-                        if (enabled && outbox?.observed?.writable != false) state.stop()
-                    } else if (!blocked && field.composition == null) send()
-                },
-            )
+            if (!miuix) TurnActions()
         }
     }
 }
@@ -590,6 +628,17 @@ private fun SendOrStop(
         streaming -> colors.onDanger
         enabled -> colors.onPrimary
         else -> colors.textDisabled
+    }
+    if (vade.ui.app.LocalMiuixWorkspace.current) {
+        top.yukonga.miuix.kmp.basic.IconButton(
+            onClick = onSend, enabled = enabled, backgroundColor = fill,
+            minWidth = 48.dp, minHeight = 48.dp, cornerRadius = 24.dp, modifier = modifier,
+        ) {
+            if (!streaming && progress != null) DsText(progress, style = VadeDesign.typography.caption)
+            else VadeIcon(if (streaming) VadeIcons.Stop else VadeIcons.Send,
+                if (streaming) "停止生成" else "发送", size = 22.dp, tint = iconTint)
+        }
+        return
     }
     Box(
         modifier = modifier

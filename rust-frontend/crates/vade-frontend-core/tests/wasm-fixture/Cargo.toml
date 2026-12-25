@@ -1,0 +1,16 @@
+[package]
+name = "vade-browser-wire-fixture"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+vade-frontend-core = { path = "../..", features = ["web"] }
+wasm-bindgen = "0.2.130"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+
+[workspace]

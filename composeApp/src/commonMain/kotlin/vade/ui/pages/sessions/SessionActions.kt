@@ -95,7 +95,13 @@ internal fun SessionFilters(source: RealSessionsSource, refresh: () -> Unit) {
     val controls = LocalSessionControls.current
     val view = source.view
     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
+        if (vade.ui.app.LocalMiuixWorkspace.current) {
+            vade.ui.app.WorkspaceTabs(
+                tabs = View.entries.map { it.label }, selectedTabIndex = view.ordinal,
+                onTabSelected = { source.view = View.entries[it] }, modifier = Modifier.weight(1f),
+                minWidth = 52.dp,
+            )
+        } else Row(Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
             View.entries.forEach { filter ->
                 val selected = filter == view
                 Box(Modifier.heightIn(min = 44.dp)
@@ -193,7 +199,10 @@ internal fun SessionActionPopup(
                 }
                 meta.editor is MetaEditor.RenameSession && writable -> {
                     val valid = SessionRenameParams.validTitle(title)
-                    BasicTextField(
+                    if (vade.ui.app.LocalMiuixWorkspace.current) top.yukonga.miuix.kmp.basic.TextField(
+                        value = title, onValueChange = { if (it.length <= 800) title = it },
+                        label = "会话名称", singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    ) else BasicTextField(
                         value = title,
                         onValueChange = { if (it.length <= 800) title = it },
                         textStyle = VadeDesign.typography.body.copy(color = colors.onSurface),
