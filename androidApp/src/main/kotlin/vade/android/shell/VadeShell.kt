@@ -239,7 +239,11 @@ fun VadeShell(
                                 else -> t.metrics.navGutter
                             }
                             Box(
-                                Modifier.align(Alignment.BottomCenter).windowInsetsPadding(horizontal)
+                                Modifier.align(Alignment.BottomCenter)
+                                    // Paint before padding: tabs stay above the gesture handle, but
+                                    // their opaque fixed surface extends under it, edge to edge.
+                                    .then(if (fixed) Modifier.fillMaxWidth().background(fixedDockColor()) else Modifier)
+                                    .windowInsetsPadding(horizontal)
                                     .padding(bottom = bottomSafe + gutter).padding(horizontal = margin),
                             ) {
                                 LiquidBottomTabs(

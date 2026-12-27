@@ -7,8 +7,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import top.yukonga.miuix.kmp.basic.*
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.focus.onFocusChanged
-import vade.android.design.glass.vadeLiquidField
+import vade.android.design.components.phoneEditorColors
 import top.yukonga.miuix.kmp.window.WindowDialog
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -44,7 +43,6 @@ internal fun AndroidSessionSearch(
     val query = state.query
     val term = query.trim()
     val field = remember { FocusRequester() }
-    var fieldFocused by remember { mutableStateOf(false) }
     var request by remember(query, client) { mutableIntStateOf(0) }
     var loading by remember(query, client) { mutableStateOf(false) }
     var more by remember(query, client) { mutableStateOf(false) }
@@ -94,9 +92,8 @@ internal fun AndroidSessionSearch(
         fun submit() { focus.clearFocus(); search(false) }
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(t.spacing.space8)) {
             TextField(query, state::change, label = "标题或消息正文", singleLine = true, enabled = client != null,
-                modifier = Modifier.fillMaxWidth().focusRequester(field).onFocusChanged { fieldFocused = it.isFocused }.vadeLiquidField(fieldFocused),
-                colors = TextFieldDefaults.textFieldColors(backgroundColor = Color.Transparent,
-                    labelColor = t.colors.textSecondary, borderColor = Color.Transparent),
+                modifier = Modifier.fillMaxWidth().focusRequester(field),
+                colors = phoneEditorColors(),
                 cursorBrush = SolidColor(t.colors.accent),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { if (canSearch) submit() }),

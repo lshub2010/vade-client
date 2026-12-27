@@ -3,9 +3,6 @@ package vade.android.features.secondary
 import androidx.compose.foundation.layout.*
 import top.yukonga.miuix.kmp.basic.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Color
-import vade.android.design.glass.vadeLiquidField
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -87,17 +84,3 @@ internal data class Link(
 
 internal val skillLink = Link(Destination.Skills, MetaIcons["book"] ?: VadeIcons.PageList, "说明、依赖与版本")
 internal val memoryLink = Link(Destination.Memory, MetaIcons["brain"] ?: VadeIcons.Archive, "查看、整理与恢复记忆")
-
-
-// Only the optical surface is supplied by Kyant. The editor, semantics and IME stay in Miuix.
-// Keep cursorBrush explicit at call sites: Miuix otherwise derives the caret from transparent borderColor.
-@Composable internal fun Modifier.editorSurface(): Modifier {
-    var focused by remember { mutableStateOf(false) }
-    return onFocusChanged { focused = it.isFocused }.vadeLiquidField(focused)
-}
-
-@Composable internal fun editorColors() = TextFieldDefaults.textFieldColors(
-    backgroundColor = Color.Transparent,
-    labelColor = VadeDesign.colors.textSecondary,
-    borderColor = Color.Transparent,
-)

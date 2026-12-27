@@ -205,6 +205,11 @@ private fun CatalogDock(
     }
 }
 
+/** One opaque surface for both the fixed bar and the system gesture inset below it. */
+@Composable
+internal fun fixedDockColor(): Color = if (LocalAppearance.current?.skin == Skin.Material)
+    VadeDesign.colors.surface else VadeDesign.colors.background
+
 /**
  * Read the pointer in the graphics layer. Only crossing a slot boundary recomposes the
  * destination ink. On release the same lens settles from the finger, not from the old tab.
@@ -266,7 +271,7 @@ internal fun LiquidBottomTabs(
         label = "dockGrip",
     )
     val face = when (style) {
-        VadeBarStyle.Fixed -> Modifier.background(if (LocalAppearance.current?.skin == Skin.Material) t.colors.surface else t.colors.background)
+        VadeBarStyle.Fixed -> Modifier.background(fixedDockColor())
         VadeBarStyle.Floating -> Modifier.background(t.colors.surfaceElevated, shape)
             .border(t.metrics.strokeHairline, t.colors.border, shape)
         VadeBarStyle.FloatingBlur -> Modifier.vadeGlass(

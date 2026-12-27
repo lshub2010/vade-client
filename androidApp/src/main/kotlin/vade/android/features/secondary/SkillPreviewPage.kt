@@ -1,5 +1,6 @@
 package vade.android.features.secondary
 
+import vade.android.design.components.phoneEditorColors
 import android.content.ContentResolver
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -170,7 +171,7 @@ internal fun SkillPreviewPage(admin: AdminApi, go: (Destination) -> Unit, onDeni
             SelectionContainer { Text(content.take(400) + if (content.length > 400) "…" else "") }
         } else TextField(
             content, { change(it, false) }, label = "粘贴 SKILL.md 正文", minLines = 3, maxLines = 8,
-            enabled = !loading, modifier = Modifier.fillMaxWidth().editorSurface(), colors = editorColors(),
+            enabled = !loading, modifier = Modifier.fillMaxWidth(), colors = phoneEditorColors(),
             cursorBrush = SolidColor(VadeDesign.colors.accent),
         )
         Actions {

@@ -1,5 +1,6 @@
 package vade.android.features.secondary
 
+import vade.android.design.components.phoneEditorColors
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import top.yukonga.miuix.kmp.basic.*
@@ -266,7 +267,7 @@ private fun toolResult(result: ToolCallResult): String = when (result.statusEnum
                     label = part.label?.takeIf { it.isNotBlank() } ?: part.placeholder.orEmpty(),
                     useLabelAsPlaceholder = part.label.isNullOrBlank(),
                     singleLine = !part.multiline, enabled = !busy && part.enabled && part.inputId != null,
-                    modifier = Modifier.fillMaxWidth().editorSurface(), colors = editorColors(),
+                    modifier = Modifier.fillMaxWidth(), colors = phoneEditorColors(),
                     cursorBrush = SolidColor(VadeDesign.colors.accent),
                 )
                 if (!part.label.isNullOrBlank() && part.value.isBlank()) part.placeholder?.let { Hint(it) }

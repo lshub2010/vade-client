@@ -8,7 +8,6 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -23,7 +22,6 @@ import top.yukonga.miuix.kmp.basic.Checkbox
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.RadioButton
 import top.yukonga.miuix.kmp.basic.Text
-import vade.android.design.glass.vadeLiquidField
 import vade.android.design.tokens.VadeDesign
 import vade.ui.chat.*
 import vade.ui.icon.VadeIcons
@@ -60,10 +58,8 @@ internal fun InputRequest(chat: ChatState, input: PendingInput, ready: Boolean, 
             input.request.detail?.let { Text(it, style = t.typography.body, color = t.colors.textSecondary) }
             when (input.kind) {
                 InputKind.FREE_TEXT -> {
-                    var focused by remember(id) { mutableStateOf(false) }
                     ChatField(
                         input.draft, "输入回答", { chat.updateInputDraft(id, it) },
-                        modifier = Modifier.onFocusChanged { focused = it.isFocused }.vadeLiquidField(focused),
                         enabled = visible && seconds != 0,
                     ) {
                         if (enabled && chat.canSubmitInput(id)) chat.submitInput(id)

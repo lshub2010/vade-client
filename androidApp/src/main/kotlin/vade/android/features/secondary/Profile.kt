@@ -1,5 +1,6 @@
 package vade.android.features.secondary
 
+import vade.android.design.components.phoneEditorColors
 import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -29,10 +30,7 @@ import vade.ui.pages.profile.NotificationSpecs
 import vade.ui.pages.profile.ProfileSwitchSpecs
 import vade.ui.platform.Preferences
 import vade.android.design.theme.LocalPhoneAppearance
-import top.yukonga.miuix.kmp.window.WindowListPopup
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.selected
 import vade.ui.pages.profile.VadeThemeMode
 import vade.android.design.glass.VadeGlassTier
 import vade.android.design.glass.vadeGlassTier
@@ -110,8 +108,8 @@ import androidx.compose.ui.platform.LocalView
 @Composable private fun Input(label: String, value: String, enabled: Boolean, secret: Boolean = false,
                               numeric: Boolean = false, change: (String) -> Unit) {
     TextField(value, change, label = label, enabled = enabled, singleLine = true,
-        modifier = Modifier.fillMaxWidth().editorSurface(),
-        colors = editorColors(),
+        modifier = Modifier.fillMaxWidth(),
+        colors = phoneEditorColors(),
         cursorBrush = SolidColor(VadeDesign.colors.accent),
         visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
         keyboardOptions = KeyboardOptions(keyboardType = when {
@@ -397,43 +395,18 @@ private fun AccountControls(
     } else Panel { Section(title); content() }
 }
 
-@Composable private fun <T> SettingChoice(
+@Composable private fun <T> SegmentedSetting(
     title: String, options: List<Pair<T, String>>, selectedValue: T, onChange: (T) -> Unit,
 ) {
-    val t = VadeDesign.tokens
-    if (LocalPhoneAppearance.current?.miuix != true) {
-        Hint(title)
-        Segments(options, selectedValue, onChange)
-        return
-    }
-    var open by remember { mutableStateOf(false) }
-    Box(Modifier.fillMaxWidth()) {
-        BasicComponent(title = title,
-            insideMargin = PaddingValues(vertical = t.spacing.space12),
-            modifier = Modifier.heightIn(min = t.metrics.touchTargetMin),
-            endActions = {
-                Text(options.firstOrNull { it.first == selectedValue }?.second.orEmpty(),
-                    style = t.typography.body, color = t.colors.textSecondary)
-                DropdownArrowEndAction(t.colors.textTertiary, Modifier.padding(start = t.spacing.space4))
-            }, role = Role.Button, onClick = { open = true })
-        WindowListPopup(show = open, onDismissRequest = { open = false }) {
-            ListPopupColumn {
-                options.forEach { (value, label) ->
-                    BasicComponent(title = label, role = Role.RadioButton,
-                        modifier = Modifier.semantics { selected = value == selectedValue },
-                        onClick = { open = false; onChange(value) })
-                }
-            }
-        }
-    }
+    Section(title)
+    Segments(options, selectedValue, onChange)
 }
 
 @Composable internal fun PreferencesPage(inbox: SecondaryInbox) {
     val phone = LocalPhoneAppearance.current
     if (phone != null) {
         SettingsGroup("外观") {
-            Section("界面风格")
-            Segments(listOf(false to "Material", true to "Miuix"), phone.miuix, phone::chooseMiuix)
+            SegmentedSetting("界面风格", listOf(false to "Material", true to "Miuix"), phone.miuix, phone::chooseMiuix)
             if (phone.miuix) {
                 Toggle("玻璃效果", "为导航和控件添加玻璃质感。", phone.glass, phone::chooseGlass)
                 if (phone.glass) when (vadeGlassTier(LocalView.current.isHardwareAccelerated)) {
@@ -444,8 +417,8 @@ private fun AccountControls(
             }
         }
         SettingsGroup("显示") {
-            SettingChoice("导航样式", listOf(false to "固定", true to "悬浮"), phone.floating, phone::chooseFloating)
-            SettingChoice("明暗", listOf(VadeThemeMode.FollowSystem to "跟随系统", VadeThemeMode.Light to "浅色",
+            SegmentedSetting("导航样式", listOf(false to "固定", true to "悬浮"), phone.floating, phone::chooseFloating)
+            SegmentedSetting("明暗", listOf(VadeThemeMode.FollowSystem to "跟随系统", VadeThemeMode.Light to "浅色",
                 VadeThemeMode.Dark to "深色"), phone.state.theme, phone.state::chooseTheme)
             if (phone.temporary) Hint("部分外观设置未能保存在本机，仅本次生效。")
         }

@@ -155,17 +155,3 @@ internal fun VadeLiquidTextButton(
         Text(text, color = LocalContentColor.current, style = VadeDesign.typography.body)
     }
 }
-
-/** Kyant 2.0.2 has no LiquidTextField. Leave editing, IME and semantics to Miuix. */
-@Composable
-fun Modifier.vadeLiquidField(focused: Boolean = false): Modifier {
-    val t = VadeDesign.tokens
-    return vadeGlass(
-        backdrop = if ((LocalAppearance.current?.skin ?: Skin.Miuix) == Skin.Glass) controlBackdrop() else null,
-        shape = RoundedCornerShape(t.radii.lg),
-        tintColor = t.colors.surfaceElevated,
-        borderColor = if (focused) t.colors.accent else t.colors.border,
-        borderWidth = if (focused) t.metrics.strokeBold else t.metrics.strokeHairline,
-        tintAlpha = t.glass.composerAlpha,
-    )
-}

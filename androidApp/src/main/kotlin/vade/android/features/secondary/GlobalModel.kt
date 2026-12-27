@@ -1,5 +1,6 @@
 package vade.android.features.secondary
 
+import vade.android.design.components.phoneEditorColors
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -103,7 +104,7 @@ internal fun GlobalModel(admin: AdminClient, go: (Destination) -> Unit) {
             var shown by remember(config, search) { mutableIntStateOf(20) }
             if (config.choices.size > 8) {
                 TextField(search, { search = it }, label = "筛选可用模型", singleLine = true,
-                    modifier = Modifier.fillMaxWidth().editorSurface(), colors = editorColors(),
+                    modifier = Modifier.fillMaxWidth(), colors = phoneEditorColors(),
                     cursorBrush = SolidColor(VadeDesign.colors.accent))
             }
             if (matches.isEmpty()) EmptyState("未找到匹配的模型")

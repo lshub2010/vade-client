@@ -15,7 +15,6 @@ import androidx.compose.foundation.text.input.rememberTextFieldState
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextField
-import top.yukonga.miuix.kmp.basic.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -23,7 +22,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
@@ -34,7 +32,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import vade.android.design.glass.VadeSwitchRow
 import vade.android.design.tokens.VadeDesign
 import vade.android.design.glass.VadeLiquidButton
-import vade.android.design.glass.vadeLiquidField
+import vade.android.design.components.phoneEditorColors
 
 /**
  * Native data-plane identity setup. Public keys may be copied; the device private key
@@ -129,17 +127,10 @@ private fun PairingField(
     lineLimits: TextFieldLineLimits = TextFieldLineLimits.SingleLine,
 ) {
     val tokens = VadeDesign.tokens
-    var focused by remember { mutableStateOf(false) }
     TextField(
         state = state,
-        modifier = Modifier.fillMaxWidth()
-            .vadeLiquidField(focused = focused)
-            .onFocusChanged { focused = it.hasFocus },
-        colors = TextFieldDefaults.textFieldColors(
-            backgroundColor = Color.Transparent,
-            labelColor = tokens.colors.textSecondary,
-            borderColor = Color.Transparent,
-        ),
+        modifier = Modifier.fillMaxWidth(),
+        colors = phoneEditorColors(),
         cornerRadius = tokens.radii.lg,
         cursorBrush = SolidColor(tokens.colors.accent),
         label = label,
