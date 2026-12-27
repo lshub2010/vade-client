@@ -38,7 +38,7 @@ internal data class Link(
             style = t.typography.section, color = t.colors.textSecondary)
         Card(Modifier.fillMaxWidth(), cornerRadius = t.radii.lg, insideMargin = PaddingValues(t.metrics.zero)) {
             items.filterNotNull().forEachIndexed { index, link ->
-                if (index > 0) HorizontalDivider(
+                if (index > 0 && vade.android.design.theme.LocalPhoneAppearance.current?.miuix != true) HorizontalDivider(
                     Modifier.padding(start = t.spacing.space16 + t.metrics.iconMd + t.spacing.space12),
                     thickness = t.metrics.strokeHairline, color = t.colors.border)
                 BasicComponent(

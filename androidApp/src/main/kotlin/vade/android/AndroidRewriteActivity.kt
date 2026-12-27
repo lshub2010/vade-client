@@ -32,6 +32,7 @@ import vade.android.design.theme.VadeTheme
 import vade.android.design.tokens.VadeDesign
 import vade.android.device.NativePairingPanel
 import vade.android.features.chat.AndroidChat
+import vade.android.features.secondary.SecondaryRoutes
 import vade.android.features.secondary.SecondaryScreen
 import vade.android.features.secondary.SessionActivityPane
 import vade.android.features.secondary.activityPaneSession
@@ -45,7 +46,8 @@ import vade.android.integration.rememberVadeConnection
 import vade.android.shell.LocalCloseSessionDrawer
 import vade.android.shell.VadeShell
 import vade.ui.app.SkinPreferenceBackend
-import vade.ui.ds.theme.AppearanceState
+import vade.android.design.theme.PhoneAppearance
+import vade.android.design.theme.LocalPhoneAppearance
 import vade.ui.data.AndroidSourceEnv
 import vade.ui.data.PairingStoreContext
 import vade.ui.data.RealSessionState
@@ -107,11 +109,14 @@ private fun VadeAndroidApp(
     moduleSession: (String) -> Unit, moduleSettings: (String) -> Unit, consume: () -> Boolean,
 ) {
     val connection = rememberVadeConnection()
-    val appearance = remember { AppearanceState(SkinPreferenceBackend, mobile = true) }
+    val phone = remember { PhoneAppearance(SkinPreferenceBackend) }
+    val appearance = phone.state
     val dark = appearance.dark(isSystemInDarkTheme())
     LaunchedEffect(dark) { onDarkChanged(dark) }
 
     var route by rememberSaveable { mutableIntStateOf(0) }
+    val secondaryRoutes = remember(route) { SecondaryRoutes(route) }
+    val backDispatcher = androidx.activity.compose.LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
     var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedTitle by rememberSaveable { mutableStateOf("") }
     var recentSessionId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -227,7 +232,7 @@ private fun VadeAndroidApp(
             event.session != null -> openSession(event.session)
         }
     }
-    CompositionLocalProvider(LocalRouteSafety provides routeSafety) {
+    CompositionLocalProvider(LocalRouteSafety provides routeSafety, LocalPhoneAppearance provides phone) {
     VadeTheme(darkTheme = dark, appearance = appearance) {
         Box(Modifier.fillMaxSize()) {
             val showBadges = Preferences.read("android.UnreadBadges") != "off"
@@ -246,7 +251,13 @@ private fun VadeAndroidApp(
                     route = destination
                     if (destination == 1) inbox.readActivity()
                 },
-                title = liveTitle.takeIf { route == 0 && currentId != null },
+                title = if (route == 0) {
+                    if (currentId == null) "会话" else liveTitle.ifBlank { "未命名会话" }
+                } else secondaryRoutes.page.label,
+                // Use the platform dispatcher on nested pages: open forms and modals have
+                // first right of refusal, exactly as with the physical Back button.
+                onNestedBack = if (route != 0 && secondaryRoutes.canBack && backDispatcher != null)
+                    ({ backDispatcher.onBackPressed() }) else null,
                 onBack = if (route == 0 && currentId != null) ({
                     selectedId = null
                     searching = workspace.returnToSearch
@@ -301,7 +312,7 @@ private fun VadeAndroidApp(
                 },
                 detailOpen = route == 0 && currentId != null,
                 detailKey = currentId,
-                barStyle = appearance.bar,
+                barStyle = phone.navigationBar,
             ) {
                 if (route == 0) {
                     if (currentId != null && connection.sources != null) {
@@ -327,6 +338,7 @@ private fun VadeAndroidApp(
                 } else {
                     SecondaryScreen(
                         tab = route,
+                        routes = secondaryRoutes,
                         sessionId = contextualId,
                         recentTitle = liveTitle.takeIf { route in 1..2 && contextualId != null },
                         connection = connection,

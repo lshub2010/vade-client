@@ -28,14 +28,10 @@ import vade.ui.icon.VadeIcon
 import vade.ui.icon.VadeIcons
 
 @Composable
-internal fun headerHeight(mode: HeaderMode) = with(VadeDesign.tokens) {
-    val density = LocalDensity.current
-    val status = with(density) { typography.caption.lineHeight.toDp() }
-    when (mode) {
-        HeaderMode.None -> metrics.zero
-        HeaderMode.Actions -> maxOf(metrics.touchTargetMin, status + spacing.space12)
-        HeaderMode.Detail -> maxOf(metrics.topBarHeight,
-            with(density) { typography.subtitle.lineHeight.toDp() } + status + spacing.space16)
+private fun conversationHeaderHeight() = with(VadeDesign.tokens) {
+    with(LocalDensity.current) {
+        maxOf(metrics.topBarHeight,
+            typography.subtitle.lineHeight.toDp() + typography.caption.lineHeight.toDp() + spacing.space16)
     }
 }
 
@@ -69,8 +65,8 @@ internal fun headerActions(
 }
 
 @Composable
-internal fun Header(
-    mode: HeaderMode, title: String?, connected: Boolean?, connectionLabel: String?,
+internal fun ConversationHeader(
+    title: String, connected: Boolean?, connectionLabel: String?,
     approvalCount: Int, titleMotion: Modifier, actions: List<HeaderAction>,
     onBack: (() -> Unit)?, onList: (() -> Unit)?, modifier: Modifier,
 ) {
@@ -82,7 +78,7 @@ internal fun Header(
     }
     val gap = if (onBack != null) t.spacing.space8 else t.metrics.zero
     BoxWithConstraints(
-        modifier.fillMaxWidth().height(headerHeight(mode))
+        modifier.fillMaxWidth().height(conversationHeaderHeight())
             .padding(start = if (onBack == null) t.spacing.space20 else t.spacing.space12, end = t.spacing.space12),
     ) {
         val available = if (onBack == null) maxWidth else maxWidth - t.metrics.touchTargetMin - gap
@@ -95,25 +91,23 @@ internal fun Header(
                 VadeHeaderAction(VadeIcons.Back, "返回", onClick = onBack)
                 Spacer(Modifier.width(gap))
             }
-            // Only an open conversation has a title. Its disclosure still opens the drawer.
+            // The live conversation title remains a one-tap session-drawer disclosure.
             val disclosure = if (onList == null) Modifier else Modifier
                 .clip(RoundedCornerShape(t.radii.md))
                 .clickable(role = Role.Button, onClickLabel = "打开会话列表", onClick = onList)
             Column(
                 Modifier.weight(1f).heightIn(min = t.metrics.touchTargetMin).then(disclosure)
-                    .semantics(mergeDescendants = true) { if (title != null) heading() },
+                    .semantics(mergeDescendants = true) { heading() },
                 verticalArrangement = Arrangement.Center,
             ) {
-                if (title != null) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            title, Modifier.weight(1f, fill = false).then(titleMotion), color = t.colors.textPrimary,
-                            style = t.typography.subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        )
-                        if (onList != null) {
-                            Spacer(Modifier.width(t.spacing.space4))
-                            VadeIcon(VadeIcons.ChevronDown, null, tint = t.colors.textSecondary, size = t.metrics.iconSm)
-                        }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        title, Modifier.weight(1f, fill = false).then(titleMotion), color = t.colors.textPrimary,
+                        style = t.typography.subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    if (onList != null) {
+                        Spacer(Modifier.width(t.spacing.space4))
+                        VadeIcon(VadeIcons.ChevronDown, null, tint = t.colors.textSecondary, size = t.metrics.iconSm)
                     }
                 }
                 if (approvalCount > 0 || state != null) {
@@ -142,6 +136,64 @@ internal fun Header(
                     Counter(action.count, Modifier.align(Alignment.TopEnd), dot = LocalDensity.current.fontScale > 1.25f)
                 }
             }
+        }
+    }
+}
+
+/**
+ * The Android root and secondary destinations share one measured, persistent app bar.
+ * On a short viewport use a compact bar so content remains reachable. No system inset
+ * is added here: ShellViewport already consumed the top safe area.
+ */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+internal fun PageHeader(
+    title: String, onBack: (() -> Unit)?, actions: List<HeaderAction>, material: Boolean,
+    large: Boolean, subtitle: String, modifier: Modifier = Modifier,
+) {
+    val t = VadeDesign.tokens
+    BoxWithConstraints(modifier) {
+        val available = maxWidth - t.spacing.space32 - if (onBack == null) t.metrics.zero else t.metrics.touchTargetMin
+        val slots = headerSlots(available.value, t.metrics.headerTitleMin.value * LocalDensity.current.fontScale,
+            t.metrics.touchTargetMin.value, actions.size)
+        val back: @Composable () -> Unit = {
+            if (onBack != null) VadeHeaderAction(VadeIcons.Back, "返回", onClick = onBack)
+        }
+        val commands: @Composable RowScope.() -> Unit = {
+            if (slots < actions.size) Overflow(actions.drop(slots))
+            for (action in actions.take(slots).asReversed()) {
+                Box {
+                    VadeHeaderAction(action.icon, action.label, primary = action.primary,
+                        selected = action.selected, onClick = action.invoke)
+                    Counter(action.count, Modifier.align(Alignment.TopEnd), dot = LocalDensity.current.fontScale > 1.25f)
+                }
+            }
+        }
+        if (material) {
+            androidx.compose.material3.TopAppBar(
+                title = {
+                    Column {
+                        androidx.compose.material3.Text(title, Modifier.semantics { heading() },
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (subtitle.isNotBlank()) androidx.compose.material3.Text(subtitle,
+                            style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                },
+                navigationIcon = back, actions = commands,
+                windowInsets = WindowInsets(0, 0, 0, 0),
+                colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(containerColor = t.colors.background),
+            )
+        } else {
+            // With no collapse behaviour, only one title is visible and announced.
+            // The stock expanded title is start-aligned, as in the reference Settings page.
+            top.yukonga.miuix.kmp.basic.TopAppBar(
+                title = if (large) "" else title, largeTitle = if (large) title else "",
+                subtitle = subtitle, expandable = large,
+                navigationIcon = back, actions = commands, color = t.colors.background,
+                titleColor = t.colors.textPrimary, largeTitleColor = t.colors.textPrimary,
+                defaultWindowInsetsPadding = false,
+            )
         }
     }
 }

@@ -216,7 +216,7 @@ internal fun LiquidBottomTabs(
 ) {
     val t = VadeDesign.tokens
     // The catalog dock invokes lens() unconditionally. API 31–32 must use a blur-only face.
-    if (style == VadeBarStyle.FloatingBlur && (LocalAppearance.current?.skin ?: Skin.Glass) == Skin.Glass &&
+    if (style == VadeBarStyle.FloatingBlur && (LocalAppearance.current?.skin ?: Skin.Miuix) == Skin.Glass &&
         vadeGlassTier(LocalView.current.isHardwareAccelerated) == VadeGlassTier.Refraction
     ) {
         CatalogDock(selected, onSelect, activityCount, proposalCount, backdrop, reduceMotion, modifier)
@@ -266,7 +266,7 @@ internal fun LiquidBottomTabs(
         label = "dockGrip",
     )
     val face = when (style) {
-        VadeBarStyle.Fixed -> Modifier.background(t.colors.surface)
+        VadeBarStyle.Fixed -> Modifier.background(if (LocalAppearance.current?.skin == Skin.Material) t.colors.surface else t.colors.background)
         VadeBarStyle.Floating -> Modifier.background(t.colors.surfaceElevated, shape)
             .border(t.metrics.strokeHairline, t.colors.border, shape)
         VadeBarStyle.FloatingBlur -> Modifier.vadeGlass(

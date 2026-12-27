@@ -39,7 +39,8 @@ internal fun VadeHeaderAction(
     val pressed by source.collectIsPressedAsState()
     val focused by source.collectIsFocusedAsState()
     val colors = t.colors.buttonColors(primary = primary, selected = selected == true, pressed = pressed)
-    val shape = RoundedCornerShape(t.radii.md)
+    val shape = RoundedCornerShape(if (vade.ui.ds.theme.LocalAppearance.current?.skin == vade.ui.ds.theme.Skin.Material)
+        t.metrics.materialButtonRadius else t.radii.md)
     Box(
         modifier.size(t.metrics.touchTargetMin)
             .then(if (selected == null) Modifier else Modifier.semantics { this.selected = selected })

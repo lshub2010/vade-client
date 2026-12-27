@@ -25,6 +25,8 @@ import com.kyant.backdrop.catalog.components.LiquidButton
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filterIsInstance
+import top.yukonga.miuix.kmp.basic.Button as MiuixButton
+import top.yukonga.miuix.kmp.basic.ButtonDefaults as MiuixButtonDefaults
 import top.yukonga.miuix.kmp.basic.Text
 import vade.android.design.motion.VadeMotion
 import vade.android.design.tokens.VadeDesign
@@ -80,9 +82,13 @@ fun VadeLiquidButton(
     content: @Composable RowScope.() -> Unit,
 ) {
     val t = VadeDesign.tokens
-    val skin = LocalAppearance.current?.skin ?: Skin.Glass
+    val skin = LocalAppearance.current?.skin ?: Skin.Miuix
     val tier = if (skin == Skin.Glass) vadeGlassTier(LocalView.current.isHardwareAccelerated) else VadeGlassTier.Flat
-    val shape = if (skin == Skin.Glass) CircleShape else RoundedCornerShape(t.radii.md)
+    val shape = when (skin) {
+        Skin.Glass -> CircleShape
+        Skin.Material -> RoundedCornerShape(t.metrics.materialButtonRadius)
+        Skin.Miuix -> RoundedCornerShape(t.radii.md)
+    }
     val source = remember { MutableInteractionSource() }
     val focused by source.collectIsFocusedAsState()
     val colors = t.colors.buttonColors(
@@ -93,7 +99,14 @@ fun VadeLiquidButton(
         .then(if (selected != null) Modifier.semantics { this.selected = selected } else Modifier)
         .then(if (enabled && focused) Modifier.border(t.metrics.strokeBold, colors.ink, shape) else Modifier)
     CompositionLocalProvider(LocalContentColor provides colors.ink) {
-        if (tier == VadeGlassTier.Refraction) {
+        if (skin == Skin.Miuix) {
+            MiuixButton(onClick = onClick, modifier = target, enabled = enabled,
+                interactionSource = source, cornerRadius = t.radii.md,
+                minHeight = t.metrics.touchTargetMin, minWidth = t.metrics.touchTargetMin,
+                insideMargin = PaddingValues(horizontal = t.spacing.space12, vertical = t.spacing.space8),
+                colors = MiuixButtonDefaults.buttonColors(color = colors.fill, disabledColor = colors.fill,
+                    contentColor = colors.ink, disabledContentColor = colors.ink), content = content)
+        } else if (tier == VadeGlassTier.Refraction) {
             LiquidButton(
                 onClick = onClick,
                 backdrop = controlBackdrop(),
@@ -148,7 +161,7 @@ internal fun VadeLiquidTextButton(
 fun Modifier.vadeLiquidField(focused: Boolean = false): Modifier {
     val t = VadeDesign.tokens
     return vadeGlass(
-        backdrop = if ((LocalAppearance.current?.skin ?: Skin.Glass) == Skin.Glass) controlBackdrop() else null,
+        backdrop = if ((LocalAppearance.current?.skin ?: Skin.Miuix) == Skin.Glass) controlBackdrop() else null,
         shape = RoundedCornerShape(t.radii.lg),
         tintColor = t.colors.surfaceElevated,
         borderColor = if (focused) t.colors.accent else t.colors.border,

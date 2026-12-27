@@ -62,15 +62,6 @@ internal fun badgeText(count: Int): String? = when {
     else -> count.toString()
 }
 
-/** Tab names already live in bottom navigation / the rail. Never reserve a second title row. */
-internal enum class HeaderMode { None, Actions, Detail }
-
-internal fun headerMode(title: String?, hasBack: Boolean, hasActions: Boolean): HeaderMode = when {
-    title != null || hasBack -> HeaderMode.Detail
-    hasActions -> HeaderMode.Actions
-    else -> HeaderMode.None
-}
-
 /** Keep the composer one tap away. Overflow is itself one full-sized target. */
 internal fun headerSlots(
     available: Float, titleMin: Float, target: Float, actionCount: Int,
