@@ -8,8 +8,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import top.yukonga.miuix.kmp.basic.*
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.focus.onFocusChanged
-import vade.android.design.glass.vadeLiquidField
+import vade.android.design.components.phoneEditorColors
 import top.yukonga.miuix.kmp.window.WindowDialog
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -49,7 +48,6 @@ internal fun SessionDialogs(
     onDeleted: (String) -> Unit, memory: vade.android.features.chat.ConversationMemory, changed: () -> Unit,
 ) {
     val t = VadeDesign.tokens
-    var fieldFocused by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     var busy by remember(prompt) { mutableStateOf(false) }
     var failure by remember(prompt) { mutableStateOf<SessionsState.Failed?>(null) }
@@ -173,9 +171,8 @@ internal fun SessionDialogs(
                             enabled = !busy, label = if (rename) "会话名称" else "分组名称", singleLine = true,
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                             keyboardActions = KeyboardActions(onDone = { save() }),
-                            modifier = Modifier.fillMaxWidth().onFocusChanged { fieldFocused = it.isFocused }.vadeLiquidField(fieldFocused),
-                            colors = TextFieldDefaults.textFieldColors(backgroundColor = Color.Transparent,
-                                labelColor = t.colors.textSecondary, borderColor = Color.Transparent),
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = phoneEditorColors(),
                             cursorBrush = SolidColor(VadeDesign.colors.accent),
                         )
                         if (!rename) {

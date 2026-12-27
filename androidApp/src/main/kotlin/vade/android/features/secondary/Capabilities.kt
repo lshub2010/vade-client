@@ -1,5 +1,6 @@
 package vade.android.features.secondary
 
+import vade.android.design.components.phoneEditorColors
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -97,8 +98,8 @@ internal fun modelSourceLabel(source: ModelSource): String = when (source) {
     Row(verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(VadeDesign.spacing.space8)) {
         TextField(search, { search = it }, label = "搜索模型或提供方",
-            modifier = Modifier.weight(1f).editorSurface(),
-            colors = editorColors(),
+            modifier = Modifier.weight(1f),
+            colors = phoneEditorColors(),
             cursorBrush = SolidColor(VadeDesign.colors.accent), singleLine = true)
         VadeAction(VadeIcons.Refresh, "刷新模型", enabled = !op.working) { revision++ }
     }
@@ -262,8 +263,8 @@ private fun SkillDifference(diff: String) {
         if (!pendingOnly) FilterStrip {
             for (choice in SkillFilter.entries) VadeChoice(choice.label, filter == choice) { filter = choice }
         }
-        TextField(search, { search = it }, label = "搜索技能", singleLine = true, modifier = Modifier.fillMaxWidth().editorSurface(),
-            colors = editorColors(),
+        TextField(search, { search = it }, label = "搜索技能", singleLine = true, modifier = Modifier.fillMaxWidth(),
+            colors = phoneEditorColors(),
             cursorBrush = SolidColor(VadeDesign.colors.accent))
         Remote(revision, go, { admin.listSkills().valueOrThrow().items }) { skills ->
             if (pendingOnly) LaunchedEffect(revision) { inbox.readProposals() }
@@ -344,8 +345,8 @@ private fun SkillDifference(diff: String) {
                 if (diff.isNotBlank()) SkillDifference(diff)
                 if (writable && rev >= 0) {
                     var reason by remember(name, rev) { mutableStateOf("") }
-                    TextField(reason, { reason = it.take(300) }, label = "驳回原因", modifier = Modifier.fillMaxWidth().editorSurface(),
-                        colors = editorColors(),
+                    TextField(reason, { reason = it.take(300) }, label = "驳回原因", modifier = Modifier.fillMaxWidth(),
+                        colors = phoneEditorColors(),
                         cursorBrush = SolidColor(VadeDesign.colors.accent))
                     Actions {
                         VadeLiquidButton(primary = true, enabled = !op.working && skill.hasCompleteDiff, onClick = {
@@ -407,8 +408,8 @@ private fun SkillDifference(diff: String) {
                 if (removing) {
                     Hint("请输入完整技能名「$name」。不再使用时也可以先停用。")
                     TextField(typed, { if (it.length <= 255) typed = it }, label = "确认技能名",
-                        enabled = !op.working, singleLine = true, modifier = Modifier.fillMaxWidth().editorSurface(),
-                        colors = editorColors(), cursorBrush = SolidColor(VadeDesign.colors.accent))
+                        enabled = !op.working, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                        colors = phoneEditorColors(), cursorBrush = SolidColor(VadeDesign.colors.accent))
                     VadeLiquidTextButton(text = "核对卸载范围", enabled = !op.working && typed == name, onClick = {
                         reviewMaintenance(SkillMaintenance.uninstall(install, skill, typed, current))
                         typed = ""
@@ -486,8 +487,8 @@ private val memoryStates = listOf(null to "常规", "staging" to "暂存", "acti
     Panel {
         Row(verticalAlignment = Alignment.CenterVertically) {
             TextField(search, { search = it }, label = "搜索记忆", singleLine = true,
-                enabled = !op.working, modifier = Modifier.weight(1f).editorSurface(),
-                colors = editorColors(),
+                enabled = !op.working, modifier = Modifier.weight(1f),
+                colors = phoneEditorColors(),
                 cursorBrush = SolidColor(VadeDesign.colors.accent),
                 keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search),
                 keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = { applyFilters(query) }))
@@ -504,8 +505,8 @@ private val memoryStates = listOf(null to "常规", "staging" to "暂存", "acti
         }
         if (filters) {
             TextField(namespace, { namespace = it }, label = "命名空间（可选）",
-                singleLine = true, enabled = !op.working, modifier = Modifier.fillMaxWidth().editorSurface(),
-                colors = editorColors(),
+                singleLine = true, enabled = !op.working, modifier = Modifier.fillMaxWidth(),
+                colors = phoneEditorColors(),
                 cursorBrush = SolidColor(VadeDesign.colors.accent))
             FilterStrip {
                 for ((value, label) in memoryStates)
@@ -520,9 +521,9 @@ private val memoryStates = listOf(null to "常规", "staging" to "暂存", "acti
                 onClick = { days = -1 })
             if (days == -1) {
                 TextField(since, { since = it }, label = "从 YYYY-MM-DD 起", singleLine = true,
-                    enabled = !op.working, modifier = Modifier.fillMaxWidth().editorSurface(), colors = editorColors())
+                    enabled = !op.working, modifier = Modifier.fillMaxWidth(), colors = phoneEditorColors())
                 TextField(until, { until = it }, label = "至 YYYY-MM-DD 止（含当天）", singleLine = true,
-                    enabled = !op.working, modifier = Modifier.fillMaxWidth().editorSurface(), colors = editorColors())
+                    enabled = !op.working, modifier = Modifier.fillMaxWidth(), colors = phoneEditorColors())
             }
             VadeLiquidButton(primary = true, enabled = !op.working, onClick = { applyFilters(query); if (filterError == null) filters = false }) { Text("应用筛选", color = VadeDesign.colors.onAccent) }
         }
@@ -573,8 +574,8 @@ private val memoryStates = listOf(null to "常规", "staging" to "暂存", "acti
                             var reason by remember { mutableStateOf("") }
                             val archive = item.status == "active"
                             if (archive) TextField(reason, { reason = it.take(300) }, label = "归档原因（必填）",
-                                enabled = !op.working, modifier = Modifier.fillMaxWidth().editorSurface(),
-                                colors = editorColors(),
+                                enabled = !op.working, modifier = Modifier.fillMaxWidth(),
+                                colors = phoneEditorColors(),
                                 cursorBrush = SolidColor(VadeDesign.colors.accent))
                             Actions {
                                 if (mayPromote(item.status)) VadeLiquidTextButton(text = "提升",

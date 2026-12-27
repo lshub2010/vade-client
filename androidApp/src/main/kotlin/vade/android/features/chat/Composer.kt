@@ -21,7 +21,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -36,9 +35,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpSize
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.TextField as MiuixTextField
-import top.yukonga.miuix.kmp.basic.TextFieldDefaults as MiuixTextFieldDefaults
 import vade.android.design.components.VadeAction
-import vade.android.design.glass.vadeGlass
+import vade.android.design.components.phoneEditorColors
+import androidx.compose.foundation.background
 import vade.android.design.glass.VadeLiquidButton
 import vade.android.design.components.VadeChoice
 import vade.android.design.tokens.VadeDesign
@@ -102,11 +101,7 @@ internal fun ChatField(
         cursorBrush = androidx.compose.ui.graphics.SolidColor(t.colors.accent),
         maxLines = 6,
         textStyle = t.typography.body.copy(color = t.colors.textPrimary),
-        colors = MiuixTextFieldDefaults.textFieldColors(
-            backgroundColor = Color.Transparent,
-            labelColor = t.colors.textSecondary,
-            borderColor = Color.Transparent,
-        ),
+        colors = phoneEditorColors(),
         cornerRadius = t.radii.md,
     )
 }
@@ -207,12 +202,7 @@ internal fun ChatComposer(
         }
     }
     Column(
-        modifier.vadeGlass(
-            shape = RoundedCornerShape(t.radii.xl),
-            borderColor = if (focused) t.colors.accent else t.colors.border,
-            borderWidth = if (focused) t.metrics.strokeBold else t.metrics.strokeHairline,
-            tintAlpha = t.glass.composerAlpha,
-        ).padding(t.spacing.space4),
+        modifier.background(t.colors.surfaceElevated, RoundedCornerShape(t.radii.xl)).padding(t.spacing.space4),
     ) {
         // Pin the deferred request beside the editor, outside the queue/attachment scroll.
         Row(Modifier.fillMaxWidth().weight(1f, fill = false), verticalAlignment = Alignment.Bottom) {

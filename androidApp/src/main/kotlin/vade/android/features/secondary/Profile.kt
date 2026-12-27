@@ -1,5 +1,6 @@
 package vade.android.features.secondary
 
+import vade.android.design.components.phoneEditorColors
 import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -28,9 +29,8 @@ import vade.ui.admin.*
 import vade.ui.pages.profile.NotificationSpecs
 import vade.ui.pages.profile.ProfileSwitchSpecs
 import vade.ui.platform.Preferences
-import vade.ui.ds.theme.LocalAppearance
-import vade.ui.ds.theme.NavigationStyle
-import vade.ui.ds.theme.Skin
+import vade.android.design.theme.LocalPhoneAppearance
+import androidx.compose.ui.semantics.heading
 import vade.ui.pages.profile.VadeThemeMode
 import vade.android.design.glass.VadeGlassTier
 import vade.android.design.glass.vadeGlassTier
@@ -108,8 +108,8 @@ import androidx.compose.ui.platform.LocalView
 @Composable private fun Input(label: String, value: String, enabled: Boolean, secret: Boolean = false,
                               numeric: Boolean = false, change: (String) -> Unit) {
     TextField(value, change, label = label, enabled = enabled, singleLine = true,
-        modifier = Modifier.fillMaxWidth().editorSurface(),
-        colors = editorColors(),
+        modifier = Modifier.fillMaxWidth(),
+        colors = phoneEditorColors(),
         cursorBrush = SolidColor(VadeDesign.colors.accent),
         visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
         keyboardOptions = KeyboardOptions(keyboardType = when {
@@ -122,7 +122,7 @@ import androidx.compose.ui.platform.LocalView
 @Composable private fun Toggle(title: String, detail: String, on: Boolean, change: (Boolean) -> Unit) {
     val t = VadeDesign.tokens
     VadeSwitchRow(checked = on, onCheckedChange = change) {
-        Text(title, style = t.typography.body)
+        Text(title, style = if (LocalPhoneAppearance.current?.miuix == true) t.typography.subtitle else t.typography.body)
         Hint(detail)
     }
 }
@@ -382,37 +382,55 @@ private fun AccountControls(
     }
 }
 
+/** Keep group headings outside the continuous surface, as in the phone reference. */
+@Composable private fun SettingsGroup(title: String, content: @Composable ColumnScope.() -> Unit) {
+    val t = VadeDesign.tokens
+    if (LocalPhoneAppearance.current?.miuix == true) {
+        Column(verticalArrangement = Arrangement.spacedBy(t.spacing.space4)) {
+            SmallTitle(title, modifier = Modifier.semantics { heading() },
+                textColor = t.colors.textSecondary,
+                insideMargin = PaddingValues(horizontal = t.spacing.space16, vertical = t.spacing.space4))
+            Panel(content)
+        }
+    } else Panel { Section(title); content() }
+}
+
+@Composable private fun <T> SegmentedSetting(
+    title: String, options: List<Pair<T, String>>, selectedValue: T, onChange: (T) -> Unit,
+) {
+    Section(title)
+    Segments(options, selectedValue, onChange)
+}
+
 @Composable internal fun PreferencesPage(inbox: SecondaryInbox) {
-    val appearance = LocalAppearance.current
-    if (appearance != null) Panel {
-        Section("外观")
-        Hint("皮肤")
-        Segments(Skin.entries.map { it to it.label }, appearance.skin, appearance::chooseSkin)
-        Hint("导航样式")
-        Segments(NavigationStyle.entries.map { it to it.label }, appearance.bar, appearance::chooseBar)
-        Hint("大屏切换至侧栏时，沿用此处选择的样式。")
-        Hint("明暗")
-        Segments(listOf(VadeThemeMode.FollowSystem to "跟随系统", VadeThemeMode.Light to "浅色",
-            VadeThemeMode.Dark to "深色"), appearance.theme, appearance::chooseTheme)
-        if (appearance.skin == Skin.Glass || appearance.bar == NavigationStyle.FloatingBlur) {
-            when (vadeGlassTier(LocalView.current.isHardwareAccelerated)) {
-                VadeGlassTier.Flat -> Hint("当前设备不支持背景模糊，使用带描边的高对比度底色。")
-                VadeGlassTier.Blur -> Hint("当前设备使用模糊和描边，不启用折射。")
-                VadeGlassTier.Refraction -> Unit
+    val phone = LocalPhoneAppearance.current
+    if (phone != null) {
+        SettingsGroup("外观") {
+            SegmentedSetting("界面风格", listOf(false to "Material", true to "Miuix"), phone.miuix, phone::chooseMiuix)
+            if (phone.miuix) {
+                Toggle("玻璃效果", "为导航和控件添加玻璃质感。", phone.glass, phone::chooseGlass)
+                if (phone.glass) when (vadeGlassTier(LocalView.current.isHardwareAccelerated)) {
+                    VadeGlassTier.Flat -> Hint("当前设备不支持背景模糊，已使用高对比度底色。")
+                    VadeGlassTier.Blur -> Hint("当前设备支持模糊，不启用折射。")
+                    VadeGlassTier.Refraction -> Unit
+                }
             }
         }
-        Hint(if (appearance.temporary) "部分外观设置未能保存在本机，仅本次生效。" else "外观只保存在这台设备上。")
+        SettingsGroup("显示") {
+            SegmentedSetting("导航样式", listOf(false to "固定", true to "悬浮"), phone.floating, phone::chooseFloating)
+            SegmentedSetting("明暗", listOf(VadeThemeMode.FollowSystem to "跟随系统", VadeThemeMode.Light to "浅色",
+                VadeThemeMode.Dark to "深色"), phone.state.theme, phone.state::chooseTheme)
+            if (phone.temporary) Hint("部分外观设置未能保存在本机，仅本次生效。")
+        }
     }
-    Panel {
-        Section("阅读与输入")
+    SettingsGroup("阅读与输入") {
         for (spec in ProfileSwitchSpecs) {
             val key = "android." + spec.id.name
             var on by remember(key) { mutableStateOf(Preferences.read(key)?.let { it != "off" } ?: spec.default) }
             Toggle(spec.title, spec.subtitle, on) { on = it; Preferences.write(key, if (it) "on" else "off") }
         }
     }
-    Panel {
-        Section("提醒")
+    SettingsGroup("提醒") {
         SystemNoticeSetting()
         for (spec in NotificationSpecs) {
             val description = when (spec.kind) {

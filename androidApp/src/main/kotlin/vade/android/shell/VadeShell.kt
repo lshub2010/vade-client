@@ -6,7 +6,6 @@ import androidx.compose.foundation.focusable
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import vade.ui.app.InputFocus
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -15,8 +14,8 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.input.key.*
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.*
@@ -55,9 +54,10 @@ val LocalCloseSessionDrawer = staticCompositionLocalOf<() -> Unit> { {} }
 fun VadeShell(
     selected: Int,
     onSelect: (Int) -> Unit,
-    title: String?,
+    title: String,
     modifier: Modifier = Modifier,
     onBack: (() -> Unit)? = null,
+    onNestedBack: (() -> Unit)? = null,
     onSearch: (() -> Unit)? = null,
     onNew: (() -> Unit)? = null,
     activityCount: Int = 0,
@@ -106,7 +106,10 @@ fun VadeShell(
             val horizontal = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)
             val edges = horizontal.asPaddingValues()
             val width = maxWidth - edges.calculateLeftPadding(direction) - edges.calculateRightPadding(direction)
-            val layout = shellLayoutFor(width).navigationFor(LocalAppearance.current?.skin ?: Skin.Glass, barStyle)
+            val skin = LocalAppearance.current?.skin ?: Skin.Miuix
+            // Glass is a treatment of Miuix, not another adaptive navigation family.
+            val layout = shellLayoutFor(width).navigationFor(if (skin == Skin.Glass) Skin.Miuix else skin,
+                if (barStyle == VadeBarStyle.FloatingBlur) VadeBarStyle.Floating else barStyle)
             val compact = layout.tier == ShellTier.Compact
             val bottom = layout.showsBottomBar
             val list = listPane.takeIf { selected == 0 }
@@ -123,8 +126,6 @@ fun VadeShell(
                 onSearch, onNew, approvalCount, onApprovals, proposalCount, onProposals,
                 onPanel = if (panelEnabled) ({ panel = !panel }) else null, panelOpen = panel,
             )
-            val mode = headerMode(title, onBack != null, actions.isNotEmpty())
-            val header = headerHeight(mode)
             val bottomInsets = WindowInsets.navigationBars.union(WindowInsets.displayCutout)
                 .only(WindowInsetsSides.Bottom)
             val bottomSafe = bottomInsets.asPaddingValues().calculateBottomPadding()
@@ -132,7 +133,8 @@ fun VadeShell(
             val gutter = if (fixed) t.metrics.zero else t.spacing.space12
             val showBar = bottom && !(detailOpen && !split) && WindowInsets.ime.getBottom(density) == 0
             val footer = bottomSafe + if (showBar) dockHeight() + gutter else t.metrics.zero
-            val scrollPadding = PaddingValues(top = header, bottom = footer)
+            val largePageTitle = maxHeight >= 420.dp && WindowInsets.ime.getBottom(density) == 0
+            val scrollPadding = PaddingValues(bottom = footer)
             val choose: (Int) -> Unit = { index ->
                 when (tabAction(index, selected, detailOpen, list != null, split, compact)) {
                     ShellAction.OpenList -> drawer = true
@@ -146,7 +148,10 @@ fun VadeShell(
                 Modifier.fillMaxSize().observeNavigationInput(input).onKeyEvent { event ->
                     when {
                         event.type != KeyEventType.KeyDown || event.nativeKeyEvent.repeatCount > 0 -> false
-                        event.key == Key.Escape && canBack -> { dispatchBack(); true }
+                        event.key == Key.Escape && (onNestedBack != null || canBack) -> {
+                            if (onNestedBack != null) onNestedBack() else dispatchBack()
+                            true
+                        }
                         drawer || InputFocus.isTextInputFocused || event.isAltPressed || event.isShiftPressed -> false
                         !event.isMetaPressed && !event.isCtrlPressed -> false
                         event.key == Key.K && onSearch != null -> { onSearch(); true }
@@ -162,77 +167,90 @@ fun VadeShell(
                 // This focus target is subcomposed by BoxWithConstraints. Request from the
                 // same composition so a first frame cannot race its attachment.
                 LaunchedEffect(rootFocus) { if (!drawer) rootFocus.requestFocus() }
-                Box(Modifier.fillMaxSize().then(underlying)) {
-                    // Capture only the canvas, never the overlay that samples it.
-                    Row(
-                        Modifier.fillMaxSize().layerBackdrop(backdrop).background(t.colors.background)
-                            .windowInsetsPadding(horizontal).consumeWindowInsets(bottomInsets),
-                    ) {
-                        if (!bottom) {
-                            // Reserve precisely the same route width in all three styles.
-                            // The frosted overlay can sample this low-key canvas tint.
-                            Spacer(Modifier.width(layout.railWidth).fillMaxHeight().background(
-                                Brush.verticalGradient(listOf(t.colors.accent.copy(alpha = .10f), Color.Transparent)),
-                            ))
-                        }
-                        if (split) {
-                            // A push on a tablet moves the detail only, never its source list.
-                            val moveList = if (arrival.changesTab) arrival.layer() else Modifier
-                            Box(Modifier.width(layout.listWidth).fillMaxHeight().clipToBounds().then(moveList)) {
-                                CompositionLocalProvider(LocalShellPadding provides scrollPadding) { list() }
-                            }
-                            VerticalRule(Modifier.padding(scrollPadding))
-                        }
-                        val scrollsBehindChrome = selected != 0 || list != null && !split && !detailOpen
-                        val pane = if (scrollsBehindChrome) Modifier else Modifier.padding(scrollPadding)
-                        Box(Modifier.weight(1f).fillMaxHeight().then(pane).clipToBounds().then(arrival.layer())) {
-                            if (scrollsBehindChrome) {
-                                CompositionLocalProvider(LocalShellPadding provides scrollPadding) {
-                                    if (list != null) list() else content()
-                                }
-                            } else content()
-                        }
-                        if (panel && panelEnabled) {
-                            VerticalRule(Modifier.padding(scrollPadding))
-                            Box(Modifier.width(layout.panelWidth).fillMaxHeight().padding(scrollPadding)) {
-                                key(sidePaneOwner, detailKey) { sidePane() }
-                            }
-                        }
-                    }
-                    if (!bottom) {
-                        // Sibling of the captured Row, not its child: never sample the rail itself.
-                        NavigationRail(
-                            selected, choose, activityCount, proposalCount, backdrop, barStyle, reduced,
-                            Modifier.align(Alignment.TopStart).windowInsetsPadding(horizontal)
-                                .width(layout.railWidth).fillMaxHeight().padding(scrollPadding),
-                        )
-                    }
-                    if (mode != HeaderMode.None) {
-                        Spacer(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(header)
-                            .background(t.colors.background))
-                        Header(
-                            mode, title, connected, connectionLabel, if (onApprovals != null) approvalCount else 0,
+                // Measure the toolbar in normal flow. The stock Miuix large title can
+                // grow with type size; no guessed height or duplicated status-bar inset.
+                Column(Modifier.fillMaxSize().then(underlying)) {
+                    val headerModifier = Modifier.fillMaxWidth().windowInsetsPadding(horizontal)
+                    if (detailOpen) {
+                        ConversationHeader(
+                            title, connected, connectionLabel, if (onApprovals != null) approvalCount else 0,
                             titleMotion = arrival.layer(title = true), actions = actions,
                             onBack = if (onBack != null) dispatchBack else null,
                             onList = if (drawerEnabled) ({ drawer = true }) else null,
-                            modifier = Modifier.align(Alignment.TopCenter).windowInsetsPadding(horizontal)
-                                .pointerInput(Unit) { detectTapGestures {} },
+                            modifier = headerModifier.background(t.colors.background),
+                        )
+                    } else {
+                        PageHeader(
+                            title, onNestedBack, actions, material = skin == Skin.Material,
+                            large = largePageTitle,
+                            subtitle = if (selected == 0) connectionLabel.orEmpty() else "",
+                            modifier = headerModifier,
                         )
                     }
-                    if (showBar) {
-                        val margin = when {
-                            fixed -> t.metrics.zero
-                            width < t.metrics.drawerMaxWidth -> t.spacing.space12
-                            else -> t.metrics.navGutter
-                        }
-                        Box(
-                            Modifier.align(Alignment.BottomCenter).windowInsetsPadding(horizontal)
-                                .padding(bottom = bottomSafe + gutter).padding(horizontal = margin),
+                    Box(Modifier.fillMaxWidth().weight(1f)) {
+                        // Capture only the canvas, never the overlay that samples it.
+                        Row(
+                            Modifier.fillMaxSize().layerBackdrop(backdrop).background(t.colors.background)
+                                .windowInsetsPadding(horizontal).consumeWindowInsets(bottomInsets),
                         ) {
-                            LiquidBottomTabs(
+                            if (!bottom) {
+                                // Reserve precisely the same route width in all three styles.
+                                // The frosted overlay can sample this low-key canvas tint.
+                                Spacer(Modifier.width(layout.railWidth).fillMaxHeight().background(
+                                    Brush.verticalGradient(listOf(t.colors.accent.copy(alpha = .10f), Color.Transparent)),
+                                ))
+                            }
+                            if (split) {
+                                // A push on a tablet moves the detail only, never its source list.
+                                val moveList = if (arrival.changesTab) arrival.layer() else Modifier
+                                Box(Modifier.width(layout.listWidth).fillMaxHeight().clipToBounds().then(moveList)) {
+                                    CompositionLocalProvider(LocalShellPadding provides scrollPadding) { list() }
+                                }
+                                VerticalRule(Modifier.padding(scrollPadding))
+                            }
+                            val scrollsBehindChrome = selected != 0 || list != null && !split && !detailOpen
+                            val pane = if (scrollsBehindChrome) Modifier else Modifier.padding(scrollPadding)
+                            Box(Modifier.weight(1f).fillMaxHeight().then(pane).clipToBounds().then(arrival.layer())) {
+                                if (scrollsBehindChrome) {
+                                    CompositionLocalProvider(LocalShellPadding provides scrollPadding) {
+                                        if (list != null) list() else content()
+                                    }
+                                } else content()
+                            }
+                            if (panel && panelEnabled) {
+                                VerticalRule(Modifier.padding(scrollPadding))
+                                Box(Modifier.width(layout.panelWidth).fillMaxHeight().padding(scrollPadding)) {
+                                    key(sidePaneOwner, detailKey) { sidePane() }
+                                }
+                            }
+                        }
+                        if (!bottom) {
+                            // Sibling of the captured Row, not its child: never sample the rail itself.
+                            NavigationRail(
                                 selected, choose, activityCount, proposalCount, backdrop, barStyle, reduced,
-                                if (fixed) Modifier else Modifier.widthIn(max = t.metrics.navMaxWidth),
+                                Modifier.align(Alignment.TopStart).windowInsetsPadding(horizontal)
+                                    .width(layout.railWidth).fillMaxHeight().padding(scrollPadding),
                             )
+                        }
+                        if (showBar) {
+                            val margin = when {
+                                fixed -> t.metrics.zero
+                                width < t.metrics.drawerMaxWidth -> t.spacing.space12
+                                else -> t.metrics.navGutter
+                            }
+                            Box(
+                                Modifier.align(Alignment.BottomCenter)
+                                    // Paint before padding: tabs stay above the gesture handle, but
+                                    // their opaque fixed surface extends under it, edge to edge.
+                                    .then(if (fixed) Modifier.fillMaxWidth().background(fixedDockColor()) else Modifier)
+                                    .windowInsetsPadding(horizontal)
+                                    .padding(bottom = bottomSafe + gutter).padding(horizontal = margin),
+                            ) {
+                                LiquidBottomTabs(
+                                    selected, choose, activityCount, proposalCount, backdrop, barStyle, reduced,
+                                    if (fixed) Modifier else Modifier.widthIn(max = t.metrics.navMaxWidth),
+                                )
+                            }
                         }
                     }
                 }

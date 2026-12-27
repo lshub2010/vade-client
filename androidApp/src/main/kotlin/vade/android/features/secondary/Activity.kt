@@ -1,5 +1,6 @@
 package vade.android.features.secondary
 
+import vade.android.design.components.phoneEditorColors
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -326,20 +327,22 @@ private fun TaskScope(onlyCurrent: Boolean, select: (Boolean) -> Unit) {
     val t = VadeDesign.tokens
     val scopes = listOf("全部会话", "当前会话")
     var expanded by remember { mutableStateOf(false) }
-    Box {
-        VadeLiquidButton(modifier = Modifier.heightIn(min = t.metrics.choiceMinHeight),
-            selected = expanded, onClick = { expanded = true }) {
-            Text(scopes[if (onlyCurrent) 1 else 0], style = t.typography.body)
-            vade.ui.icon.VadeIcon(VadeIcons.ChevronDown, null, size = t.metrics.iconSm, tint = if (expanded) t.colors.onAccent else t.colors.accent)
-        }
-        WindowListPopup(show = expanded, onDismissRequest = { expanded = false }) {
-            ListPopupColumn {
-                scopes.forEachIndexed { index, title ->
-                    DropdownImpl(text = title, optionSize = scopes.size, index = index,
-                        isSelected = onlyCurrent == (index == 1), onSelectedIndexChange = {
-                            select(it == 1)
-                            expanded = false
-                        })
+    VadeLiquidButton(modifier = Modifier.heightIn(min = t.metrics.choiceMinHeight),
+        selected = expanded, onClick = { expanded = true }) {
+        Text(scopes[if (onlyCurrent) 1 else 0], style = t.typography.body)
+        // WindowListPopup measures its layout parent. Anchor to the arrow, not the whole button.
+        Box {
+            Row { DropdownArrowEndAction(if (expanded) t.colors.onAccent else t.colors.accent) }
+            WindowListPopup(show = expanded, alignment = PopupPositionProvider.Align.End,
+                onDismissRequest = { expanded = false }) {
+                ListPopupColumn {
+                    scopes.forEachIndexed { index, title ->
+                        DropdownImpl(text = title, optionSize = scopes.size, index = index,
+                            isSelected = onlyCurrent == (index == 1), onSelectedIndexChange = {
+                                select(it == 1)
+                                expanded = false
+                            })
+                    }
                 }
             }
         }
@@ -392,8 +395,8 @@ private fun TaskScope(onlyCurrent: Boolean, select: (Boolean) -> Unit) {
         }
         if (task.retryable == true && task.state == "failed") Hint("内核未提供独立的任务重试接口，请在来源会话中重新发起。")
         if (task.kind == "subagent" && !task.childSessionId.isNullOrBlank() && task.canStop() && !stopped && !op.readOnly) {
-            TextField(message, { message = it.take(2000) }, label = "给子代理补充说明", modifier = Modifier.fillMaxWidth().editorSurface(),
-                colors = editorColors(),
+            TextField(message, { message = it.take(2000) }, label = "给子代理补充说明", modifier = Modifier.fillMaxWidth(),
+                colors = phoneEditorColors(),
                 cursorBrush = SolidColor(VadeDesign.colors.accent))
             VadeLiquidButton(primary = true, enabled = message.isNotBlank() && !op.working, onClick = {
                 val text = message.trim()

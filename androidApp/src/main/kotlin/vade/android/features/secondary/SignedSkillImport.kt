@@ -1,5 +1,6 @@
 package vade.android.features.secondary
 
+import vade.android.design.components.phoneEditorColors
 import android.content.ContentResolver
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -106,7 +107,7 @@ internal fun SignedSkillImport(
         } else TextField(
             input, ::edit, label = if (url) "包含技能的 HTTPS 地址" else "粘贴 SKILL.md",
             singleLine = url, minLines = if (url) 1 else 3, maxLines = if (url) 1 else 8,
-            enabled = editable, modifier = Modifier.fillMaxWidth().editorSurface(), colors = editorColors(),
+            enabled = editable, modifier = Modifier.fillMaxWidth(), colors = phoneEditorColors(),
             cursorBrush = SolidColor(VadeDesign.colors.accent),
         )
         Hint(if (url) "预检会将地址发送到管理面，由它下载并校验。仅提交你信任的公开来源。"

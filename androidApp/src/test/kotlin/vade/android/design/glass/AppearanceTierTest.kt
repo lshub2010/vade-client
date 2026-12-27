@@ -25,11 +25,10 @@ class AppearanceTierTest {
     @Test fun skinsKeepApprovedAndroidControlHeightsAndTextContrast() {
         for (dark in listOf(true, false)) {
             val all = Skin.entries.map { androidTokens(dark, it) }
-            assertEquals(3, all.map { it.colors.accent }.distinct().size)
-            assertEquals(3, all.map { it.radii.lg }.distinct().size)
-            assertEquals(3, all.map { it.typography.body.fontSize }.distinct().size)
-            assertEquals(3, all.map { it.spacing.space16 }.distinct().size)
-            assertEquals(3, all.map { it.motion.enter.transform(.37f) }.distinct().size)
+            assertEquals(androidTokens(dark, Skin.Miuix), androidTokens(dark, Skin.Glass))
+            val material = androidTokens(dark, Skin.Material)
+            assertTrue(material.metrics.materialButtonRadius > material.radii.md)
+            assertTrue(material.colors.accent != androidTokens(dark, Skin.Miuix).colors.accent)
             for (t in all) {
                 assertTrue(t.metrics.touchTargetMin >= 48.dp)
                 assertTrue(t.metrics.segmentTrackHeight >= 64.dp)

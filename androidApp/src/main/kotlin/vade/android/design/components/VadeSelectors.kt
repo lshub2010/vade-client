@@ -34,6 +34,7 @@ internal fun VadeSegments(
 ) {
     if (tabs.isEmpty()) return
     val t = VadeDesign.tokens
+    val miuix = vade.ui.ds.theme.LocalAppearance.current?.skin != vade.ui.ds.theme.Skin.Material
     val density = LocalDensity.current
     val measurer = rememberTextMeasurer()
     // Bound work for module-provided names. The actual tabs retain their complete labels.
@@ -53,10 +54,10 @@ internal fun VadeSegments(
         cornerRadius = t.radii.md,
         itemSpacing = t.spacing.space4,
         colors = TabRowDefaults.tabRowColors(
-            backgroundColor = t.colors.border.compositeOver(t.colors.surface),
+            backgroundColor = if (miuix) t.colors.background else t.colors.border.compositeOver(t.colors.surface),
             contentColor = t.colors.textSecondary,
-            selectedBackgroundColor = t.colors.accent,
-            selectedContentColor = t.colors.onAccent,
+            selectedBackgroundColor = if (miuix) t.colors.surface else t.colors.accent,
+            selectedContentColor = if (miuix) t.colors.textPrimary else t.colors.onAccent,
         ),
     )
 }

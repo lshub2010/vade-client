@@ -4,13 +4,30 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import vade.android.features.secondary.Destination
+import vade.android.features.secondary.SecondaryRoutes
 
 class HeaderPolicyTest {
-    @Test fun noToolbarForAnIdleRootTabButDetailNavigationSurvives() {
-        assertEquals(HeaderMode.None, headerMode(null, hasBack = false, hasActions = false))
-        assertEquals(HeaderMode.Actions, headerMode(null, hasBack = false, hasActions = true))
-        assertEquals(HeaderMode.Detail, headerMode("标题", hasBack = true, hasActions = true))
-        assertEquals(HeaderMode.Detail, headerMode(null, hasBack = true, hasActions = false))
+    @Test fun rootTitlesRemainVisibleWithoutInventingABackTarget() {
+        for ((tab, expected) in listOf(1 to "活动", 2 to "能力", 3 to "我的")) {
+            val routes = SecondaryRoutes(tab)
+            assertEquals(expected, routes.page.label)
+            assertEquals(false, routes.canBack)
+            assertEquals(null, routes.pop())
+        }
+    }
+
+    @Test fun secondaryTitleAndBackUseExactlyTheScreenStack() {
+        val routes = SecondaryRoutes(3)
+        routes.visit(Destination.Settings)
+        assertEquals("偏好设置", routes.page.label)
+        assertTrue(routes.canBack)
+        routes.visit(Destination.About)
+        routes.visit(Destination.Settings)
+        assertEquals(1, routes.depth)
+        assertEquals(Destination.Settings, routes.pop())
+        assertEquals(Destination.Profile, routes.page)
+        assertEquals(false, routes.canBack)
     }
 
     @Test fun pendingItemsAreActionableOnAnyTabWithoutDecorativeActions() {

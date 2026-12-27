@@ -292,6 +292,7 @@ data class VadeGlassTokens(
 /** 组件度量：描边宽度 / 图标尺寸 / 最小点击区。 */
 @Immutable
 data class VadeMetrics(
+    val materialButtonRadius: Dp = 24.dp,
     /** 1dp 描边。 */
     val strokeHairline: Dp = 1.dp,
     /** 聚焦 / 选中描边。 */

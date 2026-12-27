@@ -14,6 +14,7 @@ import vade.ui.ds.tokens.withSkin
 import vade.ui.ds.theme.AppearanceState
 import vade.ui.ds.theme.LocalAppearance
 import vade.ui.ds.theme.Skin
+import androidx.compose.ui.graphics.Color
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
@@ -57,7 +58,7 @@ fun VadeTheme(
     appearance: AppearanceState? = LocalAppearance.current,
     content: @Composable () -> Unit,
 ) {
-    val skin = appearance?.skin ?: Skin.Glass
+    val skin = appearance?.skin ?: Skin.Miuix
     val light = remember(skin) { androidTokens(false, skin) }
     val dark = remember(skin) { androidTokens(true, skin) }
     val tokens = if (darkTheme) dark else light
@@ -65,8 +66,8 @@ fun VadeTheme(
     val controller = remember(darkTheme, skin) {
         ThemeController(
             colorSchemeMode = ColorSchemeMode.System,
-            lightColors = light.colors.toMiuixColors(dark = false),
-            darkColors = dark.colors.toMiuixColors(dark = true),
+            lightColors = if (skin == Skin.Material) light.colors.toMiuixColors(dark = false) else lightColorScheme(),
+            darkColors = if (skin == Skin.Material) dark.colors.toMiuixColors(dark = true) else darkColorScheme(),
             isDark = darkTheme,
         )
     }
@@ -113,7 +114,7 @@ fun VadeTheme(
         // Existing feature screens still consume their own composition local. Bridge the
         // semantic colours here so a user-selected dark theme survives an in-app handoff.
         val legacy = remember(tokens) {
-            val original = LegacyTokens.of(darkTheme).withSkin(skin)
+            val original = LegacyTokens.of(darkTheme).withSkin(if (skin == Skin.Glass) Skin.Miuix else skin)
             original.copy(colors = original.colors.copy(
                 background = c.background, onBackground = c.textPrimary,
                 surface = c.surface, surfaceElevated = c.surfaceElevated, onSurface = c.textPrimary,
@@ -183,7 +184,18 @@ private fun VadeColors.toMiuixColors(dark: Boolean): Colors {
 /** Project the shared visual hierarchy without changing the Android hit targets or selector metrics. */
 internal fun androidTokens(dark: Boolean, skin: Skin): VadeTokens {
     val base = VadeTokens.of(dark)
-    if (skin == Skin.Glass) return base
+    // Glass is a material treatment, not a separate palette or spacing system.
+    if (skin != Skin.Material) {
+        val palette = if (dark) darkColorScheme() else lightColorScheme()
+        // Small labels on selected navigation surfaces need a higher-contrast blue
+        // than a filled stock switch or slider. Keep their actual Miuix palette unchanged.
+        val inkBlue = if (dark) Color(0xFF92BCFF) else Color(0xFF1453AD)
+        return base.copy(colors = base.colors.copy(
+            background = palette.surface, surface = palette.surfaceContainer,
+            surfaceElevated = palette.surfaceContainerHighest, border = palette.outline,
+            accent = inkBlue, onAccent = if (dark) Color.Black else Color.White, textPrimary = palette.onSurface,
+        ))
+    }
     val style = LegacyTokens.of(dark).withSkin(skin)
     return base.copy(
         colors = base.colors.copy(

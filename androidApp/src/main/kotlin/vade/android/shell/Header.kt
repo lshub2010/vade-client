@@ -9,6 +9,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -28,14 +33,10 @@ import vade.ui.icon.VadeIcon
 import vade.ui.icon.VadeIcons
 
 @Composable
-internal fun headerHeight(mode: HeaderMode) = with(VadeDesign.tokens) {
-    val density = LocalDensity.current
-    val status = with(density) { typography.caption.lineHeight.toDp() }
-    when (mode) {
-        HeaderMode.None -> metrics.zero
-        HeaderMode.Actions -> maxOf(metrics.touchTargetMin, status + spacing.space12)
-        HeaderMode.Detail -> maxOf(metrics.topBarHeight,
-            with(density) { typography.subtitle.lineHeight.toDp() } + status + spacing.space16)
+private fun conversationHeaderHeight() = with(VadeDesign.tokens) {
+    with(LocalDensity.current) {
+        maxOf(metrics.topBarHeight,
+            typography.subtitle.lineHeight.toDp() + typography.caption.lineHeight.toDp() + spacing.space16)
     }
 }
 
@@ -69,8 +70,8 @@ internal fun headerActions(
 }
 
 @Composable
-internal fun Header(
-    mode: HeaderMode, title: String?, connected: Boolean?, connectionLabel: String?,
+internal fun ConversationHeader(
+    title: String, connected: Boolean?, connectionLabel: String?,
     approvalCount: Int, titleMotion: Modifier, actions: List<HeaderAction>,
     onBack: (() -> Unit)?, onList: (() -> Unit)?, modifier: Modifier,
 ) {
@@ -82,7 +83,7 @@ internal fun Header(
     }
     val gap = if (onBack != null) t.spacing.space8 else t.metrics.zero
     BoxWithConstraints(
-        modifier.fillMaxWidth().height(headerHeight(mode))
+        modifier.fillMaxWidth().height(conversationHeaderHeight())
             .padding(start = if (onBack == null) t.spacing.space20 else t.spacing.space12, end = t.spacing.space12),
     ) {
         val available = if (onBack == null) maxWidth else maxWidth - t.metrics.touchTargetMin - gap
@@ -92,28 +93,26 @@ internal fun Header(
         )
         Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
             if (onBack != null) {
-                VadeHeaderAction(VadeIcons.Back, "返回", onClick = onBack)
+                VadeHeaderAction(VadeIcons.Back, "返回", roundBackPlate = true, onClick = onBack)
                 Spacer(Modifier.width(gap))
             }
-            // Only an open conversation has a title. Its disclosure still opens the drawer.
+            // The live conversation title remains a one-tap session-drawer disclosure.
             val disclosure = if (onList == null) Modifier else Modifier
                 .clip(RoundedCornerShape(t.radii.md))
                 .clickable(role = Role.Button, onClickLabel = "打开会话列表", onClick = onList)
             Column(
-                Modifier.weight(1f).heightIn(min = t.metrics.touchTargetMin).then(disclosure)
-                    .semantics(mergeDescendants = true) { if (title != null) heading() },
+                Modifier.weight(1f).offset(y = -t.spacing.space4).heightIn(min = t.metrics.touchTargetMin).then(disclosure)
+                    .semantics(mergeDescendants = true) { heading() },
                 verticalArrangement = Arrangement.Center,
             ) {
-                if (title != null) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            title, Modifier.weight(1f, fill = false).then(titleMotion), color = t.colors.textPrimary,
-                            style = t.typography.subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        )
-                        if (onList != null) {
-                            Spacer(Modifier.width(t.spacing.space4))
-                            VadeIcon(VadeIcons.ChevronDown, null, tint = t.colors.textSecondary, size = t.metrics.iconSm)
-                        }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        title, Modifier.weight(1f, fill = false).then(titleMotion), color = t.colors.textPrimary,
+                        style = t.typography.subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    if (onList != null) {
+                        Spacer(Modifier.width(t.spacing.space4))
+                        VadeIcon(VadeIcons.ChevronDown, null, tint = t.colors.textSecondary, size = t.metrics.iconSm)
                     }
                 }
                 if (approvalCount > 0 || state != null) {
@@ -144,6 +143,96 @@ internal fun Header(
             }
         }
     }
+}
+
+/**
+ * The Android root and secondary destinations share one measured, persistent app bar.
+ * On a short viewport use a compact bar so content remains reachable. No system inset
+ * is added here: ShellViewport already consumed the top safe area.
+ */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+internal fun PageHeader(
+    title: String, onBack: (() -> Unit)?, actions: List<HeaderAction>, material: Boolean,
+    large: Boolean, subtitle: String, modifier: Modifier = Modifier,
+) {
+    val t = VadeDesign.tokens
+    BoxWithConstraints(modifier) {
+        val available = maxWidth - t.spacing.space32 - if (onBack == null) t.metrics.zero else t.metrics.touchTargetMin
+        val slots = headerSlots(available.value, t.metrics.headerTitleMin.value * LocalDensity.current.fontScale,
+            t.metrics.touchTargetMin.value, actions.size)
+        // The action plates stay at the same safe-area-relative coordinates. Only
+        // the visual title and the end of the bar move up, not the touch targets.
+        val rise = if (LocalDensity.current.fontScale > 1.3f) 0.dp else t.spacing.space4
+        val back: @Composable () -> Unit = {
+            if (onBack != null) VadeHeaderAction(VadeIcons.Back, "返回", modifier = Modifier.offset(y = rise),
+                roundBackPlate = true, onClick = onBack)
+        }
+        val commands: @Composable RowScope.() -> Unit = {
+            if (slots < actions.size) Overflow(actions.drop(slots))
+            for (action in actions.take(slots).asReversed()) {
+                Box {
+                    VadeHeaderAction(action.icon, action.label, primary = action.primary,
+                        selected = action.selected, onClick = action.invoke)
+                    Counter(action.count, Modifier.align(Alignment.TopEnd), dot = LocalDensity.current.fontScale > 1.25f)
+                }
+            }
+        }
+        val anchoredCommands: @Composable RowScope.() -> Unit = {
+            Row(Modifier.offset(y = rise), content = commands)
+        }
+        if (!material && large && onBack == null) {
+            // The stock expanded app bar always allocates a full leading toolbar
+            // row. On root pages put the same Miuix title in the first row instead;
+            // trailing actions (if any) keep their own width, without a blank line.
+            Row(Modifier.fillMaxWidth().background(t.colors.background)
+                .padding(start = top.yukonga.miuix.kmp.basic.TopAppBarDefaults.TitlePadding,
+                    end = top.yukonga.miuix.kmp.basic.TopAppBarDefaults.ActionIconPadding),
+                verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f).padding(vertical = t.spacing.space4, horizontal = 0.dp)) {
+                    Text(title, Modifier.semantics { heading() }, style = MiuixTheme.textStyles.title1,
+                        color = t.colors.textPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    if (subtitle.isNotBlank()) Text(subtitle, style = MiuixTheme.textStyles.body2,
+                        color = t.colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                commands()
+            }
+        } else if (material) {
+            androidx.compose.material3.TopAppBar(
+                modifier = Modifier.trimTopChrome(rise),
+                title = {
+                    Column {
+                        androidx.compose.material3.Text(title, Modifier.semantics { heading() },
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (subtitle.isNotBlank()) androidx.compose.material3.Text(subtitle,
+                            style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                },
+                navigationIcon = back, actions = anchoredCommands,
+                windowInsets = WindowInsets(0, 0, 0, 0),
+                colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(containerColor = t.colors.background),
+            )
+        } else {
+            // With no collapse behaviour, only one title is visible and announced.
+            // The stock expanded title is start-aligned, as in the reference Settings page.
+            top.yukonga.miuix.kmp.basic.TopAppBar(
+                modifier = Modifier.trimTopChrome(rise),
+                title = if (large) "" else title, largeTitle = if (large) title else "",
+                subtitle = subtitle, expandable = large,
+                navigationIcon = back, actions = anchoredCommands, color = t.colors.background,
+                titleColor = t.colors.textPrimary, largeTitleColor = t.colors.textPrimary,
+                defaultWindowInsetsPadding = false,
+            )
+        }
+    }
+}
+
+/** Lift the contents inside the safe viewport, never into the system status bar. */
+private fun Modifier.trimTopChrome(trim: Dp): Modifier = clipToBounds().layout { measurable, constraints ->
+    val child = measurable.measure(constraints)
+    val remove = trim.roundToPx().coerceIn(0, (child.height - constraints.minHeight).coerceAtLeast(0))
+    layout(child.width, child.height - remove) { child.placeRelative(0, -remove) }
 }
 
 @Composable

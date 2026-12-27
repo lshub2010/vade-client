@@ -132,9 +132,9 @@ fun Modifier.vadeGlass(
     navigationBlur: Boolean = false,
 ): Modifier {
     val glass = VadeDesign.glass
-    val skin = LocalAppearance.current?.skin ?: Skin.Glass
-    if (skin != Skin.Glass && !navigationBlur) {
-        val outline = skin == Skin.Miuix || borderWidth > VadeDesign.metrics.strokeHairline
+    val skin = LocalAppearance.current?.skin ?: Skin.Miuix
+    if (skin != Skin.Glass) {
+        val outline = borderWidth > VadeDesign.metrics.strokeHairline
         return clip(shape).background(tintColor)
             .then(if (outline) Modifier.border(borderWidth, borderColor, shape) else Modifier)
     }
@@ -151,9 +151,8 @@ fun Modifier.vadeGlass(
         )
     }
 
-    // S/S_V2 have RenderEffect, not AGSL. The same blur-only path serves non-glass
-    // skins opting into the frosted dock: no implicit lens/highlight or shader effects.
-    if (tier == VadeGlassTier.Blur || skin != Skin.Glass) {
+    // Below AGSL support, or for blur-only navigation, skip lenses and shaders.
+    if (tier == VadeGlassTier.Blur || navigationBlur) {
         return clip(shape).drawPlainBackdrop(
             backdrop = backdrop, shape = { shape },
             effects = { blur(glass.blurRadius.toPx()) },
@@ -239,6 +238,7 @@ private const val HeaderMask = """
 @Composable
 fun Modifier.vadeHeaderGlass(backdrop: Backdrop): Modifier {
     val t = VadeDesign.tokens
+    if (LocalAppearance.current?.skin != Skin.Glass) return background(t.colors.background)
     val tier = vadeGlassTier()
     val tint = t.colors.background
     if (tier == VadeGlassTier.Flat) return vadeHeaderFallback(tint, t.glass.fallbackTintAlpha)

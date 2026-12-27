@@ -13,7 +13,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextOverflow
-import vade.android.design.components.VadeHeaderAction
 import vade.ui.data.RealSessionState
 import vade.ui.icon.VadeIcons
 import kotlinx.coroutines.CancellationException
@@ -39,10 +38,33 @@ internal enum class Destination(val label: String) {
     Modules("模块"), Agents("子代理"), Usage("用量与预算"), Approvals("待审批"), Gallery("设计预览")
 }
 
+/** One source of truth for both the visible secondary pane and the shared toolbar.
+ * Tab switches replace this state just as they previously replaced the local navigation stack. */
+@Stable
+internal class SecondaryRoutes(tab: Int) {
+    val home = when (tab) {
+        1 -> Destination.Activity
+        2 -> Destination.Capabilities
+        else -> Destination.Profile
+    }
+    private val stack = mutableStateListOf(home)
+    val page: Destination get() = stack.last()
+    val depth: Int get() = stack.lastIndex
+    val canBack: Boolean get() = depth > 0
+
+    fun visit(next: Destination) {
+        val existing = stack.indexOf(next)
+        if (existing < 0) stack.add(next)
+        else while (stack.lastIndex > existing) stack.removeAt(stack.lastIndex)
+    }
+    fun pop(): Destination? = if (canBack) stack.removeAt(stack.lastIndex) else null
+}
+
 /** A nested route stack stays local to the selected bottom tab. Never save credentials or log data. */
 @Composable
-fun SecondaryScreen(
+internal fun SecondaryScreen(
     tab: Int,
+    routes: SecondaryRoutes,
     sessionId: String?,
     connection: VadeConnection,
     modifier: Modifier = Modifier,
@@ -61,26 +83,19 @@ fun SecondaryScreen(
     onModuleSettings: (String) -> Unit = {},
     nativePairingContent: (@Composable () -> Unit)? = null,
 ) {
-    val home = when (tab) {
-        1 -> Destination.Activity
-        2 -> Destination.Capabilities
-        else -> Destination.Profile
-    }
-    val stack = remember(home) { mutableStateListOf(home) }
-    val page = stack.last()
-    val previous = stack.getOrNull(stack.lastIndex - 1)
+    val home = routes.home
+    val page = routes.page
     var passiveEntry by remember(home) { mutableStateOf(false) }
     var linked by remember(home, connection.client) { mutableStateOf<CheckedNavigation.Module?>(null) }
     val go: (Destination) -> Unit = { next ->
-        if (next != stack.last()) {
+        if (next != routes.page) {
             passiveEntry = false
             if (next != Destination.Modules) linked = null
-            val existing = stack.indexOf(next)
-            if (existing < 0) stack.add(next) else while (stack.lastIndex > existing) stack.removeAt(stack.lastIndex)
+            routes.visit(next)
         }
     }
     val back: () -> Unit = {
-        if (stack.size > 1 && stack.removeAt(stack.lastIndex) == Destination.Modules) linked = null
+        if (routes.pop() == Destination.Modules) linked = null
         // A manual Back is not delivery of a pending external hint.
         passiveEntry = false
     }
@@ -108,7 +123,7 @@ fun SecondaryScreen(
     }
     val abilityScroll = rememberScrollState()
     // Non-module subpages may own independent forms and requests not represented by chat state.
-    GuardInboundRoute { stack.last() != home && stack.last() != Destination.Modules }
+    GuardInboundRoute { routes.page != home && routes.page != Destination.Modules }
     // Do not compose the profile/admin landing page even transiently for a cold settings link.
     if (link != null) return
     var scopedAgents by remember(home) { mutableStateOf(false) }
@@ -135,7 +150,7 @@ fun SecondaryScreen(
     LaunchedEffect(openPairing, home) {
         if (openPairing) { go(Destination.Pair); onPairingConsumed() }
     }
-    BackHandler(enabled = stack.size > 1, onBack = back)
+    BackHandler(enabled = routes.canBack, onBack = back)
     val client = connection.client
     val spacing = VadeDesign.spacing
     // Directory pages contain complete groups; labels stay closer to their own card (8dp).
@@ -159,7 +174,7 @@ fun SecondaryScreen(
     LaunchedEffect(page, management, passiveEntry) {
         if (!passiveEntry && management != null && !management.hasToken) connection.resumeAdmin(management)
     }
-    val pageModifier = modifier.secondaryPageMotion(tab, stack.lastIndex)
+    val pageModifier = modifier.secondaryPageMotion(tab, routes.depth)
     key(home, page, identity, linked) {
         val scroll = if (page == Destination.Capabilities) abilityScroll else rememberScrollState()
         Column(
@@ -168,18 +183,6 @@ fun SecondaryScreen(
                 .padding(horizontal = spacing.space16, vertical = spacing.space12),
             verticalArrangement = Arrangement.spacedBy(groupGap),
         ) {
-            if (previous != null) {
-                // Use the same handler as system back, including detail levels and in-flight bind guards.
-                val dispatcher = androidx.activity.compose.LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
-                Row(verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(spacing.space8)) {
-                    VadeHeaderAction(VadeIcons.Back, "返回" + previous.label) {
-                        if (dispatcher == null) back() else dispatcher.onBackPressed()
-                    }
-                    Text(page.label, Modifier.semantics { heading() },
-                        style = VadeDesign.typography.title, color = VadeDesign.colors.textPrimary)
-                }
-            }
             if (!recentTitle.isNullOrBlank()) {
                 Text("最近会话：$recentTitle", Modifier.padding(start = spacing.space4),
                     style = VadeDesign.typography.caption, color = VadeDesign.colors.textSecondary,

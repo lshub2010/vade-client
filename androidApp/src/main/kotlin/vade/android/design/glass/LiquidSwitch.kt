@@ -12,7 +12,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import com.kyant.backdrop.catalog.components.LiquidToggle
 import top.yukonga.miuix.kmp.basic.Switch
-import top.yukonga.miuix.kmp.basic.SwitchDefaults
 import vade.android.design.tokens.VadeDesign
 import vade.ui.ds.theme.LocalAppearance
 import vade.ui.ds.theme.Skin
@@ -46,7 +45,7 @@ private fun Toggle(checked: Boolean, enabled: Boolean, onCheckedChange: (Boolean
     val c = t.colors
     val tier = vadeGlassTier(LocalView.current.isHardwareAccelerated)
     val tracks = c.switchColors(enabled)
-    val skin = LocalAppearance.current?.skin ?: Skin.Glass
+    val skin = LocalAppearance.current?.skin ?: Skin.Miuix
     if (skin == Skin.Material) {
         MaterialSwitch(
             checked = checked, onCheckedChange = null, enabled = enabled,
@@ -70,12 +69,6 @@ private fun Toggle(checked: Boolean, enabled: Boolean, onCheckedChange: (Boolean
         Switch(
             checked = checked, onCheckedChange = null, enabled = enabled,
             modifier = Modifier.clearAndSetSemantics {},
-            colors = SwitchDefaults.switchColors(
-                checkedThumbColor = c.onAccent, uncheckedThumbColor = c.onAccent,
-                disabledCheckedThumbColor = c.onAccent, disabledUncheckedThumbColor = c.onAccent,
-                checkedTrackColor = tracks.on, uncheckedTrackColor = tracks.off,
-                disabledCheckedTrackColor = tracks.on, disabledUncheckedTrackColor = tracks.off,
-            ),
         )
     }
 }
