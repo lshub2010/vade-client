@@ -2,6 +2,33 @@ package vade.ui.pages.chat
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.runtime.LaunchedEffect
+import vade.ui.navigation.GuardInboundRoute
+import androidx.compose.runtime.key
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
+import vade.ui.app.LocalComposerImeGuard
+import vade.ui.app.LocalWorkspaceIntake
+import vade.ui.app.LocalWorkspaceMode
+import vade.ui.app.LocalWorkspaceSession
+import vade.ui.app.LocalRequestComposerFocus
+import vade.ui.app.SkinPreferenceBackend
+import vade.ui.chat.AttachmentState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -41,8 +68,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import vade.ui.app.TrackTextInputFocus
+import vade.ui.chat.ChatPhase
 import vade.ui.chat.ChatFixtures
 import vade.ui.chat.ChatState
+import vade.ui.chat.ComposerBudget
 import vade.ui.ds.components.GlassSurface
 import vade.ui.ds.motion.pressScale
 import vade.ui.ds.tokens.VadeDesign
@@ -55,7 +84,7 @@ import vade.ui.icon.VadeIcons
  * 功能清单（全部保留旧行为）：
  *  - 多行自适应：`min 48dp / max 140dp`，超过 6 行内部滚动；
  *  - 发送 / 停止同槽：流式中显示 ■（点 = `stop`），否则 ↑（点 = `submit`）；
- *  - 附件按钮 → `stageUpload`（真实可注入上传通道；本轮仍无文件选择器）；
+ *  - 附件按钮 → `stageUpload`（配对后仅使用宿主选择器；演示源保留示例）；
  *  - 高级参数入口：齿轮按钮展开面板；宿主可用 [advancedContent] 注入页面级参数
  *    （模型 chip 等，等价于旧 `InputBar(secondRow = …)`），没有注入时显示键盘与上限提示；
  *  - 草稿持久化：`ChatState.updateDraft` 写回 `DraftStore`（按 sessionId 分区，防抖 500ms）；
@@ -73,22 +102,81 @@ fun ChatComposer(
     enabled: Boolean = true,
     advancedContent: (@Composable () -> Unit)? = null,
     onHeightChanged: ((Int) -> Unit)? = null,
-    /**
-     * FR-8.30 · 当前草稿里那一段引用块的前缀（`> 摘要\n\n`）；`null` = 没有引用。
-     * 传进来只为**显示引用条**：引用本身就写在 [ChatState.draft] 里，所以提交路径不吃引用参数。
-     */
-    quoted: String? = null,
-    /** 引用条的关闭按钮：由宿主把草稿里的那段前缀删掉（页面持有前缀，输入框不猜）。 */
-    onClearQuote: () -> Unit = {},
 ) {
     val colors = VadeDesign.colors
-    var advanced by remember(state.sessionId) { mutableStateOf(false) }
+    if (state.sessionClosed || state.closeNeedsReload) {
+        TerminalTranscriptFooter(state, enabled, modifier, onHeightChanged)
+        return
+    }
+    val miuix = vade.ui.app.LocalMiuixWorkspace.current
+    val workspace = LocalWorkspaceMode.current != null
+    var expanded by remember(state) { mutableStateOf(false) }
+    val uploads = LocalWorkspaceIntake.current?.takeIf { it.owner === state }
+    val picking = uploads?.preparing != null
+    val canAdd = state.canStageFiles && !picking && state.staged.size < ChatState.MAX_PER_TURN &&
+        (!state.isRealSource || uploads != null)
+    val finished = state.staged.count { it.attachment.state == AttachmentState.Uploaded }
+    val outbox = LocalChatOutbox.current
+    val offline = outbox?.offline(state) == true
+    val textEnabled = enabled || offline
+    val pending = outbox?.rows?.isNotEmpty() == true
+    val blocked = (workspace && (picking || finished < state.staged.size || state.currentInput != null)) ||
+        outbox?.maySubmit(state) == false
+    fun send() {
+        if (outbox != null) outbox.submit(state) else if (enabled) state.submit()
+    }
+    val enterPref = "vade.workspace.enterSends.v1"
+    var enterSends by remember(workspace) { mutableStateOf(workspace && SkinPreferenceBackend.read(enterPref) != "off") }
+    val focusManager = LocalFocusManager.current
+    val attachmentFocus = remember { FocusRequester() }
+    val editorFocus = remember { FocusRequester() }
+    val queueFocus = remember { FocusRequester() }
+    val sendFocus = remember { FocusRequester() }
+    val focusNewDraft = LocalRequestComposerFocus.current
+    LaunchedEffect(state, focusNewDraft, enabled) {
+        if (enabled && focusNewDraft?.invoke(state.sessionId) == true) editorFocus.requestFocus()
+    }
+    var editor by remember(state) { mutableStateOf(TextFieldValue(state.draft, TextRange(state.draft.length))) }
+    // Only rebase on a real external change (e.g. successful send), never on a cursor
+    // move or composition update. Rebuilding TextFieldValue on every key loses IME state.
+    val field = if (editor.text == state.draft) editor else TextFieldValue(state.draft, TextRange(state.draft.length))
+    // The send slot stays a stop action throughout streaming. Queueing is separate,
+    // available only in a real, ready desktop/web session, never in a fixture.
+    val queueVisible = workspace && state.isRealSource && state.isStreaming && state.phase == ChatPhase.Ready
+    val queueEnabled = queueVisible && textEnabled && field.composition == null && !blocked && state.canSend
+    LaunchedEffect(field.text) { if (editor.text != state.draft) editor = field }
+    var advanced by remember(state) { mutableStateOf(false) }
+    var choosingModel by remember(state) { mutableStateOf(false) }
+    var showingUsage by remember(state) { mutableStateOf(false) }
+    val client = LocalWorkspaceSession.current?.client
+    LaunchedEffect(state, client, enabled, state.phase) {
+        if (workspace && enabled && client != null && state.phase == ChatPhase.Ready) state.models?.watch()
+    }
+    var modelRequest by remember(state) { mutableStateOf(0) }
+    fun openModels() {
+        if (miuix) {
+            modelRequest++
+            return
+        }
+        advanced = true
+        choosingModel = true
+        showingUsage = false
+    }
+    fun openUsage() {
+        advanced = true
+        choosingModel = false
+        showingUsage = true
+    }
     var inputFocused by remember(state.sessionId) { mutableStateOf(false) }
+    GuardInboundRoute {
+        inputFocused || editor.composition != null || choosingModel || uploads?.preparing != null
+    }
     val panelShape = RoundedCornerShape(VadeDesign.radii.xl)
 
     // 全局快捷键（⌘/Ctrl+N、⌘/Ctrl+1..4 …）在输入框聚焦时必须让路：焦点在文字里，
     // 这些组合键属于输入法 / 文本编辑。注册表由组合根读，见 `vade.ui.app.InputFocus`。
     TrackTextInputFocus(inputFocused)
+    if (inputFocused) LocalComposerImeGuard.current?.invoke()
 
     Column(
         modifier = modifier
@@ -103,11 +191,24 @@ fun ChatComposer(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(VadeDesign.spacing.space8),
     ) {
+        if (outbox != null) {
+            val hint = when {
+                outbox.observed?.writable == false -> "当前连接没有发送权限。"
+                outbox.full -> "待发文本已达 20 条，请先处理待发内容。"
+                offline && (state.staged.isNotEmpty() || state.draftQuote != null) -> "附件和引用请在重连后发送。"
+                pending || offline -> "仅暂存本次打开期间的文本。重连后按序补发，切换会话暂停，关闭或换配对将清空。"
+                else -> null
+            }
+            if (hint != null) DsText(hint, color = colors.textSecondary, style = VadeDesign.typography.caption)
+        }
         // 行形态 11 · 队列条：每条排队回合一行，取消按钮逐个生效。
-        // FR-8.30 · 引用条只在**草稿里还留着那段引用**时画：用户手动删掉引用文字后，
-        // 条子跟着消失（读草稿在 composer 内部，不让整页每次敲键都重组）。
-        if (quoted != null && state.draft.startsWith(quoted)) {
-            QuoteBar(quoted = quoted, onClear = onClearQuote)
+        state.quoteCheckNotice?.let { status ->
+            if (state.quoteNeedsReopen) DsText(status, style = VadeDesign.typography.caption, color = colors.primary)
+            else QuoteBar(quoted = status, changed = false, onClear = state::cancelQuote)
+        }
+        state.draftQuote?.let { quote ->
+            // Structured quote is not user-editable draft text and never sent as a fake prefix.
+            QuoteBar(quoted = quote.text, changed = quote.changed, onClear = state::cancelQuote)
         }
         if (state.queue.isNotEmpty()) {
             Column(
@@ -115,11 +216,14 @@ fun ChatComposer(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(VadeDesign.radii.md))
                     .background(colors.primary.copy(alpha = 0.06f))
+                    .heightIn(max = 144.dp)
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = VadeDesign.spacing.space8, vertical = VadeDesign.spacing.space4),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 state.queue.forEachIndexed { index, turn ->
-                    QueuedTurnRow(state = state, turn = turn, position = index + 1)
+                    // A peer's pending turns are not in the local cancellable list.
+                    QueuedTurnRow(state, turn, position = turn.queuePos.takeIf { it > 0 } ?: (index + 1))
                 }
             }
         }
@@ -127,47 +231,155 @@ fun ChatComposer(
         // 行形态 9 · 已暂存附件（上传进度 / 失败重试 / 取消）。
         if (state.staged.isNotEmpty()) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(VadeDesign.spacing.space8),
             ) {
-                state.staged.take(2).forEach { staged ->
-                    UploadProgressRow(
-                        staged = staged,
-                        modifier = Modifier.weight(1f),
-                        onCancel = {
-                            staged.uploadId?.let { state.cancelUpload(it) }
-                                ?: state.removeStaged(staged.attachment.fileId)
-                        },
-                        onRetry = when {
-                            staged.uploadId != null && staged.isUploadFailed() ->
-                                ({ state.retryUpload(staged.uploadId!!) })
-
-                            staged.uploadId == null && staged.isUploadFailed() ->
-                                ({
-                                    state.removeStaged(staged.attachment.fileId)
-                                    state.attach(staged)
-                                })
-
-                            else -> null
-                        },
-                    )
+                state.staged.forEach { staged ->
+                    val id = staged.uploadId ?: staged.attachment.fileId
+                    key(id) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (workspace && state.staged.size > 1) AttachmentHandle(state, id)
+                            UploadProgressRow(
+                                staged = staged,
+                                serverThumbnail = freshUploadThumbnail(state, staged),
+                                modifier = Modifier.width(230.dp),
+                                onCancel = {
+                                    staged.uploadId?.let { state.cancelUpload(it) }
+                                        ?: state.removeStaged(staged.attachment.fileId)
+                                },
+                                onRetry = when {
+                                    staged.requiresSelection -> null
+                                    staged.uploadId != null && staged.isUploadFailed() ->
+                                        ({ state.retryUpload(staged.uploadId!!) })
+                                    staged.uploadId == null && staged.isUploadFailed() ->
+                                        ({
+                                            state.removeStaged(staged.attachment.fileId)
+                                            state.attach(staged)
+                                        })
+                                    else -> null
+                                },
+                            )
+                        }
+                    }
                 }
             }
-            if (state.staged.size > 2) {
+        }
+        val review = state.visionReview
+        if (workspace && review != null) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp)) {
+                DsText(review.name, style = VadeDesign.typography.caption, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis, color = colors.onSurface)
+                DsText(review.prompt, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    style = VadeDesign.typography.caption, color = colors.textSecondary)
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+                    val canAct = enabled && state.canStageFiles && !picking
+                    DsText("切换模型", Modifier.clickable(enabled = canAct, role = Role.Button,
+                        onClick = ::openModels).padding(12.dp), style = VadeDesign.typography.caption, color = colors.primary)
+                    if (review.asFileAllowed || review.canResume) DsText(
+                        review.button, Modifier.clickable(enabled = canAct, role = Role.Button) {
+                            state.resolveVision(review, asFile = review.asFileAllowed)
+                        }.padding(12.dp), style = VadeDesign.typography.caption, color = colors.primary,
+                    )
+                    DsText("移除图片", Modifier.clickable(enabled = canAct, role = Role.Button) {
+                        state.cancelUpload(review.uploadId)
+                    }.padding(12.dp), style = VadeDesign.typography.caption, color = colors.danger)
+                }
+            }
+        } else if (workspace && state.unknownVision) {
+            DsText("图片能力未知，将由服务端判断。", Modifier.padding(horizontal = 10.dp),
+                style = VadeDesign.typography.caption, color = colors.textSecondary)
+        }
+        if (workspace && review == null && state.models?.snapshot?.unavailable == true && !choosingModel) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                DsText("当前模型不可用，发送前请切换模型。", Modifier.weight(1f),
+                    style = VadeDesign.typography.caption, color = colors.danger)
+                DsText("切换模型", Modifier.clickable(enabled = enabled, role = Role.Button, onClick = ::openModels)
+                    .padding(12.dp), style = VadeDesign.typography.caption, color = colors.primary)
+            }
+        }
+        if (workspace && !showingUsage) UsageHint(state.sessionId, ::openUsage)
+        ComposerBudgetHint(state.draftBudget)
+        val attachmentNotice = when {
+            state.currentInput != null -> "请先回答当前问题，再继续发送消息。"
+            uploads?.preparing != null -> uploads.preparing
+            uploads?.failure != null -> uploads.failure
+            state.staged.any { it.requiresSelection } -> "草稿文件需要重新上传。请移除对应条目后重新选择。"
+            state.staged.any { it.isUploadFailed() } -> "附件上传失败。请重试或移除后再发送。"
+            state.staged.any { it.attachment.mime.startsWith("image/") } -> "图片已压缩，原图未保留。"
+            else -> null
+        }
+        if (attachmentNotice != null) {
+            val failed = uploads?.failure != null
+            Row(
+                Modifier.fillMaxWidth().then(if (failed) Modifier
+                    .border(1.dp, colors.danger, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 10.dp) else Modifier),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 DsText(
-                    text = "还有 ${state.staged.size - 2} 个附件（单轮上限 ${ChatState.MAX_PER_TURN}）",
-                    style = VadeDesign.typography.micro,
-                    color = colors.textSecondary,
-                    modifier = Modifier.fillMaxWidth(),
-                    maxLines = 1,
+                    text = attachmentNotice, style = VadeDesign.typography.caption,
+                    color = if (failed) colors.danger else colors.textSecondary,
+                    modifier = Modifier.weight(1f).heightIn(max = 100.dp)
+                        .verticalScroll(rememberScrollState())
+                        .semantics { liveRegion = if (failed) LiveRegionMode.Assertive else LiveRegionMode.Polite },
                 )
+                if (failed && uploads != null) {
+                    if (canAdd) DsText(
+                        text = "换一个", color = colors.primary, style = VadeDesign.typography.caption,
+                        modifier = Modifier.clickable(role = Role.Button) { uploads.select() }.padding(12.dp),
+                    )
+                    ChatIconAction(VadeIcons.Close, "关闭提示", uploads::dismissFailure, size = 44.dp)
+                }
             }
         }
 
+        @Composable
+        fun TurnActions() {
+            if (queueVisible) {
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(VadeDesign.radii.full))
+                        .background(if (queueEnabled) colors.primary else colors.surfaceElevated)
+                        .focusRequester(queueFocus)
+                        .focusProperties { previous = editorFocus; next = sendFocus }
+                        .workspaceFocusRing()
+                        .clickable(enabled = queueEnabled, role = Role.Button) {
+                            // A stale click must never turn into a stop or a different action.
+                            if (state.isStreaming && state.phase == ChatPhase.Ready &&
+                                state.currentInput == null && state.canSend && !blocked
+                            ) send()
+                        }
+                        .padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    DsText(
+                        "排队发送", style = VadeDesign.typography.caption.copy(fontWeight = FontWeight.Medium),
+                        maxLines = 1, color = if (queueEnabled) colors.onPrimary else colors.textDisabled,
+                    )
+                }
+            }
+            Spacer(Modifier.width(VadeDesign.spacing.space12))
+            SendOrStop(
+                streaming = state.isStreaming,
+                enabled = if (state.isStreaming) enabled && outbox?.observed?.writable != false
+                    else textEnabled && field.composition == null && !blocked && state.canSend,
+                modifier = Modifier.focusRequester(sendFocus)
+                    .focusProperties { if (workspace) previous = if (queueEnabled) queueFocus else editorFocus }
+                    .workspaceFocusRing(),
+                progress = if (workspace && finished < state.staged.size) "$finished/${state.staged.size}" else null,
+                onSend = {
+                    if (state.isStreaming) {
+                        if (enabled && outbox?.observed?.writable != false) state.stop()
+                    } else if (!blocked && field.composition == null) send()
+                },
+            )
+        }
         Row(verticalAlignment = Alignment.Bottom) {
             GlassSurface(
                 modifier = Modifier.weight(1f),
-                shape = panelShape,
+                shape = if (miuix) RoundedCornerShape(22.dp) else panelShape,
                 tint = colors.surface.copy(alpha = VadeDesign.glass.tintAlpha),
                 contentPadding = PaddingValues(
                     start = VadeDesign.spacing.space8,
@@ -177,54 +389,136 @@ fun ChatComposer(
                 ),
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(VadeDesign.spacing.space4)) {
+                    val inputModifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 24.dp, max = if (workspace) 240.dp else 132.dp)
+                        .semantics { contentDescription = "输入消息" }
+                        .focusRequester(editorFocus)
+                        .focusProperties {
+                            if (workspace && canAdd) previous = attachmentFocus
+                            if (queueEnabled) next = queueFocus
+                            else if (workspace && ((state.canSend && !blocked) || state.isStreaming)) next = sendFocus
+                        }
+                        .workspaceFocusRing()
+                        .onFocusChanged {
+                            if (inputFocused && !it.isFocused) state.flushDraft()
+                            inputFocused = it.isFocused
+                        }
+                        .onPreviewKeyEvent { event ->
+                            // A multiline BasicTextField otherwise inserts a TAB in the draft.
+                            if (workspace && event.type == KeyEventType.KeyDown && event.key == Key.Tab &&
+                                !event.isCtrlPressed && !event.isMetaPressed && !event.isAltPressed &&
+                                field.composition == null
+                            ) {
+                                focusManager.moveFocus(if (event.isShiftPressed) FocusDirection.Previous else FocusDirection.Next)
+                                true
+                            } else if (event.type == KeyEventType.KeyDown && event.key == Key.V &&
+                                (event.isCtrlPressed || event.isMetaPressed) && !event.isAltPressed &&
+                                !event.isShiftPressed && field.composition == null && uploads?.pasteImage() == true
+                            ) true
+                            else handleComposerKey(
+                                event, state, textEnabled, enterSends, field.composition != null, blocked,
+                                allowQueue = workspace, send = ::send,
+                            )
+                        }
+                    if (miuix) {
+                        top.yukonga.miuix.kmp.basic.TextField(
+                            value = field, enabled = textEnabled,
+                            onValueChange = {
+                                editor = it
+                                if (it.text != state.draft) state.updateDraft(it.text)
+                            },
+                            modifier = inputModifier,
+                            insideMargin = androidx.compose.ui.unit.DpSize(12.dp, 10.dp),
+                            label = if (offline) "输入待发文本" else "输入消息",
+                            cornerRadius = 15.dp, maxLines = if (expanded) 8 else 2,
+                        )
+                    }
                     Row(verticalAlignment = Alignment.Bottom) {
                         ChatIconAction(
                             vector = VadeIcons.Attach,
                             contentDescription = "添加附件",
-                            enabled = enabled,
-                            onClick = { state.stageUpload(ChatFixtures.nextPending(state.staged.size)) },
+                            enabled = enabled && canAdd,
+                            onClick = {
+                                if (!state.isRealSource) {
+                                    state.stageUpload(ChatFixtures.nextPending(state.staged.size))
+                                } else if (uploads != null && !picking) {
+                                    uploads.select()
+                                }
+                            },
+                            modifier = Modifier.focusRequester(attachmentFocus)
+                                .focusProperties { if (workspace) next = editorFocus }
+                                .workspaceFocusRing(),
                             tint = colors.textSecondary,
-                            size = 40.dp,
+                            size = if (workspace) 44.dp else 40.dp,
                             iconSize = 20.dp,
                         )
                         Spacer(Modifier.width(VadeDesign.spacing.space4))
-                        Box(Modifier.weight(1f).padding(vertical = 10.dp)) {
-                            if (state.draft.isEmpty()) {
-                                DsText(
-                                    text = if (enabled) "输入消息…" else "未连接，暂时不能发送",
-                                    style = VadeDesign.typography.body,
-                                    color = colors.textDisabled,
+                        if (miuix) {
+                            MiuixSessionModelControls(state, enabled, Modifier.weight(1f), modelRequest)
+                        } else {
+                            Box(Modifier.weight(1f).padding(vertical = 10.dp)) {
+                                if (state.draft.isEmpty()) {
+                                    DsText(
+                                        text = if (offline) "输入待发文本…" else if (enabled) "输入消息…" else "未连接，暂时不能发送",
+                                        style = VadeDesign.typography.body,
+                                        color = colors.textDisabled,
+                                    )
+                                }
+                                BasicTextField(
+                                    value = field,
+                                    onValueChange = {
+                                        editor = it
+                                        if (it.text != state.draft) state.updateDraft(it.text)
+                                    },
+                                    enabled = textEnabled,
+                                    textStyle = VadeDesign.typography.body.copy(
+                                        color = if (textEnabled) colors.onSurface else colors.textDisabled,
+                                    ),
+                                    cursorBrush = SolidColor(colors.primary),
+                                    maxLines = if (workspace) 10 else 6,
+                                    modifier = inputModifier,
                                 )
                             }
-                            BasicTextField(
-                                value = state.draft,
-                                onValueChange = state::updateDraft,
-                                enabled = enabled,
-                                textStyle = VadeDesign.typography.body.copy(
-                                    color = if (enabled) colors.onSurface else colors.textDisabled,
-                                ),
-                                cursorBrush = SolidColor(colors.primary),
-                                maxLines = 6,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 24.dp, max = 132.dp)
-                                    .onFocusChanged { inputFocused = it.isFocused }
-                                    .onPreviewKeyEvent { event ->
-                                        handleComposerKey(event, state, enabled)
-                                    },
-                            )
                         }
                         ChatIconAction(
                             vector = VadeIcons.PageSettings,
                             contentDescription = if (advanced) "收起高级参数" else "展开高级参数",
                             enabled = enabled,
-                            onClick = { advanced = !advanced },
+                            onClick = { advanced = !advanced; choosingModel = false; showingUsage = false },
+                            modifier = Modifier.workspaceFocusRing(),
                             tint = if (advanced) colors.primary else colors.textSecondary,
-                            size = 40.dp,
+                            size = if (workspace) 44.dp else 40.dp,
                             iconSize = 20.dp,
                         )
+                        if (miuix && !queueVisible) TurnActions()
                     }
+                    if (miuix && queueVisible) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically) { TurnActions() }
+                    }
+                    if (miuix && (expanded || '\n' in field.text)) top.yukonga.miuix.kmp.basic.TextButton(
+                        text = if (expanded) "收起输入框" else "展开输入框",
+                        onClick = { expanded = !expanded }, minHeight = 40.dp,
+                    )
                     if (advanced) {
+                        if (workspace) {
+                            DsText(
+                                if (enterSends) "Enter 发送 · Shift+Enter 换行" else "Enter 换行 · Ctrl/Cmd+Enter 发送",
+                                style = VadeDesign.typography.caption, color = colors.primary,
+                                modifier = Modifier.fillMaxWidth().workspaceFocusRing()
+                                    .clickable(role = Role.Button, onClickLabel = "切换发送快捷键") {
+                                        enterSends = !enterSends
+                                        SkinPreferenceBackend.write(enterPref, if (enterSends) "on" else "off")
+                                    }.padding(12.dp),
+                            )
+                        }
+                        if (workspace && state.isRealSource) {
+                            if (showingUsage) SessionUsagePanel(state.sessionId) { showingUsage = false }
+                            else WorkspaceSessionTools(state, enabled && !picking && !pending, choosingModel, ::openUsage) {
+                                choosingModel = it
+                            }
+                        }
                         val content = advancedContent
                         if (content != null) {
                             content()
@@ -238,7 +532,7 @@ fun ChatComposer(
                             ) {
                                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     DsText(
-                                        text = state.sendHint,
+                                        text = if (workspace) "可选择多个文件、拖入文件或粘贴截图。" else state.sendHint,
                                         style = VadeDesign.typography.micro,
                                         color = colors.textSecondary,
                                     )
@@ -253,27 +547,16 @@ fun ChatComposer(
                     }
                 }
             }
-            Spacer(Modifier.width(VadeDesign.spacing.space12))
-            SendOrStop(
-                streaming = state.isStreaming,
-                enabled = enabled && (state.isStreaming || state.canSend),
-                onSend = { if (state.isStreaming) state.stop() else state.submit() },
-            )
+            if (!miuix) TurnActions()
         }
     }
 }
 
-/**
- * 引用条（FR-8.30）：贴着输入框上沿的一行，说明「这次发送带着一段引用」。
- *
- * 它不是「待发送的隐藏参数」：引用块已经以 `> 摘要` 的形式写进草稿，输入框里看得见、
- * 删得掉。所以这一行的职责只有两个 —— **告诉用户它为什么出现在草稿开头**、以及
- * 提供一个一次删掉整段引用的出口。
- */
+/** An immutable, separately cancellable snapshot; render it only as plain text. */
 @Composable
-private fun QuoteBar(quoted: String, onClear: () -> Unit) {
+private fun QuoteBar(quoted: String, changed: Boolean, onClear: () -> Unit) {
     val colors = VadeDesign.colors
-    val preview = quoted.trim().removePrefix(">").trim().replace('\n', ' ')
+    val preview = quoted
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -296,7 +579,7 @@ private fun QuoteBar(quoted: String, onClear: () -> Unit) {
         Spacer(Modifier.width(VadeDesign.spacing.space8))
         Column(Modifier.weight(1f)) {
             DsText(
-                text = "引用这条消息",
+                text = if (changed) "引用 · 原消息已变更" else "引用这条消息",
                 style = VadeDesign.typography.micro.copy(fontWeight = FontWeight.Medium),
                 color = colors.primary,
                 maxLines = 1,
@@ -306,7 +589,7 @@ private fun QuoteBar(quoted: String, onClear: () -> Unit) {
                     text = preview,
                     style = VadeDesign.typography.micro,
                     color = colors.textSecondary,
-                    maxLines = 1,
+                    maxLines = 5,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -315,7 +598,7 @@ private fun QuoteBar(quoted: String, onClear: () -> Unit) {
             vector = VadeIcons.Close,
             contentDescription = "取消引用",
             onClick = onClear,
-            size = 32.dp,
+            size = 44.dp,
             iconSize = 14.dp,
             tint = colors.textSecondary,
         )
@@ -331,6 +614,8 @@ private fun SendOrStop(
     streaming: Boolean,
     enabled: Boolean,
     onSend: () -> Unit,
+    modifier: Modifier = Modifier,
+    progress: String? = null,
 ) {
     val colors = VadeDesign.colors
     val interaction = remember { MutableInteractionSource() }
@@ -344,21 +629,35 @@ private fun SendOrStop(
         enabled -> colors.onPrimary
         else -> colors.textDisabled
     }
+    if (vade.ui.app.LocalMiuixWorkspace.current) {
+        top.yukonga.miuix.kmp.basic.IconButton(
+            onClick = onSend, enabled = enabled, backgroundColor = fill,
+            minWidth = 48.dp, minHeight = 48.dp, cornerRadius = 24.dp, modifier = modifier,
+        ) {
+            if (!streaming && progress != null) DsText(progress, style = VadeDesign.typography.caption)
+            else VadeIcon(if (streaming) VadeIcons.Stop else VadeIcons.Send,
+                if (streaming) "停止生成" else "发送", size = 22.dp, tint = iconTint)
+        }
+        return
+    }
     Box(
-        modifier = Modifier
+        modifier = modifier
             .size(48.dp)
             .clip(RoundedCornerShape(VadeDesign.radii.full))
             .background(fill)
             .clickable(
                 interactionSource = interaction,
                 indication = null,
-                enabled = enabled || streaming,
+                enabled = enabled,
                 onClick = onSend,
             )
-            .pressScale(interaction, enabled = enabled || streaming),
+            .pressScale(interaction, enabled = enabled),
         contentAlignment = Alignment.Center,
     ) {
-        VadeIcon(
+        if (!streaming && progress != null) {
+            DsText(progress, style = VadeDesign.typography.caption, color = colors.textSecondary,
+                modifier = Modifier.semantics { contentDescription = "附件已就绪 $progress，等待其余附件" })
+        } else VadeIcon(
             vector = if (streaming) VadeIcons.Stop else VadeIcons.Send,
             contentDescription = if (streaming) "停止生成" else "发送",
             size = 22.dp,
@@ -367,29 +666,31 @@ private fun SendOrStop(
     }
 }
 
-/**
- * 键盘契约（纯函数，可被测试直接驱动）：
- *  - `Shift+Enter` = 换行（不消费，交给输入域）；
- *  - `Enter` / `Ctrl+Enter` / `⌘+Enter` = 发送（即使草稿为空也消费，避免空发送被当成
- *    「输入了一个换行」）；
- *  - 流式中 Enter 不发送（停止只走按钮，防止误触）。
- */
-internal fun handleComposerKey(event: KeyEvent, state: ChatState, enabled: Boolean): Boolean {
-    if (event.type != KeyEventType.KeyDown) return false
-    if (!enabled) return false
-    val enter = event.key == Key.Enter || event.key == Key.NumPadEnter
-    if (!enter) return false
-    if (event.isShiftPressed) return false
-    val primary = event.isMetaPressed || event.isCtrlPressed
-    // 桌面习惯：Enter 换行、⌘/Ctrl+Enter 发送（FR-8.36「可反转 Enter 发送」）。
-    // 这里选的是「Enter 不发送」这一档 —— 与旧实现一致，也与大多数桌面 IM 一致。
-    // 移动端不经过这条路径（软键盘走 IME action，见 ChatComposer 的 KeyboardActions）。
-    if (!primary) return false
-    scopeLaunchSubmit(state)
+/** FR-8.36: the IME owns composition keys. Never submit only a subset of a draft. */
+internal fun handleComposerKey(
+    event: KeyEvent, state: ChatState, enabled: Boolean,
+    enterSends: Boolean = false, composing: Boolean = false, blocked: Boolean = false,
+    allowQueue: Boolean = false, send: () -> Unit = { state.submit() },
+): Boolean {
+    if (!enabled || composing || event.type != KeyEventType.KeyDown) return false
+    if (event.key != Key.Enter && event.key != Key.NumPadEnter) return false
+    if (event.isAltPressed || event.isShiftPressed) return false
+    if (!enterSends && !event.isMetaPressed && !event.isCtrlPressed) return false
+    val mayQueue = allowQueue && state.isRealSource && state.phase == ChatPhase.Ready
+    if (!blocked && state.canSend && state.currentInput == null && (!state.isStreaming || mayQueue)) send()
     return true
 }
 
-private fun scopeLaunchSubmit(state: ChatState) {
-    // submit() 同步入口：键盘路径直接改状态（高频操作不加动画），与旧页面一致。
-    state.submit()
+@Composable
+internal fun ComposerBudgetHint(budget: ComposerBudget?) {
+    if (budget == null) return
+    DsText(
+        text = budget.hint,
+        style = VadeDesign.typography.caption,
+        color = if (budget.overLimit) VadeDesign.colors.danger else VadeDesign.colors.textSecondary,
+        modifier = Modifier.fillMaxWidth().semantics {
+            // Announce the threshold once rather than interrupting every keystroke.
+            stateDescription = if (budget.overLimit) "超过单条消息上限" else "接近单条消息上限"
+        },
+    )
 }

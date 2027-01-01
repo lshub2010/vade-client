@@ -1,16 +1,38 @@
 package vade.ui
 
+import vade.ui.pages.chat.WorkspaceDocuments
+
+import androidx.compose.foundation.isSystemInDarkTheme
+import vade.ui.app.MiuixAppearance
+import vade.ui.ds.theme.AppearanceState
+
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import vade.ui.app.LocalDesktopConsolePane
+import vade.ui.app.LocalCloseDesktopConsole
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.painter.BitmapPainter
+import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.FrameWindowScope
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import vade.ui.app.VadeApp
+import vade.ui.pages.modules.NavigationRequest
+import vade.ui.app.WorkspaceHost
 import vade.ui.app.VadeAppTabs
 import vade.ui.icon.IconGallery
 import vade.ui.pages.profile.VadeThemeMode
-import vade.ui.pages.real.rememberRealSources
-import kotlin.system.exitProcess
+import vade.ui.app.ConnectionGate
+import vade.ui.app.desktopDeviceVault
+import vade.ui.app.DesktopWorkspaceAdmin
+import vade.ui.data.rawSourceStrings
+import vade.ui.ds.motion.DesktopMotionProvider
+import java.awt.GraphicsEnvironment
 
 /**
  * Desktop entry point.
@@ -18,13 +40,16 @@ import kotlin.system.exitProcess
  * Flags (used by `ui/tools/capture-window.ps1`, harmless otherwise):
  *   --dest=sessions|activity|capabilities|me
  *                                  first-level tab to start in (default `sessions`)
- *   --size=466x893                 window size in dp (default 466×893, phone-ish)
+ *   --size=466x893                 window size in dp (overrides the desktop default)
  *   --panel=open                   start with the ≥1200dp right panel expanded
  *   --dark                         start in the dark theme (otherwise follow the system;
  *                                  the in-app 「我的 → 外观」 switch still works)
- *   --reduce-motion                K1: 宿主级「减少动效」信号。桌面没有系统级媒体查询可读，
- *                                  所以把 `vade.reducedMotion=true` 系统属性在组合前立起来，
- *                                  `rememberReducedMotion()`（desktop actual）读到的就是它。
+ *   --reduce-motion                Force reduced motion even if Windows animations are on.
+ *                                  Normal launch follows the system when available.
+ *   --verify-install               check the packaged providers and link envelope offline, then exit
+ *   --vade-open <uri>              isolated external session/settings hint; no other flags
+ *   --demo                        use a labelled, isolated fixture instead of pairing
+ *   --legacy-workspace            use the previous manual docking layout
  *   --gallery                      w2-icons: the IconGallery grid (every VadeIcons vector on
  *                                  the §2 dark canvas) instead of the app shell. `--light`
  *                                  flips it to the §2 light canvas. Screenshot-only branch.
@@ -34,51 +59,114 @@ import kotlin.system.exitProcess
  * `--showcase=` / `--motion-probe`）随旧 UI 一起删除：皮肤层已经没有可选项，底栏由壳按
  * 断点决定，搜索与详情由新壳自己管理（`VadeApp` 的 `navState`）。
  *
- * Default size is deliberately phone-shaped: the acceptance screenshots are phone-sized
- * frames, and a phone-shaped window is the only way to see the `<600dp` container on a
- * desktop display.
+ * Default launch fits the usable desktop. Explicit --size remains available for small
+ * window testing, and users can resize to the narrow single-column layout.
  */
 fun main(args: Array<String>) {
+    val activation = desktopProtocolLaunch(args)
+    if (activation == DesktopProtocolLaunch.Reject) return
+    if (args.singleOrNull() == "--verify-install") {
+        verifyDesktopProtocolEnvelope()
+        verifyDesktopInstallation()
+        println("Vade: packaged native and JVM providers are available.")
+        return
+    }
+
+    val demo = args.has("--demo") || System.getenv("VADE_SOURCE")?.lowercase() == "fixtures"
+    // Never open a real profile from an explicitly isolated fixture launch.
+    if (activation == DesktopProtocolLaunch.Hint && demo) return
+
     // K1 · 必须在 `application {}` 组合之前立起来：`rememberReducedMotion()` 在首次组合
     // 就读它，晚一步会让首帧先播满速动画再降级。
     if (args.has("--reduce-motion")) {
         System.setProperty("vade.reducedMotion", "true")
     }
 
-    val dest = args.flag("--dest=")?.let(::parseDest) ?: 0
-    val (width, height) = args.flag("--size=")?.let(::parseSize) ?: (466 to 893)
-    val panelOpen = args.flag("--panel=")?.equals("open", ignoreCase = true) == true
+    val navigation = if (activation == DesktopProtocolLaunch.Hint) {
+        NavigationRequest.launch(args[1])
+    } else NavigationRequest.desktop(args)
+    // A navigation delivery must not combine with developer flags that load/save dock panes.
+    val dest = if (navigation == null) args.flag("--dest=")?.let(::parseDest) ?: 0 else 0
+    val (width, height) = args.flag("--size=")?.let(::parseSize) ?: initialWindowSize()
+    val panelOpen = navigation == null && args.flag("--panel=")?.equals("open", ignoreCase = true) == true
     val dark = args.has("--dark") || System.getenv("VADE_DARK") == "1"
     // w2-icons: IconGallery acceptance page (--gallery), dark §2 canvas unless --light.
     val gallery = args.has("--gallery")
     val galleryLight = args.has("--light")
 
+    val miuixWorkspace = !gallery && !args.has("--legacy-workspace")
+    val reduceTransparency = args.has("--reduce-transparency")
+
     application {
-        Window(
-            onCloseRequest = ::exitApplication,
-            title = WINDOW_TITLE,
-            state = rememberWindowState(width = width.dp, height = height.dp),
-        ) {
+        val icon = remember { BitmapPainter(DesktopBrand.image.toComposeImageBitmap()) }
+        val state = rememberWindowState(width = width.dp, height = height.dp)
+        val previewAppearance = if (miuixWorkspace) remember {
+            MiuixAppearance(AppearanceState(vade.ui.app.SkinPreferenceBackend),
+                if (dark) VadeThemeMode.Dark else VadeThemeMode.FollowSystem)
+        } else null
+        val windowBody: @Composable FrameWindowScope.(Boolean) -> Unit = { useOpaqueUi ->
             if (gallery) {
-                // w2-icons: the icon vocabulary page. Colours are the documented §2 tokens
-                // (dark 0x0E0E10/0xEDEDF0/0x9A9AA3, light 0xF7F7F8/0x17171A/0x6B6B73) — the
-                // gallery is a shape-verification page, not a product surface, so it reads
-                // no theme. See shots/w2-icons/RESULT.md.
+                // The established icon validation branch is independent of the preview shell/theme.
                 IconGallery(
                     tint = if (galleryLight) Color(0xFF17171A) else Color(0xFFEDEDF0),
                     labelColor = if (galleryLight) Color(0xFF6B6B73) else Color(0xFF9A9AA3),
                     background = if (galleryLight) Color(0xFFF7F7F8) else Color(0xFF0E0E10),
                 )
-            } else {
-                VadeApp(
-                    initialDest = dest,
-                    initialPanelOpen = panelOpen,
-                    initialThemeMode = if (dark) VadeThemeMode.Dark else VadeThemeMode.FollowSystem,
-                    // 第 8 棒 · 真 core 的五个页面源。组合期只建一次（内部是 remember +
-                    // DisposableEffect：销毁时关连接）。没有真源配置时返回 null，VadeApp
-                    // 保持第 7 棒的假源路径（展厅 / 截图逐字节不变）。
-                    realSources = rememberRealSources(),
-                )
+            } else DesktopMotionProvider {
+                WorkspaceHost(
+                    browser = false,
+                    reduceTransparency = useOpaqueUi,
+                    miuixWorkspace = miuixWorkspace,
+                    miuixAppearance = previewAppearance,
+                    picker = if (demo) null else remember(window) { DesktopWorkspacePicker(window) },
+                    imageDownloader = if (demo) null else remember(window) { DesktopStoredImages(window) },
+                    bell = remember(window) { DesktopWorkspaceBell(window) },
+                ) {
+                    ConnectionGate(
+                        demo = demo,
+                        desktopLaunch = if (navigation == null) ::rawSourceStrings else null,
+                        navigation = navigation,
+                        deviceVault = if (demo) null else remember { desktopDeviceVault() },
+                        admin = if (demo) null else remember { DesktopWorkspaceAdmin() },
+                        diagnosticSave = remember(window) { DesktopDiagnosticSave(window) },
+                        allowLegacyAdmin = !miuixWorkspace,
+                    ) { sources ->
+                        val workspaceBody: @Composable () -> Unit = {
+                            VadeApp(
+                                initialDest = dest,
+                                navigation = navigation,
+                                initialPanelOpen = panelOpen,
+                                initialThemeMode = if (dark) VadeThemeMode.Dark else VadeThemeMode.FollowSystem,
+                                realSources = sources,
+                            )
+                        }
+                        val consoleScope = rememberCoroutineScope()
+                        val localConsole = remember(sources) { DesktopLocalConsole(consoleScope) }
+                        DisposableEffect(localConsole) { onDispose { localConsole.stop(clear = true) } }
+                        CompositionLocalProvider(
+                            LocalDesktopConsolePane provides { DesktopLocalConsolePane(localConsole) },
+                            LocalCloseDesktopConsole provides { localConsole.stop(clear = true) },
+                        ) {
+                            if (miuixWorkspace) WorkspaceDocuments(content = workspaceBody)
+                            else workspaceBody()
+                        }
+                    }
+                }
+            }
+        }
+        if (miuixWorkspace) {
+            VadeDesktopWindow(
+                onCloseRequest = ::exitApplication,
+                title = WINDOW_TITLE,
+                forceDark = previewAppearance?.dark(isSystemInDarkTheme()),
+                reduceTransparency = reduceTransparency,
+                icon = icon,
+                state = state,
+                content = windowBody,
+            )
+        } else {
+            Window(onCloseRequest = ::exitApplication, title = WINDOW_TITLE, icon = icon, state = state) {
+                windowBody(reduceTransparency)
             }
         }
     }
@@ -121,3 +209,13 @@ private fun parseSize(raw: String): Pair<Int, Int>? {
     if (w < 320 || h < 320) return null
     return w to h
 }
+
+
+private fun initialWindowSize(): Pair<Int, Int> {
+    val usable = GraphicsEnvironment.getLocalGraphicsEnvironment().maximumWindowBounds
+    return fitWindowToDesktop(usable.width, usable.height)
+}
+
+// Bounds are AWT logical pixels; leave room for decorations and always permit small screens.
+internal fun fitWindowToDesktop(width: Int, height: Int): Pair<Int, Int> =
+    (width - 32).coerceIn(1, 1280) to (height - 48).coerceIn(1, 840)

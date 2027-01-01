@@ -125,17 +125,15 @@ class R5GapsTest {
     // --- FR-8.30 · 引用摘要 --------------------------------------------------
 
     @Test
-    fun quotePrefixKeepsTwoLinesAndSixtyChars() {
-        val prefix = quotePrefix("第一行\n\n第二行\n第三行")
-        assertTrue(prefix.startsWith("> 第一行 第二行"))
-        assertTrue(prefix.endsWith("\n\n"))
-
-        val long = quotePrefix("甲".repeat(200))
-        // "> " + 60 字 + "..." + 两个换行
-        assertEquals("> " + "甲".repeat(60) + "...\n\n", long)
-
-        // 纯空白正文引用不出东西（调用方据此视为「引用无效」）。
-        assertEquals("", quotePrefix("   \n\n  "))
+    fun quoteJumpUsesReverseScrollAndShowsStaleOrMissingSnapshotState() {
+        assertEquals(900, quoteScrollOffset(900, 0))
+        assertEquals(550, quoteScrollOffset(900, 350))
+        assertEquals(0, quoteScrollOffset(900, 1400))
+        assertEquals(0, quoteScrollOffset(0, 380))
+        assertTrue("原消息已变更" in quoteLabel(changed = true, available = true))
+        assertFalse("原消息已变更" in quoteLabel(changed = false, available = true))
+        assertTrue("原消息不在当前记录中" in quoteLabel(changed = true, available = false))
+        assertFalse("回到原消息" in quoteLabel(changed = true, available = false))
     }
 
     // --- FR-8.53 · 审批倒计时读数 -------------------------------------------

@@ -354,7 +354,9 @@ fun projectBudget(budget: BudgetUsage?): BudgetRows? {
         enforced = when (budget.enforced) {
             null -> TokenCell.NotReported
             true -> TokenCell.Value("超出即阻断（enforce=block）")
-            false -> TokenCell.Value("仅警告，不阻断")
+            // The live Core also returns false below the threshold in block mode.
+            // Describe this report, never predict the policy after a future overrun.
+            false -> TokenCell.Value(if (budget.stateEnum == BudgetState.WARN) "当前仅警告，不阻断" else "当前不阻断")
         },
         // limit=0 ⇒ the server sends ratio=null + state=off (rpc.json notes): no budget is
         // configured, so the caption says「未启用」and never a fabricated 0%.

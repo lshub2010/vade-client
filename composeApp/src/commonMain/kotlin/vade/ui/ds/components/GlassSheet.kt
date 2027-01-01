@@ -8,6 +8,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.padding
+import vade.ui.app.LocalWorkspaceMode
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -76,6 +81,25 @@ fun GlassSheet(
     title: String? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    if (vade.ui.app.LocalMiuixWorkspace.current) {
+        BoxWithConstraints(modifier.fillMaxSize()) {
+            val body: @Composable () -> Unit = {
+                Column(Modifier.fillMaxWidth().heightIn(max = maxHeight * .78f), content = content)
+            }
+            if (maxWidth >= 640.dp) {
+                top.yukonga.miuix.kmp.overlay.OverlayDialog(
+                    show = visible, title = title, maxWidth = 640.dp, onDismissRequest = onDismissRequest,
+                    renderInRootScaffold = false, content = body,
+                )
+            } else {
+                top.yukonga.miuix.kmp.overlay.OverlayBottomSheet(
+                    show = visible, title = title, onDismissRequest = onDismissRequest,
+                    renderInRootScaffold = false, content = body,
+                )
+            }
+        }
+        return
+    }
     val reduced = rememberReducedMotion()
     val progress by animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
@@ -97,7 +121,8 @@ fun GlassSheet(
         if (!visible) dragOffset.snapTo(0f)
     }
 
-    Box(modifier.fillMaxSize()) {
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        val floating = LocalWorkspaceMode.current != null && maxWidth >= 640.dp
         // 遮罩：点击关闭；透明度跟着 progress 走（减少动效时这是唯一保留的动效）。
         Box(
             Modifier
@@ -112,16 +137,18 @@ fun GlassSheet(
 
         Column(
             modifier = Modifier
+                .then(if (floating) Modifier.widthIn(max = 620.dp).padding(vertical = 20.dp) else Modifier)
                 .fillMaxWidth()
-                .align(Alignment.BottomCenter)
+                .align(if (floating) Alignment.Center else Alignment.BottomCenter)
                 .offset {
                     IntOffset(
                         x = 0,
-                        y = (dragOffset.value + (1f - progress) * sheetHeight).roundToInt(),
+                        y = (dragOffset.value + (1f - progress) * (if (floating) 16.dp.toPx() else sheetHeight)).roundToInt(),
                     )
                 }
                 .onSizeChanged { sheetHeight = it.height.toFloat() }
-                .pointerInput(Unit) {
+                .pointerInput(floating) {
+                    if (floating) return@pointerInput
                     val tracker = VelocityTracker()
                     detectVerticalDragGestures(
                         onDragStart = { tracker.resetTracking() },
@@ -166,7 +193,7 @@ fun GlassSheet(
         ) {
             GlassSurface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(
+                shape = if (floating) RoundedCornerShape(VadeDesign.radii.xl) else RoundedCornerShape(
                     topStart = VadeDesign.radii.xl,
                     topEnd = VadeDesign.radii.xl,
                 ),
@@ -178,7 +205,7 @@ fun GlassSheet(
                         .navigationBarsPadding(),
                 ) {
                     // 拖拽把手
-                    Box(
+                    if (!floating) Box(
                         Modifier
                             .align(Alignment.CenterHorizontally)
                             .width(40.dp)

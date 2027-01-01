@@ -1,5 +1,8 @@
 package vade.ui.pages.capabilities
 
+import vade.ui.pages.modules.LocalModuleHost
+import vade.ui.pages.modules.ModuleEntries
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -70,6 +73,10 @@ fun CapabilitiesPage(
 ) {
     val colors = VadeDesign.colors
     val state by source.capabilities.collectAsState()
+    val workspace = vade.ui.app.LocalMiuixWorkspace.current
+    var query by remember(source) { mutableStateOf("") }
+    var filter by remember(source) { mutableStateOf(0) }
+    val modules = LocalModuleHost.current
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     var expanded by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -99,6 +106,12 @@ fun CapabilitiesPage(
             item(key = "fixture-note", contentType = "note") { PageFixtureNote() }
         }
 
+        if (modules != null && (modules.error != null || modules.nav.note != null ||
+                modules.routes.any { it.canEnter(false) && (!modules.wide || it.page.entry == "capabilities") })) {
+            item(key = "module-pages", contentType = "pages") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { ModuleEntries(modules, panel = false) }
+            }
+        }
         when (val current = state) {
             CapabilitiesState.Loading -> item(key = "loading", contentType = "status") {
                 PageStatusCard(
@@ -142,7 +155,20 @@ fun CapabilitiesPage(
             }
 
             is CapabilitiesState.Loaded -> {
-                val groups = capabilityGroups(current.modules)
+                val matches = current.modules.filter { entry ->
+                    (filter == 0 || entry.available == (filter == 1)) &&
+                        listOf(entry.id, entry.title, entry.description).any { it.contains(query.trim(), true) }
+                }
+                val groups = capabilityGroups(matches)
+                if (workspace) item(key = "catalog-filter") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        vade.ui.pages.PageSearchField(query, { query = it }, "查找模块、工具或模型")
+                        vade.ui.app.WorkspaceTabs(
+                            tabs = listOf("全部", "可用", "不可用"), selectedTabIndex = filter,
+                            onTabSelected = { filter = it }, minWidth = 76.dp)
+                        if (matches.isEmpty()) PageText("未找到符合条件的模块。")
+                    }
+                }
                 val available = current.modules.count { it.available }
                 item(key = "summary", contentType = "summary") {
                     Row(
@@ -162,7 +188,7 @@ fun CapabilitiesPage(
                     item(key = "group-${group.kind.name}", contentType = "group-header") {
                         PageSectionLabel(
                             text = "${group.kind.label()}（${group.modules.size}）",
-                            modifier = Modifier.padding(top = VadeDesign.spacing.space8, bottom = VadeDesign.spacing.space4),
+                            modifier = Modifier.padding(top = VadeDesign.spacing.space4),
                         )
                     }
                     item(key = "group-card-${group.kind.name}", contentType = "group-card") {
@@ -175,7 +201,7 @@ fun CapabilitiesPage(
                         )
                     }
                 }
-                item(key = "tail", contentType = "tail") {
+                if (!workspace) item(key = "tail", contentType = "tail") {
                     PageText(
                         text = "不可用的能力保留在列表里并写明原因 —— 藏起来只会让人以为它被删了。",
                         modifier = Modifier.padding(top = VadeDesign.spacing.space8),
@@ -261,7 +287,7 @@ private fun CapabilityRow(
                 DetailPair(
                     label = "页面",
                     value = if (module.pageCount > 0) {
-                        "${module.pageCount} 个模块页面（宿主随模块页一棒接入）"
+                        "${module.pageCount} 个模块页面"
                     } else {
                         "没有声明页面"
                     },

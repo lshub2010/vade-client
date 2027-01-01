@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- miuix-blur-android declares minSdk 33 (RuntimeShader). Its whole pipeline is
+         API-gated (isRuntimeShaderSupported() = SDK_INT >= TIRAMISU, every RuntimeShader
+         use is @RequiresApi(33)), so on Android 12 and below the liquid-glass surfaces
+         degrade to plain tint without blur — no crash path. Overriding keeps the app's
+         minSdk 24; verified against miuix-shader-android 0.9.4 sources (see RESULT.md). -->
+    <uses-sdk tools:overrideLibrary="top.yukonga.miuix.kmp.blur" />
+
+    <!-- A2: the whole app talks to a local core over the network (POST /ui/session +
+         ws:// upgrade). Without INTERNET every socket call fails with a SecurityException
+         and the failure surfaced as "网络不通" — the real source was dead on Android by
+         construction. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <queries>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+        <intent>
+            <action android:name="android.media.action.IMAGE_CAPTURE" />
+        </intent>
+    </queries>
+
+    <!-- A2: cleartext is opt-in per host, not app-wide (Android 9+ defaults to deny).
+         The allow-list — loopback and, in debug builds only, emulator host aliases — and the reason every
+         other host must use TLS are documented in res/xml/network_security_config.xml. -->
+    <application
+        android:allowBackup="false"
+        android:icon="@mipmap/ic_vade_agent"
+        android:roundIcon="@mipmap/ic_vade_agent_round"
+        android:label="Vade"
+        android:networkSecurityConfig="@xml/network_security_config"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.Vade">
+        <activity
+            android:name="vade.android.AndroidRewriteActivity"
+            android:launchMode="singleTop"
+            android:windowSoftInputMode="adjustResize"
+            android:exported="true"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode|density">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- Navigation only, not pair/bind/task/approval or arbitrary URLs. Runtime checks the raw URI. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="vade" android:host="session" android:pathPrefix="/" />
+                <data android:scheme="vade" android:host="module" android:pathPrefix="/" />
+                <data android:scheme="vade" android:host="settings" android:pathPrefix="/" />
+            </intent-filter>
+        </activity>
+        <!-- g-shadow-android probe: no intent filter, explicit component only. exported=true
+             because adb shell (uid 2000) cannot start non-exported activities on this API
+             level — a dev probe on the emulator, never reachable from the launcher. -->
+    </application>
+
+</manifest>

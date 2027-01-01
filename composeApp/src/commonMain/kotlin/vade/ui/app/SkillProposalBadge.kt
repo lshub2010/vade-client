@@ -31,7 +31,7 @@ import vade.ui.pages.skills.SkillsState
 /**
  * FR-8.74 · 壳顶栏的「技能提案」徽标。
  *
- * 数据只从 [SkillsSource] 的流里数：**待审核（[SkillStatus.Pending]）才算「等你决定」**。
+ * [SkillsSource] 只统计待审行；到达的新提案在用户主动刷新管理面前单独提示。
  * 已启用 / 已停用 / 不可用都不是提案 —— 把它们算进来，徽标就会常年挂着一个甩不掉的数字。
  *
  * 三条显示规则：
@@ -51,7 +51,8 @@ fun SkillProposalBadge(
     modifier: Modifier = Modifier,
 ) {
     val state by source.skills.collectAsState()
-    val count = proposalCount(state)
+    val unread = LocalWorkspaceNotices.current?.skillCount ?: 0
+    val count = if (unread > 0) unread else proposalCount(state)
     if (count <= 0) return
     val colors = VadeDesign.colors
     val interaction = remember { MutableInteractionSource() }
@@ -66,7 +67,8 @@ fun SkillProposalBadge(
                 onClick = onClick,
             )
             .pressScale(interaction)
-            .semantics { contentDescription = "有 $count 条技能提案待审核，前往我的·技能" }
+            .semantics { contentDescription = if (unread > 0) "收到 $count 条技能提案，前往我的·技能核对"
+                else "有 $count 条技能提案待审核，前往我的·技能" }
             .padding(horizontal = VadeDesign.spacing.space12, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -86,7 +88,7 @@ fun SkillProposalBadge(
 
 /** 待审核提案数（纯函数，可单测）：只有 `Loaded` 且状态是 `Pending` 的条目才计数。 */
 fun proposalCount(state: SkillsState): Int = when (state) {
-    is SkillsState.Loaded -> state.skills.count { it.status == SkillStatus.Pending }
+    is SkillsState.Loaded -> state.skills.count { it.awaitingReview }
     else -> 0
 }
 

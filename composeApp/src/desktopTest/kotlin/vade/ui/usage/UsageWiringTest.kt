@@ -10,6 +10,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -81,6 +82,14 @@ class UsageWiringTest {
     }
 
     @Test
+    fun belowTheThresholdFalseEnforcedDoesNotPromiseWarningOnlyPolicy() {
+        val budget = projectBudget(BudgetUsage("session", 10_000, 1_000, 0.1, "ok", false))!!
+        val caption = budgetCaption(budget)
+        assertTrue("当前不阻断" in caption)
+        assertFalse("仅警告" in caption)
+    }
+
+    @Test
     fun warnedBudgetKeepsTheRawStateAndPercent() {
         val rows = projectBudget(
             BudgetUsage(scope = "session", limit = 20_000, used = 17_000, ratio = 0.85, state = "warn", enforced = false),
@@ -141,8 +150,10 @@ class UsageWiringTest {
         assertEquals(TokenCell.Value("150"), rows.total, "总 tokens 原样显示服务端 total_tokens")
         assertEquals(true, rows.totalMatches)
         // 不变式：total == chat + aux（同一组数字，两个视图）。
-        assertEquals(150L, result.chat!!.totalTokens + result.aux!!.totalTokens)
-        assertEquals(result.totalTokens, result.chat.totalTokens + result.aux.totalTokens)
+        val chat = assertNotNull(result.chat)
+        val aux = assertNotNull(result.aux)
+        assertEquals(150L, chat.totalTokens + aux.totalTokens)
+        assertEquals(result.totalTokens, chat.totalTokens + aux.totalTokens)
     }
 
     @Test

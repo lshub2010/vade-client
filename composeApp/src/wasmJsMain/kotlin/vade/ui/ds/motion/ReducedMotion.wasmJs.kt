@@ -1,17 +1,24 @@
 package vade.ui.ds.motion
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import kotlinx.browser.window
+import org.w3c.dom.events.Event
 
-/**
- * Wasm actual：`matchMedia('(prefers-reduced-motion: reduce)')`。
- *
- * `window` 在非浏览器环境（测试）可能不可用，所以整段包 `runCatching`，失败按 `false`。
- * 现有 `main.kt` 里已有一模一样的读法，这里保持一致。
- */
+/** Track the live browser preference, including changes with the workspace open. */
 @Composable
-actual fun rememberReducedMotion(): Boolean = remember {
-    runCatching { window.matchMedia("(prefers-reduced-motion: reduce)").matches }
-        .getOrDefault(false)
+actual fun rememberReducedMotion(): Boolean {
+    val query = remember { runCatching { window.matchMedia("(prefers-reduced-motion: reduce)") }.getOrNull() }
+    var reduced by remember { mutableStateOf(query?.matches == true) }
+    DisposableEffect(query) {
+        val update: (Event) -> Unit = { reduced = query?.matches == true }
+        query?.addEventListener("change", update)
+        reduced = query?.matches == true
+        onDispose { query?.removeEventListener("change", update) }
+    }
+    return reduced
 }

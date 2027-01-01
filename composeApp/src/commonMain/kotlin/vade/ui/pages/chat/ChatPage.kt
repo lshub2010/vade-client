@@ -1,6 +1,19 @@
 package vade.ui.pages.chat
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
+import kotlin.math.roundToInt
+import vade.ui.chat.ChatItem
+import vade.ui.ds.motion.rememberReducedMotion
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -65,42 +78,41 @@ fun ChatPage(
     animate: Boolean = true,
     connected: Boolean = true,
     advancedContent: (@Composable () -> Unit)? = null,
+    externalRuntime: Boolean = false,
 ) {
     val colors = VadeDesign.colors
     val density = LocalDensity.current
     val nearBottomPx = with(density) { FollowThreshold.roundToPx() }
     val viewport = rememberChatViewport(state.sessionId, nearBottomPx, state)
 
-    // FR-8.30 · 引用回复：引用块**就是草稿正文的第一段**（`> 摘要`），不另存一份"待发送引用"。
-    // 这样发送路径（`ChatState.submit`，签名只吃草稿与附件）一行不用改，用户也能在输入框里
-    // 看见、编辑、甚至删掉这段引用 —— 屏幕上有什么，发出去的就是什么。
-    var quoted by remember(state.sessionId) { mutableStateOf<String?>(null) }
-    val applyQuote: (String) -> Unit = { text ->
-        val prefix = quotePrefix(text)
-        if (prefix.isEmpty()) {
-            quoted = null
-        } else {
-            state.updateDraft(prefix + state.draft)
-            quoted = prefix
+    // Reference immutable Core ids; group folding makes a raw list index insufficient.
+    val rowOffsets = remember(state) { mutableMapOf<String, Int>() }
+    var highlighted by remember(state) { mutableStateOf<String?>(null) }
+    var scrollJob by remember(state) { mutableStateOf<Job?>(null) }
+    val reduced = rememberReducedMotion()
+    val scope = rememberCoroutineScope()
+    val jump: (String) -> Unit = { sourceId ->
+        val row = state.items.getOrNull(state.quoteTargetIndex(sourceId)) as? ChatItem.Message
+        val target = row?.message?.id
+        val top = target?.let(rowOffsets::get)
+        if (target != null && top != null) {
+            scrollJob?.cancel()
+            scrollJob = scope.launch {
+                highlighted = target
+                try {
+                    val offset = quoteScrollOffset(viewport.scroll.maxValue, top)
+                    if (reduced) viewport.scroll.scrollTo(offset) else viewport.scroll.animateScrollTo(offset)
+                    delay(1500)
+                } finally {
+                    if (highlighted == target) highlighted = null
+                }
+            }
         }
     }
-    val clearQuote: () -> Unit = {
-        val prefix = quoted
-        if (prefix != null && state.draft.startsWith(prefix)) {
-            state.updateDraft(state.draft.removePrefix(prefix))
-        }
-        quoted = null
-    }
+    DisposableEffect(state) { onDispose { scrollJob?.cancel() } }
 
-    ChatStreamTicker(state, animate)
-    ChatUploadTicker(state, animate)
-    ChatUploadRunner(state, animate)
-
-    LaunchedEffect(state) {
-        if (!state.isRealSource) return@LaunchedEffect
-        launch { state.collectLiveEvents() }
-        state.loadHistory()
-    }
+    if (!externalRuntime) ChatRuntime(state, animate)
+    val box = rememberWorkspaceOutbox(state)
 
     ChatFollowScrollEffects(viewport = viewport, state = state, animate = animate)
 
@@ -136,6 +148,9 @@ fun ChatPage(
                 verticalArrangement = Arrangement.spacedBy(ChatRowGap),
             ) {
                 ChatPhaseRow(state)
+                if (box != null && state.textResynced) {
+                    ChatPill(text = "内容可能不完整，已重新同步", color = colors.textSecondary)
+                }
                 // FR-8.52 · 连续工具卡先在**渲染层**折成组（`items` 一行不动）。
                 val nodes = buildChatRowNodes(state.items) { call ->
                     isApprovalCard(call, state.approvalOutcome(call.id))
@@ -143,22 +158,59 @@ fun ChatPage(
                 nodes.forEach { node ->
                     key(node.key) {
                         when (node) {
-                            is ChatRowNode.Item -> ChatItemRow(
-                                state = state,
-                                item = node.item,
-                                onOpenImage = state::openPreview,
-                                onQuote = applyQuote,
-                            )
+                            is ChatRowNode.Item -> {
+                                val message = (node.item as? ChatItem.Message)?.message
+                                if (message == null) {
+                                    ChatItemRow(state = state, item = node.item, onOpenImage = state::openMessagePreview)
+                                } else {
+                                    val id = message.id
+                                    DisposableEffect(id) { onDispose { rowOffsets.remove(id) } }
+                                    Column(
+                                        Modifier.fillMaxWidth()
+                                            .onGloballyPositioned { rowOffsets[id] = it.positionInParent().y.roundToInt() }
+                                            .then(if (highlighted == id) Modifier.background(
+                                                colors.primary.copy(alpha = .14f), RoundedCornerShape(12.dp),
+                                            ) else Modifier),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        message.quote?.let { quote ->
+                                            val available = state.quoteTargetIndex(quote.messageId) >= 0
+                                            Column(
+                                                Modifier.fillMaxWidth().heightIn(min = 44.dp)
+                                                    .background(colors.surfaceElevated, RoundedCornerShape(12.dp))
+                                                    .workspaceFocusRing()
+                                                    .clickable(enabled = available, role = Role.Button,
+                                                        onClickLabel = "回到原消息") { jump(quote.messageId) }
+                                                    .padding(12.dp),
+                                            ) {
+                                                DsText(
+                                                    quoteLabel(quote.changed, available),
+                                                    style = VadeDesign.typography.caption, color = colors.primary,
+                                                )
+                                                // Never parse quoted Markdown, links or tags as live controls.
+                                                DsText(quote.text, color = colors.onSurface, maxLines = 5,
+                                                    overflow = TextOverflow.Ellipsis)
+                                            }
+                                        }
+                                        ChatItemRow(
+                                            state = state, item = node.item, onOpenImage = state::openMessagePreview,
+                                            onQuote = { state.quote(id) },
+                                        )
+                                    }
+                                }
+                            }
 
                             is ChatRowNode.ToolGroup -> ToolGroupRow(state = state, group = node)
                         }
                     }
                 }
+                if (box != null) WorkspacePendingRows(state, box)
                 state.lastNotice?.let { notice ->
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
                         ChatPill(text = notice, color = colors.textSecondary)
                     }
                 }
+                if (connected) DesktopSpeechHint(state, viewport)
                 ChatComposerTailSpacer(viewport)
             }
         }
@@ -177,21 +229,24 @@ fun ChatPage(
                 ),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            ChatComposer(
-                state = state,
-                enabled = connected,
-                advancedContent = advancedContent,
-                quoted = quoted,
-                onClearQuote = clearQuote,
-                modifier = Modifier.widthIn(max = columnMax),
-            )
+            CompositionLocalProvider(LocalChatOutbox provides box) {
+                ChatComposer(
+                    state = state,
+                    enabled = connected,
+                    advancedContent = advancedContent,
+                    modifier = Modifier.widthIn(max = columnMax),
+                )
+            }
         }
 
         ChatNewContentCapsule(viewport = viewport, follower = viewport.follower)
 
         // 图片查看：页面级覆盖层（不是平台窗口）。
         state.preview?.let { image ->
-            ChatImagePreview(image = image, onClose = state::closePreview)
+            // Bind the overlay to the exact row the user opened, not whichever
+            // of several messages happened to reuse this stored blob.
+            val thumbnail = state.previewOriginMessageId?.let { storedImageThumbnail(state, it, image) }
+            ChatImagePreview(image = image, onClose = state::closePreview, serverThumbnail = thumbnail)
         }
 
         // 问答卡：本页层叠的最后一层（预览之上）。
@@ -231,6 +286,20 @@ private fun AskUserBackLayer(state: ChatState) {
  * 流式 ticker：键是 `ChatState.streamingTickerKey`（派生标量）—— 每条 delta 写 `items`
  * 只让派生记录失效，布尔不翻转就不重启协程、不重组页面。
  */
+/** Chat effects survive dock remounts when a platform root owns this one composition. */
+@Composable
+internal fun ChatRuntime(state: ChatState, animate: Boolean = true) = key(state) {
+    ChatStreamTicker(state, animate)
+    ChatUploadTicker(state, animate)
+    ChatUploadRunner(state, animate)
+
+    LaunchedEffect(state) {
+        if (!state.isRealSource) return@LaunchedEffect
+        launch { state.collectLiveEvents() }
+        state.loadHistory()
+    }
+}
+
 @Composable
 private fun ChatStreamTicker(state: ChatState, animate: Boolean) {
     val streaming = state.streamingTickerKey
@@ -271,38 +340,50 @@ private fun ChatUploadRunner(state: ChatState, animate: Boolean) {
                     }
                 }
                 val live = chips.mapNotNull { it.first }.toSet()
-                jobs.keys.toList().forEach { id -> if (id !in live) jobs.remove(id) }
+                jobs.keys.toList().forEach { id -> if (id !in live) jobs.remove(id)?.cancel() }
             }
     }
 }
 
-/**
- * FR-8.30 · 引用块前缀：`> 摘要` + 一个空行。
- *
- * 摘要取被引用消息的**前两行非空文本**、压成一行、最多 60 字（多出来的用三个 ASCII 句点收尾；
- * 不用单个 `…` 字形 —— 它在字符图标词表里，守卫会把它当成"字符当图标"）。
- * 为什么是「一行摘要」而不是整段原文：引用是**指代**，不是复制；整段复制会让草稿比
- * 新消息还长，也会把上一次的长回答整份再发一遍给 core。
- *
- * 返回空串 = 被引用的消息没有可读正文（纯附件 / 空行），调用方应视为「这次引用无效」。
- */
-internal fun quotePrefix(
-    text: String,
-    maxLines: Int = 2,
-    maxChars: Int = 60,
-): String {
-    val snippet = text.lineSequence()
-        .map { it.trim() }
-        .filter { it.isNotEmpty() }
-        .take(maxLines)
-        .joinToString(" ")
-    if (snippet.isEmpty()) return ""
-    val clipped = if (snippet.length > maxChars) {
-        // 省略号用三个 ASCII 句点而不是单个 U+2026：`…` 在字符图标词表里，单独成一个
-        // 字符串字面量会被 `IconGuardTest` 判成「字符当图标」（守卫不区分用途）。
-        snippet.take(maxChars).trimEnd() + "..."
-    } else {
-        snippet
+/** Reverse scroll: zero is newest; place the original at the top, below the gutter. */
+internal fun quoteScrollOffset(maxValue: Int, rowTop: Int): Int =
+    maxValue - rowTop.coerceIn(0, maxValue)
+
+internal fun quoteLabel(changed: Boolean, available: Boolean): String = buildString {
+    append("引用")
+    if (changed) append(" · 原消息已变更")
+    append(if (available) " · 回到原消息" else " · 原消息不在当前记录中")
+}
+
+@Composable
+private fun WorkspacePendingRows(chat: ChatState, box: WorkspaceTextOutbox) {
+    val colors = VadeDesign.colors
+    box.rows.forEachIndexed { index, row ->
+        // A snapshot or a late event can win the race with an in-flight RPC.
+        if (!chat.hasAcceptedText(row.id)) key(row.id) {
+            var confirm by remember { mutableStateOf(false) }
+            Column(Modifier.fillMaxWidth().background(colors.primary.copy(alpha = .07f), RoundedCornerShape(16.dp))
+                .padding(horizontal = 16.dp, vertical = 10.dp)) {
+                SelectionContainer { DsText(row.text) }
+                DsText("待发 ${index + 1} · ${row.status.label}", style = VadeDesign.typography.caption,
+                    color = colors.textSecondary)
+                if (row.status != TextStatus.Sending) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        if (box.canRetry(chat, row)) DsText("按原编号继续",
+                            Modifier.clickable(role = Role.Button) { box.retry(chat, row) }.padding(vertical = 10.dp),
+                            color = colors.primary, style = VadeDesign.typography.caption)
+                        DsText(if (confirm) "确认移除本机待发" else "移除待发",
+                            Modifier.clickable(role = Role.Button) {
+                                if (confirm) box.remove(row) else confirm = true
+                            }.padding(vertical = 10.dp),
+                            color = colors.textSecondary, style = VadeDesign.typography.caption)
+                        if (confirm) DsText("取消", Modifier.clickable(role = Role.Button) { confirm = false }
+                            .padding(vertical = 10.dp), style = VadeDesign.typography.caption)
+                    }
+                    if (confirm) DsText("此操作不会撤回 Core 已收到的消息。", color = colors.textSecondary,
+                        style = VadeDesign.typography.caption)
+                }
+            }
+        }
     }
-    return "> $clipped\n\n"
 }
