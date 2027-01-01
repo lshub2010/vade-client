@@ -13,10 +13,24 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.ui.draw.dropShadow
+import androidx.compose.ui.graphics.shadow.Shadow
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.unit.DpOffset
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.CardDefaults
+import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
+import top.yukonga.miuix.kmp.basic.ProgressIndicatorDefaults
+import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -34,6 +48,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -70,6 +85,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import vade.ui.app.TrackTextInputFocus
+import vade.ui.app.commandKeyLabel
 import vade.ui.chat.ApprovalOutcome
 import vade.ui.chat.ChatItem
 import vade.ui.chat.ChatMessage
@@ -108,7 +124,7 @@ import vade.ui.icon.VadeIcons
 internal fun ChatItemRow(
     state: ChatState,
     item: ChatItem,
-    onOpenImage: (ContentPart.Image) -> Unit,
+    onOpenImage: (String, ContentPart.Image) -> Unit,
     onQuote: (String) -> Unit = {},
 ) {
     when (item) {
@@ -130,7 +146,7 @@ internal fun ChatItemRow(
 internal fun MessageRow(
     state: ChatState,
     message: ChatMessage,
-    onOpenImage: (ContentPart.Image) -> Unit,
+    onOpenImage: (String, ContentPart.Image) -> Unit,
     onQuote: (String) -> Unit = {},
 ) {
     when {
@@ -154,7 +170,7 @@ internal fun MessageRow(
 internal fun UserMessageRow(
     state: ChatState,
     message: ChatMessage,
-    onOpenImage: (ContentPart.Image) -> Unit,
+    onOpenImage: (String, ContentPart.Image) -> Unit,
     onQuote: (String) -> Unit = {},
 ) {
     val colors = VadeDesign.colors
@@ -171,12 +187,18 @@ internal fun UserMessageRow(
         }
         val attachments = message.attachments
         if (attachments.isNotEmpty()) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 attachments.forEach { part ->
-                    when (part) {
-                        is ContentPart.Image -> ImageAttachmentCard(part, onOpenImage)
-                        is ContentPart.File -> FileAttachmentCard(part)
-                        is ContentPart.Text -> Unit
+                    Column(Modifier.width(196.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        when (part) {
+                            is ContentPart.Image -> ImageAttachmentCard(
+                                part, { image -> onOpenImage(message.id, image) },
+                                serverThumbnail = storedImageThumbnail(state, message.id, part),
+                            )
+                            is ContentPart.File -> FileAttachmentCard(part)
+                            is ContentPart.Text -> Unit
+                        }
+                        StoredImageDownloadButton(state, message.id, part)
                     }
                 }
             }
@@ -193,7 +215,18 @@ internal fun UserMessageRow(
                 )
                 Spacer(Modifier.width(4.dp))
             }
-            Box(
+            if (vade.ui.app.LocalMiuixWorkspace.current) {
+                top.yukonga.miuix.kmp.basic.Card(
+                    onClick = { menu.open = !menu.open },
+                    modifier = Modifier.widthIn(max = ChatColumnMaxWidth * .82f)
+                        .alpha(if (message.superseded) .55f else 1f),
+                    colors = top.yukonga.miuix.kmp.basic.CardDefaults.defaultColors(
+                        color = top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme.primary.copy(alpha = .12f),
+                        contentColor = top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme.onSecondaryVariant,
+                    ),
+                    insideMargin = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                ) { WorkspaceDocument(message.bodyText) }
+            } else Box(
                 modifier = Modifier
                     .widthIn(max = ChatColumnMaxWidth * 0.82f)
                     .alpha(if (message.superseded) 0.55f else 1f)
@@ -204,7 +237,8 @@ internal fun UserMessageRow(
                         interactionSource = interaction,
                         indication = null,
                         onLongClick = { menu.open = !menu.open },
-                        onClick = {},
+                        onClickLabel = "消息操作",
+                        onClick = { menu.open = !menu.open },
                     )
                     .padding(horizontal = VadeDesign.spacing.space12, vertical = VadeDesign.spacing.space8),
             ) {
@@ -212,7 +246,10 @@ internal fun UserMessageRow(
             }
         }
         if (menu.open) {
-            MessageActionsRow(text = message.bodyText, menu = menu, onQuote = onQuote)
+            MessageActionsRow(
+                text = message.bodyText, menu = menu,
+                onQuote = if (state.canQuote(message.id)) ({ onQuote(message.id) }) else null,
+            )
         }
         MessageBadgesRow(message)
         if (message.isStreaming) {
@@ -283,10 +320,12 @@ internal fun AssistantMessageRow(
                         interactionSource = interaction,
                         indication = null,
                         onLongClick = { menu.open = !menu.open },
-                        onClick = {},
+                        onClickLabel = "消息操作",
+                        onClick = { menu.open = !menu.open },
                     ),
             ) {
-                MarkdownBlock(
+                if (LocalWorkspaceDocument.current != null) WorkspaceDocument(message.bodyText)
+                else MarkdownBlock(
                     source = message.bodyText,
                     color = fill,
                     onCopyCode = { code -> clipboard.setText(AnnotatedString(code)) },
@@ -314,7 +353,10 @@ internal fun AssistantMessageRow(
             )
         }
         if (menu.open) {
-            MessageActionsRow(text = message.bodyText, menu = menu, onQuote = onQuote)
+            MessageActionsRow(
+                text = message.bodyText, menu = menu,
+                onQuote = if (state.canQuote(message.id)) ({ onQuote(message.id) }) else null,
+            )
         }
         MessageBadgesRow(message)
         if (state.canRegenerate(message.id)) {
@@ -352,17 +394,28 @@ private const val BodyLineHeightSp: Float = 15f * 1.55f
 /** 底部渐隐遮罩的高度。 */
 private val CollapseFadeHeight = 56.dp
 
+/**
+ * FR-8.73: leave the animation branch when the preference changes, even mid-turn.
+ * Read the returned state only in graphicsLayer so frames don't recompose the row.
+ */
+@Composable
+internal fun rememberExpansionAngle(
+    expanded: Boolean,
+    durationMs: Int,
+    label: String,
+    reducedMotion: Boolean = rememberReducedMotion(),
+): State<Float> {
+    val target = if (expanded) 180f else 0f
+    return if (reducedMotion) rememberUpdatedState(target)
+    else animateFloatAsState(target, animationSpec = VadeMotion.tween(durationMs), label = label)
+}
+
 /** 「展开全文 / 收起」：文字 + 一枚 120ms 旋转的箭头，不做按钮底色（它不是主操作）。 */
 @Composable
 private fun CollapseToggle(expanded: Boolean, onClick: () -> Unit) {
     val colors = VadeDesign.colors
-    val reduced = rememberReducedMotion()
     val interaction = remember { MutableInteractionSource() }
-    val angle by animateFloatAsState(
-        targetValue = if (expanded) 180f else 0f,
-        animationSpec = VadeMotion.tween(durationMs = if (reduced) 0 else VadeMotion.FastMs),
-        label = "collapseChevron",
-    )
+    val angle by rememberExpansionAngle(expanded, VadeMotion.FastMs, "collapseChevron")
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(VadeDesign.radii.full))
@@ -412,7 +465,7 @@ private const val CopyToastMs: Long = 1500L
 private fun MessageActionsRow(
     text: String,
     menu: MessageMenuState,
-    onQuote: (String) -> Unit,
+    onQuote: (() -> Unit)?,
 ) {
     val colors = VadeDesign.colors
     val clipboard = LocalClipboardManager.current
@@ -432,12 +485,12 @@ private fun MessageActionsRow(
                 menu.copied = true
             },
         )
-        MessageMenuAction(
+        if (onQuote != null) MessageMenuAction(
             vector = VadeIcons.Quote,
             label = "引用",
             tint = colors.textSecondary,
             onClick = {
-                onQuote(text)
+                onQuote()
                 menu.open = false
             },
         )
@@ -455,7 +508,7 @@ private fun MessageMenuAction(
     val interaction = remember { MutableInteractionSource() }
     Row(
         modifier = Modifier
-            .heightIn(min = 32.dp)
+            .heightIn(min = 44.dp).workspaceFocusRing()
             .clip(RoundedCornerShape(VadeDesign.radii.full))
             .background(VadeDesign.colors.surfaceElevated.copy(alpha = 0.7f))
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
@@ -734,14 +787,11 @@ private fun PhaseMessage(
 @Composable
 internal fun ToolCallRow(state: ChatState, call: ToolCall) {
     val colors = VadeDesign.colors
-    var opened by remember(call.id) { mutableStateOf(false) }
+    // D94: a new failure opens once. Further detail updates respect the reader's choice.
+    var opened by remember(call.id, call.isError) { mutableStateOf(call.isError) }
     val collapsible = toolCardCollapsible(call)
-    val expanded = !collapsible || call.isError || call.state == ToolRunState.Failed || opened
-    val chevron by animateFloatAsState(
-        targetValue = if (expanded) 180f else 0f,
-        animationSpec = tween(VadeMotion.StandardMs, easing = VadeMotion.Enter),
-        label = "toolChevron",
-    )
+    val expanded = !collapsible || opened
+    val chevron by rememberExpansionAngle(expanded, VadeMotion.StandardMs, "toolChevron")
     GlassSurface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(VadeDesign.radii.lg),
@@ -916,7 +966,10 @@ internal fun ApprovalCardRow(state: ChatState, call: ToolCall) {
         if (recorded != ApprovalOutcome.Pending) return@LaunchedEffect
         while (true) {
             now = state.nowMs()
-            if (now >= expiresAt) break
+            if (now >= expiresAt) {
+                state.forgetExpiredReview(call.id)
+                break
+            }
             delay(ApprovalTickMs)
         }
     }
@@ -939,109 +992,147 @@ internal fun ApprovalCardRow(state: ChatState, call: ToolCall) {
         animationSpec = tween(VadeMotion.StandardMs, easing = VadeMotion.Enter),
         label = "approvalStatus",
     )
-    val shape = RoundedCornerShape(VadeDesign.radii.md)
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(IntrinsicSize.Min)
-            .alpha(if (outcome == ApprovalOutcome.TimedOut) 0.55f else 1f)
-            .clip(shape)
-            .background(colors.surface)
-            .border(1.dp, colors.divider, shape),
-    ) {
-        // 3dp 状态条：resolved 时颜色过渡，宽度/位置不变。
-        Box(
-            Modifier
-                .width(3.dp)
-                .fillMaxHeight()
-                .background(animatedColor),
-        )
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                DsText(
-                    text = "需要批准",
-                    style = VadeDesign.typography.caption.copy(fontWeight = FontWeight.SemiBold),
-                    color = animatedColor,
-                )
-                Spacer(Modifier.width(8.dp))
-                RiskBadge(call.risk)
-                Spacer(Modifier.weight(1f))
-                if (outcome == ApprovalOutcome.Pending) {
-                    DsText(
-                        text = approvalCountdownLabel(remaining),
-                        style = VadeDesign.typography.micro,
-                        color = if (remaining <= ApprovalWarnMs) colors.warning else colors.textSecondary,
-                        maxLines = 1,
-                    )
-                    Spacer(Modifier.width(VadeDesign.spacing.space8))
-                    DsText(
-                        text = call.name,
-                        style = VadeDesign.typography.micro,
-                        color = colors.textSecondary,
-                        maxLines = 1,
-                    )
-                } else {
-                    Column(horizontalAlignment = Alignment.End) {
-                        DsText(
-                            text = if (outcome == ApprovalOutcome.TimedOut) "已自动拒绝" else outcome.label,
-                            style = VadeDesign.typography.micro.copy(fontWeight = FontWeight.SemiBold),
-                            color = animatedColor,
-                        )
-                        state.approvalDecidedLabel(call.id)?.let { stamp ->
-                            DsText(
-                                text = stamp,
-                                style = VadeDesign.typography.micro,
-                                color = colors.textSecondary,
-                            )
-                        }
-                    }
-                }
+    val miuix = vade.ui.app.LocalMiuixWorkspace.current
+    ApprovalFrame(miuix, outcome, animatedColor) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (miuix) {
+                VadeIcon(VadeIcons.Pending, null, size = 18.dp, tint = colors.onSurface)
+                Spacer(Modifier.width(6.dp))
             }
+            DsText(
+                text = if (miuix) "操作审批" else "需要批准",
+                style = (if (miuix) VadeDesign.typography.body else VadeDesign.typography.caption)
+                    .copy(fontWeight = FontWeight.SemiBold),
+                color = if (miuix) colors.onSurface else animatedColor,
+            )
+            Spacer(Modifier.width(8.dp))
+            RiskBadge(call.risk)
+            Spacer(Modifier.weight(1f))
             if (outcome == ApprovalOutcome.Pending) {
-                ApprovalCountdownBar(remainingMs = remaining, totalMs = ApprovalWindowMs)
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(VadeDesign.radii.sm))
-                    .background(colors.background)
-                    .padding(VadeDesign.spacing.space8),
-            ) {
+                if (miuix) {
+                    ApprovalCountdownBar(remainingMs = remaining, totalMs = ApprovalWindowMs, circular = true)
+                    Spacer(Modifier.width(6.dp))
+                }
                 DsText(
-                    text = call.argsPreview ?: "（本轮事件无 args_preview）",
+                    text = approvalCountdownLabel(remaining),
                     style = VadeDesign.typography.micro,
-                    color = colors.onSurface,
+                    color = if (remaining <= ApprovalWarnMs) colors.warning else colors.textSecondary,
+                    maxLines = 1,
                 )
-            }
-            if (state.approvalDetailOpen(call.id)) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    toolMetaRows(call, state.batchSize(call.batchId)).forEach { row ->
+                if (!miuix) {
+                    Spacer(Modifier.width(VadeDesign.spacing.space8))
+                    DsText(text = call.name, style = VadeDesign.typography.micro,
+                        color = colors.textSecondary, maxLines = 1)
+                }
+            } else {
+                Column(horizontalAlignment = Alignment.End) {
+                    DsText(
+                        text = if (outcome != ApprovalOutcome.TimedOut) outcome.label
+                        else if (state.isRealSource && state.approvalDecidedLabel(call.id) == null)
+                            "已过期，等待服务端确认" else "已自动拒绝",
+                        style = VadeDesign.typography.micro.copy(fontWeight = FontWeight.SemiBold),
+                        color = animatedColor,
+                    )
+                    state.approvalDecidedLabel(call.id)?.let { stamp ->
                         DsText(
-                            text = "${row.label} · ${row.value}",
+                            text = stamp,
                             style = VadeDesign.typography.micro,
                             color = colors.textSecondary,
                         )
                     }
                 }
             }
-            if (outcome == ApprovalOutcome.Pending) {
+        }
+        if (!miuix && outcome == ApprovalOutcome.Pending) {
+            ApprovalCountdownBar(remainingMs = remaining, totalMs = ApprovalWindowMs)
+        }
+        Column(
+            modifier = Modifier.fillMaxWidth()
+                .clip(RoundedCornerShape(if (miuix) 12.dp else VadeDesign.radii.sm))
+                .background(if (miuix) MiuixTheme.colorScheme.surface else colors.background)
+                .padding(if (miuix) 12.dp else VadeDesign.spacing.space8),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (miuix) DsText(text = call.name, style = VadeDesign.typography.caption.copy(fontWeight = FontWeight.Medium),
+                color = colors.onSurface)
+            DsText(
+                text = call.argsPreview ?: "（本轮事件无 args_preview）",
+                style = VadeDesign.typography.micro,
+                color = colors.onSurface,
+            )
+        }
+        if (state.approvalDetailOpen(call.id)) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                toolMetaRows(call, state.batchSize(call.batchId)).forEach { row ->
+                    DsText(
+                        text = "${row.label} · ${row.value}",
+                        style = VadeDesign.typography.micro,
+                        color = colors.textSecondary,
+                    )
+                }
+            }
+        }
+        if (outcome == ApprovalOutcome.Pending) {
+            val review = state.approvalReview(call.id)
+            val canDecide = state.canDecideApproval(call.id)
+            if (review != null) {
+                DsText(
+                    text = "请求工具：" + review.tool + "\n风险：" + review.risk +
+                        "\n截止（UTC）：" + review.deadlineUtc + "\n完整参数：" + review.args,
+                    style = VadeDesign.typography.micro,
+                    color = colors.onSurface,
+                )
+            }
+            if (!canDecide && state.isRealSource) {
+                DsText(
+                    text = if (state.approvalInFlight(call.id)) "已提交，等待服务端确认"
+                    else "当前连接不能审批，请在已授权的设备上查看完整请求。",
+                    style = VadeDesign.typography.micro,
+                    color = colors.textSecondary,
+                )
+            }
+            if (miuix) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    val expanded = state.approvalDetailOpen(call.id)
+                    top.yukonga.miuix.kmp.basic.Button(
+                        onClick = { state.toggleApprovalDetail(call.id) },
+                        colors = ButtonDefaults.buttonColors(color = Color.Transparent),
+                        minHeight = 44.dp, minWidth = 44.dp, insideMargin = PaddingValues(horizontal = 4.dp),
+                    ) {
+                        DsText(if (expanded) "收起" else "详情", style = VadeDesign.typography.caption,
+                            color = colors.textSecondary)
+                        VadeIcon(VadeIcons.ChevronDown, if (expanded) "收起详情" else "展开详情",
+                            modifier = Modifier.graphicsLayer { rotationZ = if (expanded) 180f else 0f },
+                            size = 16.dp, tint = colors.textSecondary)
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Row(Modifier.widthIn(max = 200.dp).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(text = "拒绝", enabled = canDecide, modifier = Modifier.weight(1f),
+                            minHeight = 44.dp, insideMargin = PaddingValues(4.dp), cornerRadius = 14.dp,
+                            textStyle = MiuixTheme.textStyles.body2,
+                            onClick = { state.denyCall(call.id, review) })
+                        TextButton(text = "允许一次", enabled = canDecide, modifier = Modifier.weight(1f),
+                            minHeight = 44.dp, insideMargin = PaddingValues(4.dp), cornerRadius = 14.dp,
+                            textStyle = MiuixTheme.textStyles.body2,
+                            colors = ButtonDefaults.textButtonColors(color = colors.primary, textColor = colors.onPrimary),
+                            onClick = { state.approveCall(call.id, review) })
+                    }
+                }
+            } else {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     ChatIconAction(
                         vector = VadeIcons.Check,
                         contentDescription = "允许 ${call.name}",
-                        onClick = { state.approveCall(call.id) },
+                        onClick = { state.approveCall(call.id, review) },
+                        enabled = canDecide,
                         tint = colors.success,
                         iconSize = 18.dp,
                     )
                     ChatIconAction(
                         vector = VadeIcons.Close,
                         contentDescription = "拒绝 ${call.name}",
-                        onClick = { state.denyCall(call.id) },
+                        onClick = { state.denyCall(call.id, review) },
+                        enabled = canDecide,
                         tint = colors.danger,
                         iconSize = 18.dp,
                     )
@@ -1058,6 +1149,39 @@ internal fun ApprovalCardRow(state: ChatState, call: ToolCall) {
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ApprovalFrame(
+    miuix: Boolean, outcome: ApprovalOutcome, status: Color, content: @Composable ColumnScope.() -> Unit,
+) {
+    val base = Modifier.fillMaxWidth().alpha(if (outcome == ApprovalOutcome.TimedOut) .55f else 1f)
+    if (miuix) {
+        val palette = MiuixTheme.colorScheme
+        val dark = palette.background.luminance() < .5f
+        val radius = 20.dp
+        Card(
+            modifier = base.padding(horizontal = 6.dp, vertical = 10.dp)
+                .dropShadow(RoundedCornerShape(radius), Shadow(
+                    radius = 14.dp, offset = DpOffset(0.dp, 3.dp),
+                    color = Color.Black.copy(alpha = if (dark) .42f else .13f),
+                )),
+            cornerRadius = radius, insideMargin = PaddingValues(14.dp),
+            colors = CardDefaults.defaultColors(
+                color = if (dark) palette.surfaceContainerHighest else palette.background,
+                contentColor = palette.onBackground),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
+        }
+        return
+    }
+    val shape = RoundedCornerShape(VadeDesign.radii.md)
+    val colors = VadeDesign.colors
+    Row(base.height(IntrinsicSize.Min).clip(shape).background(colors.surface).border(1.dp, colors.divider, shape)) {
+        Box(Modifier.width(3.dp).fillMaxHeight().background(status))
+        Column(Modifier.weight(1f).padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
     }
 }
 
@@ -1085,7 +1209,7 @@ internal fun approvalCountdownLabel(remainingMs: Long): String {
  * 直接跳到下一次读数（颜色仍切换：**颜色不是运动**）。
  */
 @Composable
-private fun ApprovalCountdownBar(remainingMs: Long, totalMs: Long) {
+private fun ApprovalCountdownBar(remainingMs: Long, totalMs: Long, circular: Boolean = false) {
     val colors = VadeDesign.colors
     val reduced = rememberReducedMotion()
     val warning = remainingMs <= ApprovalWarnMs
@@ -1103,6 +1227,11 @@ private fun ApprovalCountdownBar(remainingMs: Long, totalMs: Long) {
         animationSpec = tween(VadeMotion.StandardMs, easing = VadeMotion.Enter),
         label = "approvalCountdownColor",
     )
+    if (circular) {
+        CircularProgressIndicator(progress = { animatedFraction }, size = 14.dp, strokeWidth = 2.dp,
+            colors = ProgressIndicatorDefaults.progressIndicatorColors(foregroundColor = barColor))
+        return
+    }
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -1126,7 +1255,19 @@ private fun RiskBadge(risk: String) {
         "medium" -> VadeDesign.colors.warning
         else -> VadeDesign.colors.textSecondary
     }
-    ChatPill(text = "risk=$risk", color = color)
+    val miuix = vade.ui.app.LocalMiuixWorkspace.current
+    val label = if (miuix) when (risk) {
+        "high" -> "高风险"
+        "medium" -> "中风险"
+        "low" -> "低风险"
+        else -> "risk=$risk"
+    } else "risk=$risk"
+    // Give small risk labels enough contrast on the elevated card in either palette.
+    val ink = if (miuix && risk == "high") {
+        val dark = MiuixTheme.colorScheme.background.luminance() < .5f
+        androidx.compose.ui.graphics.lerp(color, if (dark) Color.White else Color.Black, if (dark) .42f else .27f)
+    } else color
+    ChatPill(text = label, color = ink)
 }
 
 // --- 内联编辑（旧页面的 InlineEditCard；不在 14 形态里但行为必须保住） ------------
@@ -1177,9 +1318,10 @@ internal fun EditMessageRow(state: ChatState) {
                 .onFocusChanged { inputFocused = it.isFocused }
                 .focusRequester(focusRequester),
         )
+        ComposerBudgetHint(state.editBudget)
         Row(verticalAlignment = Alignment.CenterVertically) {
             DsText(
-                text = "⌘/Ctrl+Enter 重发 · Esc 取消",
+                text = "${commandKeyLabel()}/Ctrl+Enter 重发 · Esc 取消",
                 style = VadeDesign.typography.micro,
                 color = colors.textSecondary,
                 modifier = Modifier.weight(1f),

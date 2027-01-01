@@ -148,4 +148,57 @@ class AppNavigationTest {
         nav.selectTab(0, large)
         assertTrue(nav.detailOpen, "≥1200dp 也是双栏，重复点 tab 一律 no-op")
     }
+
+    @Test fun activitySessionBackReturnsOnlyToItsOriginalView() {
+        for (layout in listOf(compact, railSingle, railTwoPane, large)) {
+            val nav = AppNavState(initialTab = 1)
+            nav.openActivitySession("child")
+            assertEquals(0, nav.selectedTab)
+            assertEquals("child", nav.selectedItemId)
+            assertTrue(nav.detailOpen)
+            nav.back(layout)
+            assertFalse(nav.detailOpen)
+            assertEquals(1, nav.selectedTab)
+            nav.openActivitySession("parent")
+            nav.openSession("search-result")
+            nav.back(layout)
+            assertEquals(0, nav.selectedTab)
+        }
+    }
+
+    @Test fun oneBackFromAChildRestoresTheParentAndItsReadingOffset() {
+        for (layout in listOf(compact, railSingle, railTwoPane, large)) {
+            val nav = AppNavState(initialTab = 1)
+            nav.openActivitySession("parent")
+            assertFalse(nav.openRunChild("different", "child", 200))
+            assertFalse(nav.openRunChild("parent", "parent", 200))
+            assertTrue(nav.openRunChild("parent", "child", 200))
+            assertEquals("child", nav.selectedItemId)
+            assertNull(nav.returning)
+            nav.back(layout)
+            assertEquals("parent", nav.selectedItemId)
+            assertTrue(nav.detailOpen)
+            val anchor = checkNotNull(nav.returning)
+            assertEquals(200, anchor.topPx)
+            nav.consumed(anchor)
+            assertNull(nav.returning)
+            nav.back(layout)
+            assertEquals(1, nav.selectedTab)
+            assertFalse(nav.detailOpen)
+
+            nav.openSession("parent")
+            assertTrue(nav.openRunChild("parent", "child", null))
+            nav.openSession("different")
+            nav.back(layout)
+            assertFalse(nav.detailOpen)
+            assertNull(nav.returning)
+        }
+    }
+
+    @Test fun readersNearTheEndStayAtTheEndOtherwiseUseTheReverseScrollOffset() {
+        assertEquals(225, vade.ui.chat.runReadingTop(700, 475, 36))
+        assertNull(vade.ui.chat.runReadingTop(700, 35, 36))
+        assertNull(vade.ui.chat.runReadingTop(Int.MAX_VALUE, 475, 36))
+        assertNull(vade.ui.chat.runReadingTop(700, 750, 36))
+    }
 }

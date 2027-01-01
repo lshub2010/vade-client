@@ -41,6 +41,11 @@ internal fun DsText(
     maxLines: Int = Int.MAX_VALUE,
     overflow: TextOverflow = TextOverflow.Clip,
 ) {
+    if (vade.ui.app.LocalMiuixWorkspace.current) {
+        top.yukonga.miuix.kmp.basic.Text(text, modifier = modifier, style = style, color = color,
+            maxLines = maxLines, overflow = overflow)
+        return
+    }
     BasicText(
         text = text,
         modifier = modifier,
@@ -84,6 +89,13 @@ internal fun ChatIconAction(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val effectiveTint = if (enabled) tint else VadeDesign.colors.textDisabled
+    if (vade.ui.app.LocalMiuixWorkspace.current) {
+        top.yukonga.miuix.kmp.basic.IconButton(
+            onClick = onClick, enabled = enabled, modifier = modifier.size(size), minWidth = size, minHeight = size,
+            cornerRadius = size / 2, backgroundColor = Color.Transparent,
+        ) { VadeIcon(vector, contentDescription, size = iconSize, tint = effectiveTint) }
+        return
+    }
     Row(
         modifier = modifier
             .size(size)

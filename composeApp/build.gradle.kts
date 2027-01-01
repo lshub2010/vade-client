@@ -12,13 +12,16 @@ import java.time.format.DateTimeFormatter
 import org.gradle.api.tasks.PathSensitivity
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.jetbrains.kotlin.gradle.dsl.KotlinJsCompile
+import org.jetbrains.kotlin.gradle.targets.js.webpack.KotlinWebpackConfig
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompilationTask
 
 plugins {
     kotlin("multiplatform")
     id("org.jetbrains.kotlin.plugin.compose")
     id("org.jetbrains.compose")
-    id("com.android.application")
+    // AGP 9 KMP library plugin — `com.android.application` moved to :androidApp.
+    id("com.android.kotlin.multiplatform.library")
 }
 
 // CI runs against the public repos only; the module-page E2E needs the
@@ -61,6 +64,23 @@ tasks.withType<Test>().configureEach {
     inputs.dir(vadeUnauthorizedTextSources)
         .withPropertyName("vadeUnauthorizedTextSources")
         .withPathSensitivity(PathSensitivity.RELATIVE)
+    // CommonMainPlatformGuardTest follows the shared layer across the A0 split.
+    inputs.dir(layout.projectDirectory.dir("src/commonMain/kotlin"))
+        .withPropertyName("vadeUiCommonSources")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.dir(rootProject.layout.projectDirectory.dir("core/src/commonMain/kotlin"))
+        .withPropertyName("vadeCoreCommonSources")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+    // EntrySourceRememberPinTest also checks launcher source across the A0
+    // module boundary. Even a source-only change must invalidate the guard.
+    inputs.files(
+        layout.projectDirectory.file("src/desktopMain/kotlin/vade/ui/Main.kt"),
+        layout.projectDirectory.file("src/wasmJsMain/kotlin/vade/ui/main.kt"),
+        rootProject.layout.projectDirectory.file("androidApp/src/main/kotlin/vade/ui/MainActivity.kt"),
+        rootProject.layout.projectDirectory.file("androidApp/src/main/kotlin/vade/android/AndroidRewriteActivity.kt"),
+        rootProject.layout.projectDirectory.file("androidApp/src/main/kotlin/vade/android/integration/VadeConnection.kt"),
+    ).withPropertyName("vadeEntrySourceFiles")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
 }
 
 
@@ -80,6 +100,7 @@ val vadeVersion = (project.findProperty("vadeVersion") as? String)?.trim().orEmp
 val generateVadeBuildConfig = tasks.register("generateVadeBuildConfig") {
     val outDir = layout.buildDirectory.dir("generated/vadeBuildConfig")
     val version = vadeVersion
+    inputs.property("vadeVersion", version) // A version bump must invalidate a previously generated about page.
     outputs.dir(outDir)
     doLast {
         val buildTime = DateTimeFormatter
@@ -104,8 +125,51 @@ val generateVadeBuildConfig = tasks.register("generateVadeBuildConfig") {
     }
 }
 
+// The A0 module split put the in-memory protocol fixtures in :core. Its test
+// output is intentionally not part of the production API. Compile just these
+// three helpers in desktopTest too; no second copy to maintain or tests to rerun.
+val syncDesktopTestFixtures = tasks.register<Sync>("syncDesktopTestFixtures") {
+    from(rootProject.layout.projectDirectory.dir("core/src/desktopTest/kotlin")) {
+        include("vade/ui/protocol/FakeTransport.kt", "vade/ui/data/RealSessionTestSupport.kt",
+            "vade/ui/admin/SignedAdminFixture.kt")
+    }
+    into(layout.buildDirectory.dir("generated/desktopTestFixtures"))
+}
+
+// Native builds use the same Rust library, frame decoder and IK transport as Android.
+// A browser-only checkout remains buildable. A release cannot silently downgrade.
+val desktopNoiseDir = file(".noise")
+val desktopNoiseArch = when (System.getProperty("os.arch").lowercase()) {
+    "amd64", "x86_64" -> "x86-64"
+    "aarch64", "arm64" -> "aarch64"
+    else -> "unsupported"
+}
+val desktopNoiseLibrary = when {
+    System.getProperty("os.name").startsWith("Windows") -> "win32-$desktopNoiseArch/vade_protocol.dll"
+    System.getProperty("os.name").startsWith("Mac") -> "darwin-$desktopNoiseArch/libvade_protocol.dylib"
+    else -> "linux-$desktopNoiseArch/libvade_protocol.so"
+}
+val desktopNoiseResources = desktopNoiseDir.resolve("jna/${desktopNoiseLibrary.substringBefore('/')}/resources")
+val desktopNoiseEnabled = desktopNoiseDir.resolve("host").let { it.isFile && it.readText() == desktopNoiseLibrary } &&
+    desktopNoiseResources.resolve(desktopNoiseLibrary).isFile &&
+    desktopNoiseDir.resolve("kotlin/uniffi/vade_protocol/vade_protocol.kt").isFile
+check(desktopNoiseEnabled || !providers.gradleProperty("requireDesktopNoise").orNull.toBoolean()) {
+    "Missing native desktop bindings for $desktopNoiseLibrary. Run python tools/build-desktop-noise.py first."
+}
+
 kotlin {
-    androidTarget {
+    // `com.android.kotlin.multiplatform.library` provides `android {}` — `androidTarget()`
+    // is NOT compatible with it (KGP: "Enabled `androidTarget()` target is not compatible
+    // with 'com.android.kotlin.multiplatform.library' plugin").
+    android {
+        namespace = "vade.ui.compose"
+        // 37.2, not 37: miuix-ui 0.9.5-rc06's AARs declare minCompileSdk=37.2.
+        compileSdk {
+            version = release(37) {
+                minorApiLevel = 2
+            }
+        }
+        minSdk = 24
         compilerOptions {
             jvmTarget.set(JvmTarget.JVM_17)
         }
@@ -129,6 +193,10 @@ kotlin {
             commonWebpackConfig {
                 outputFileName = "composeApp.js"
             }
+            webpackTask {
+                // KGP adds SourceMapDevToolPlugin even with devtool=false.
+                if (mode == KotlinWebpackConfig.Mode.PRODUCTION) sourceMaps = false
+            }
         }
         binaries.executable()
     }
@@ -145,10 +213,17 @@ kotlin {
         }
 
         commonMain.dependencies {
-            implementation(compose.runtime)
-            implementation(compose.foundation)
-            implementation(compose.ui)
-            implementation(compose.material3)
+            // The pure logic module (protocol/data/admin/module/search/usage/subagent).
+            // `api`, not `implementation`: UI state types from core appear in this
+            // module's own public signatures (page sources, VadeApp parameters).
+            api(project(":core"))
+            // `api`, not `implementation`: :androidApp's `MainActivity` composes the shell
+            // directly (`Modifier` / `Box` / `isSystemInDarkTheme` / `remember`), so these
+            // artifacts must be on the application module's compile classpath.
+            api(compose.runtime)
+            api(compose.foundation)
+            api(compose.ui)
+            api(compose.material3)
             // U2 · miuix skin. Version + matrix come straight from spike/miuix/versions.lock.md:
             // 0.9.4 is the newest stable, compiled against Kotlin 2.4.20 / CMP 1.12.0 (both
             // already pinned in the root build), and its four Android AARs declare
@@ -157,7 +232,7 @@ kotlin {
             // compose.foundation 1.12.0，与升级后的 1.13.0 二进制不兼容（Compose 在
             // 小版本间偶有 ABI 变动）；0.9.5-rc05 是唯一声明 1.13.0 的版本。
             // rc 是当前可获得的最新；0.9.5 正式版出来后应替换并复跑全量。
-            implementation("top.yukonga.miuix.kmp:miuix-ui:0.9.5-rc05")
+            implementation("top.yukonga.miuix.kmp:miuix-ui:0.9.5-rc06")
             // w2-bottombar 的 miuix-blur（`rememberLayerBackdrop` / `Modifier.layerBackdrop` /
             // `drawBackdrop`）**已删除**：它的像素来源是挂在整窗内容 Row 上的捕获节点，
             // `LayerBackdropNode.draw` 每帧无条件 `DrawScope.record` 一次全屏 —— 空转帧、
@@ -217,54 +292,54 @@ kotlin {
             implementation("dev.whyoleg.cryptography:cryptography-provider-optimal:0.6.0")
         }
 
+        // The opt-in transcript renderer is a non-mobile dependency. Android and
+        // the common legacy UI do not link or initialize it.
+        listOf(desktopMain, wasmJsMain).forEach { target ->
+            target.kotlin.srcDir("src/workspaceDocumentMain/kotlin")
+            target.dependencies { implementation("io.github.huarangmeng:latex-renderer:1.9.1") }
+        }
+
+        val nativeClient = rootProject.file("native-client/src")
+        desktopMain.kotlin.srcDir(nativeClient.resolve("jvmMain/kotlin"))
+        desktopMain.kotlin.srcDir(nativeClient.resolve(if (desktopNoiseEnabled) "withNoise/kotlin" else "withoutNoise/kotlin"))
+        if (desktopNoiseEnabled) {
+            desktopMain.kotlin.srcDir(desktopNoiseDir.resolve("kotlin"))
+            desktopMain.resources.srcDir(desktopNoiseResources)
+        }
         desktopMain.dependencies {
+            // Stock Miuix window/caption and native Desktop Acrylic. Keep UI/window versions aligned.
+            implementation("top.yukonga.miuix.kmp:miuix-window:0.9.5-rc06")
+            // Desktop reads the Windows animation preference even without optional Noise bindings.
+            implementation("net.java.dev.jna:jna:5.18.1")
             implementation(compose.desktop.currentOs)
-            // CIO engine: pure JVM, no extra native deps — the desktop default for Ktor 3.x.
-            implementation("io.ktor:ktor-client-cio:3.6.1")
-            // r5-tls · 只有 `allowInsecureTls = true`（用户确认过自签证书）那一条路用它：
-            // CIO 的手握自己校验主机名（`TLSClientHandshake` → `verifyHostnameInCertificate`，
-            // 引擎还会把 `serverName` 填成请求 host），trust-all 的 trustManager 绕不过去，
-            // 而 OkHttp 同时有 `sslSocketFactory` 与 `hostnameVerifier` 两个旋钮。
-            // 因此桌面 classpath 上从此有**两个**引擎 —— `platformHttpClient` 必须显式
-            // 指定引擎（`HttpClient(CIO)` / `HttpClient(OkHttp)`），不能再靠自动发现。
-            implementation("io.ktor:ktor-client-okhttp:3.6.1")
+            // Compose's native UI thread is Swing; the console and desktop pickers use Dispatchers.Main.
+            implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.11.0")
+            // CIO / OkHttp engines moved to :core (that is where `platformHttpClient()`
+            // lives now); they reach this module transitively via `api(project(":core"))`.
         }
 
         androidMain.dependencies {
             // Same version the spike used; no bump.
             implementation("androidx.activity:activity-compose:1.9.3")
-            // OkHttp engine: the Android-recommended engine, backed by the platform's
-            // connection pool and already on the classpath via activity-compose transitives.
-            implementation("io.ktor:ktor-client-okhttp:3.6.1")
+            // OkHttp engine + cryptography-provider-jdk-bc moved to :core (that is where
+            // `platformHttpClient()` / `AdminBindCrypto` live now). They still reach this
+            // module transitively through `api(project(":core"))`.
             // B7 · XDH 是 API 33 才进的 JCA（X25519 KeyAgreement），而本模块 minSdk = 24。
             // 这个 artifact 的 jvm 变体只做一件事：用 ServiceLoader 把
             // `providers.jdk.DefaultJdkSecurityProvider` 换成一个 BouncyCastle 实例
             // （`BcDefaultJdkSecurityProvider`，运行时依赖 bcprov-jdk18on），于是 JDK 后端在
             // 旧系统上也能协商 X25519。
-            //
-            // 桌面**不加**它，理由只是**包体**：bcprov 8.2MB，而桌面用 JDK 自带的 XDH
-            // （JDK 11+）就够了。审查 P1-2 纠正过这里原先的理由 —— 原注释说「加桌面会触发
-            // provider-jdk 的 `size > 1` 检查」，那是错的：实测
-            // `cryptography-provider-jdk-jvm-0.6.0.jar` 的 `META-INF/services/` 下只有
-            // `CryptographyProviderContainer`，没有 `DefaultJdkSecurityProvider`，加桌面也
-            // 只有一个。那个检查针对的是两个 *SecurityProvider* 实现并存，不是 bcprov 这个
-            // 纯算法库。
-            //
-            // 副作用：桌面没有 bcprov，`AdminBindCrypto.devicePublicKey()`（私钥反推公钥）
-            // 在 JDK 后端会抛 not-supported —— 库的 `BouncyCastleBridge.deriveEcPublicKey`
-            // 自带 G·d，只等 classpath 上出现 bcprov。将来桌面真需要这个方法时，加一行
-            // `implementation("org.bouncycastle:bcprov-jdk18on:1.83")` 即可，不必自己写点乘。
-            implementation("dev.whyoleg.cryptography:cryptography-provider-jdk-bc:0.6.0")
         }
 
         wasmJsMain.dependencies {
-            // Browser engine: WebSocket + fetch against the JS runtime itself.
-            implementation("io.ktor:ktor-client-js:3.6.1")
+            // Browser engine moved to :core (where `platformHttpClient()` lives).
         }
 
         // Guards the C-09 rule "business pages only talk to Skin": fails the build
         // if any file under core/ or destinations/ imports material3 directly.
         val desktopTest by getting
+        desktopTest.kotlin.srcDir(syncDesktopTestFixtures)
+        if (desktopNoiseEnabled) desktopTest.kotlin.srcDir("src/desktopNoiseTest/kotlin")
         desktopTest.dependencies {
             implementation(kotlin("test"))
             // A5 · render test for the 关于 subpage: runComposeUiTest on the JVM target.
@@ -284,54 +359,54 @@ tasks.withType<KotlinCompilationTask<*>>().configureEach {
     dependsOn(generateVadeBuildConfig)
 }
 
-android {
-    namespace = "vade.ui"
-    // 37, not 36: the compose/material3 AARs pulled by CMP 1.12 declare
-    // minCompileSdk=37, and AGP < 9.1 cannot resolve platforms;android-37.0.
-    //
-    // 2026-12-08 · 37 → 37.2：miuix-ui 0.9.5-rc05 的 AAR 声明 minCompileSdk=37.2
-    // （0.9.4 是 37.0），checkDebugAarMetadata 会直接拒绝。AGP 9 的 `compileSdk` 是
-    // Int?，带次版本号必须走新的 block DSL —— 与 backdrop 自己的 build 写法一致。
-    compileSdk {
-        version = release(37) {
-            minorApiLevel = 2
-        }
-    }
-
-    defaultConfig {
-        applicationId = "io.github.lshub2010.vade"
-        minSdk = 24
-        targetSdk = 36
-        versionCode = 8
-        // A5 · derived from gradle.properties `vadeVersion` — no second version literal.
-        versionName = vadeVersion
-    }
-
-    compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
-    }
-
-    packaging {
-        resources.excludes += setOf("/META-INF/{AL2.0,LGPL2.1}")
+// The Wasm linker independently emits a sourceMappingURL custom section.
+// Leave shared KLIBs and development/test executables alone.
+tasks.withType<KotlinJsCompile>().configureEach {
+    if (name == "compileProductionExecutableKotlinWasmJs") {
+        compilerOptions.sourceMap.set(false)
     }
 }
+
+// The legacy `android { }` block is gone: this module is a library now, so
+// `namespace` / `compileSdk` / `minSdk` live in `kotlin { android { } }` above and
+// `applicationId` / `versionCode` / `versionName` / `packaging` moved to :androidApp.
 
 compose.desktop {
     application {
         mainClass = "vade.ui.MainKt"
+        // Required by the official Miuix Linux cursor/touch integrations. Scope these
+        // AWT module opens to the packaged/run Desktop JVM, never Gradle or the Web/Android targets.
+        if (System.getProperty("os.name").startsWith("Linux")) {
+            jvmArgs += listOf(
+                "--add-opens=java.desktop/sun.awt=ALL-UNNAMED",
+                "--add-opens=java.desktop/sun.awt.X11=ALL-UNNAMED",
+                "--add-opens=java.desktop/java.awt=ALL-UNNAMED",
+            )
+        }
         nativeDistributions {
             // jpackage on Windows can only emit Msi/Exe, and BOTH need the WiX 3.x
             // toolset. A5 ships the toolset-free path: `createDistributable` produces the
             // self-contained app-image (bundled jlink runtime — starts on a clean
             // machine). Msi preconditions are documented in deploy/desktop/README.md.
             targetFormats(TargetFormat.Msi)
+            // Authentication, TLS and JNA must also work in the trimmed jpackage runtime.
+            modules("jdk.crypto.ec", "jdk.unsupported", "java.naming", "java.security.jgss")
+            // Compose's Windows screen-reader integration uses Java Access Bridge.
+            if (System.getProperty("os.name").startsWith("Windows")) modules("jdk.accessibility")
             packageName = "vade-ui"
             // jpackage product version must be numeric x.y.z — the `-alpha.N` pre-release
             // suffix is not representable, so it is DERIVED from the single source below,
             // never a second hardcoded version.
             packageVersion = vadeVersion.substringBefore('-')
             vendor = "Vade"
+            // Application images and installers use the same RoundD2 artwork as the window.
+            windows {
+                iconFile.set(rootProject.file("deploy/desktop/icons/vade.ico"))
+                menu = true
+                menuGroup = "Vade"
+            }
+            macOS { iconFile.set(rootProject.file("deploy/desktop/icons/vade.icns")) }
+            linux { iconFile.set(project.file("src/desktopMain/resources/vade/brand/launcher.png")) }
         }
     }
 }

@@ -14,3 +14,15 @@ cp.err
 # Metrics venv/pycache for tools/motion-metrics*.py
 __pycache__/
 cp_new.txt
+
+# Local HotSpot errors, minidumps, compiler replays and heap dumps.
+hs_err_pid[0-9]*.log
+hs_err_pid[0-9]*.mdmp
+replay_pid[0-9]*.log
+java_pid[0-9]*.hprof
+java_pid[0-9]*.hprof.[0-9]*
+java_pid[0-9]*.hprof.gz
+java_pid[0-9]*.hprof.gz.[0-9]*
+
+# Host-local Rust/UniFFI outputs; never check in a platform binary.
+/composeApp/.noise/

@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import vade.ui.navigation.GuardInboundRoute
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -62,6 +63,7 @@ fun GlassDialog(
     onConfirm: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    GuardInboundRoute { visible }
     val colors = VadeDesign.colors
     val reduced = rememberReducedMotion()
     val progress by animateFloatAsState(

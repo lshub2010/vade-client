@@ -1,6 +1,14 @@
 package vade.ui.app
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.heightIn
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import androidx.compose.runtime.CompositionLocalProvider
+import vade.ui.ds.components.LocalVadeBackdrop
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,11 +41,25 @@ import androidx.compose.ui.unit.dp
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.LocalContentColor
 import vade.ui.ds.components.GlassBottomBar
+import vade.ui.ds.components.bottomRowHeight
+import vade.ui.ds.theme.LocalAppearance
+import vade.ui.ds.theme.NavigationStyle
+import vade.ui.ds.theme.Skin
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.platform.LocalDensity
 import vade.ui.ds.components.GlassSurface
 import vade.ui.ds.components.VadeTab
 import vade.ui.ds.motion.pressScale
 import vade.ui.ds.tokens.VadeDesign
 import vade.ui.icon.VadeIcon
+
+/** FR-8.20 / 76: the medium Miuix floating bar is not promoted to a rail. */
+fun ShellLayout.navigationFor(skin: Skin, style: NavigationStyle): ShellLayout =
+    if (tier == ShellTier.Medium && skin == Skin.Miuix && style == NavigationStyle.Floating)
+        copy(nav = NavMode.BottomBar, railWidth = 0.dp)
+    else this
 
 /** 大标题 + 副标题形态下顶栏自身的高度（内容留白的第一项；状态栏另加）。 */
 val TopBarBaseHeight: Dp = 94.dp
@@ -89,8 +111,33 @@ fun AppShell(
     rightPanelOpen: Boolean = false,
     rightPanel: (@Composable () -> Unit)? = null,
     navRailVisible: Boolean = true,
+    hideBottomBar: Boolean = false,
 ) {
+    if (LocalMiuixWorkspace.current) {
+        Column(Modifier.fillMaxSize()) {
+            topBar()
+            Row(Modifier.weight(1f).fillMaxWidth()) {
+                if (layout.showsRail) {
+                    Box(
+                        Modifier.width(layout.railWidth).fillMaxHeight().padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        MiuixFloatingDestinations(selectedTab, onSelectTab)
+                    }
+                }
+                Box(Modifier.weight(1f).fillMaxHeight()) { content(PaddingValues(0.dp)) }
+            }
+        }
+        return
+    }
     val colors = VadeDesign.colors
+    val workspace = LocalWorkspaceMode.current != null
+    val appearance = LocalAppearance.current
+    val style = appearance?.bar ?: NavigationStyle.FloatingBlur
+    val showBar = layout.showsBottomBar && !hideBottomBar
+    val gap = if (style == NavigationStyle.Fixed) 0.dp else BottomBarDock
+    val needsBlur = (appearance?.skin ?: Skin.Glass) == Skin.Glass || (showBar && style == NavigationStyle.FloatingBlur)
+    val chromeBackdrop = if (workspace && needsBlur && !LocalReduceTransparency.current) rememberLayerBackdrop() else null
     val panelWidth = if (layout.hasRightPanel && rightPanelOpen && rightPanel != null) {
         layout.panelWidth
     } else {
@@ -107,12 +154,12 @@ fun AppShell(
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val contentInsets = PaddingValues(
-        top = statusTop + TopBarGap + TopBarBaseHeight,
-        bottom = if (layout.showsBottomBar) BottomBarHeight + navBottom + BottomBarDock else 0.dp,
+        top = statusTop + TopBarGap + (if (workspace) 72.dp else TopBarBaseHeight),
+        bottom = if (showBar) bottomRowHeight() + 12.dp + navBottom + gap else 0.dp,
     )
 
     Box(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxSize().then(if (chromeBackdrop != null) Modifier.layerBackdrop(chromeBackdrop) else Modifier)) {
             if (railVisible) {
                 VadeNavRail(
                     width = layout.railWidth,
@@ -144,26 +191,28 @@ fun AppShell(
                     top = TopBarGap,
                 ),
         ) {
-            topBar()
+            CompositionLocalProvider(LocalVadeBackdrop provides (chromeBackdrop ?: LocalVadeBackdrop.current)) { topBar() }
         }
 
-        if (layout.showsBottomBar) {
+        if (showBar) {
             Box(
                 Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .padding(
-                        start = VadeDesign.spacing.space12,
-                        end = VadeDesign.spacing.space12,
-                        bottom = BottomBarDock,
+                        start = gap,
+                        end = gap,
+                        bottom = gap,
                     ),
             ) {
-                GlassBottomBar(
-                    tabs = appBarTabs(),
-                    selectedIndex = selectedTab,
-                    onSelect = onSelectTab,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                CompositionLocalProvider(LocalVadeBackdrop provides (chromeBackdrop ?: LocalVadeBackdrop.current)) {
+                    GlassBottomBar(
+                        tabs = appBarTabs(),
+                        selectedIndex = selectedTab,
+                        onSelect = onSelectTab,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             }
         }
     }
@@ -175,16 +224,19 @@ fun AppShell(
  * 文字标签已经承担了可读名称，重复描述会让读屏读两遍。
  */
 @Composable
-private fun appBarTabs(): List<VadeTab> = VadeAppTabs.map { tab ->
+internal fun appBarTabs(): List<VadeTab> = VadeAppTabs.map { tab ->
+    val label = taskTabLabel(tab)
+    val compact = LocalDensity.current.fontScale > 1.15f
+    val notice = label.takeIf { compact && it != tab.title }
     VadeTab(
-        title = tab.title,
+        title = if (compact) tab.title else label,
         icon = {
-            VadeIcon(
-                vector = tab.icon,
-                contentDescription = null,
-                size = 20.dp,
-                tint = LocalContentColor.current,
-            )
+            Box {
+                VadeIcon(tab.icon, notice, size = 20.dp, tint = LocalContentColor.current)
+                if (notice != null) Box(
+                    Modifier.align(Alignment.TopEnd).size(7.dp).background(VadeDesign.colors.danger, CircleShape),
+                )
+            }
         },
     )
 }
@@ -206,61 +258,77 @@ private fun VadeNavRail(
     onSelectTab: (Int) -> Unit,
 ) {
     val colors = VadeDesign.colors
+    val workspace = LocalWorkspaceMode.current != null
+    val style = LocalAppearance.current?.bar ?: NavigationStyle.FloatingBlur
+    val gap = if (style == NavigationStyle.Fixed) 0.dp else 6.dp
     GlassSurface(
-        modifier = Modifier.width(width).fillMaxHeight(),
-        shape = RoundedCornerShape(
-            topEnd = VadeDesign.radii.xl,
-            bottomEnd = VadeDesign.radii.xl,
-        ),
+        modifier = Modifier.width(width).fillMaxHeight().padding(vertical = gap),
+        shape = if (style == NavigationStyle.Fixed) RectangleShape else RoundedCornerShape(VadeDesign.radii.lg),
+        frosted = style == NavigationStyle.FloatingBlur,
         contentPadding = PaddingValues(
             horizontal = VadeDesign.spacing.space8,
             vertical = VadeDesign.spacing.space16,
         ),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.statusBars),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(
-                VadeDesign.spacing.space8,
-                Alignment.CenterVertically,
-            ),
-        ) {
-            VadeAppTabs.forEachIndexed { index, tab ->
-                val selected = index == selectedTab
-                val interaction = remember { MutableInteractionSource() }
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(VadeDesign.radii.md))
-                        .selectable(
-                            selected = selected,
-                            interactionSource = interaction,
-                            indication = null,
-                            role = Role.Tab,
-                            onClick = { onSelectTab(index) },
+        BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars)) {
+            val railHeight = maxHeight
+            Column(
+                modifier = if (workspace) Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                    .heightIn(min = railHeight) else Modifier.fillMaxSize(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(
+                    VadeDesign.spacing.space8,
+                    if (workspace) Alignment.Top else Alignment.CenterVertically,
+                ),
+            ) {
+                if (workspace) {
+                    WorkspaceMark(36.dp)
+                    Spacer(Modifier.height(20.dp))
+                }
+                VadeAppTabs.forEachIndexed { index, tab ->
+                    if (workspace && index == VadeAppTabs.lastIndex) Spacer(Modifier.weight(1f))
+                    val selected = index == selectedTab
+                    val interaction = remember { MutableInteractionSource() }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(VadeDesign.radii.md))
+                            .selectable(
+                                selected = selected,
+                                interactionSource = interaction,
+                                indication = null,
+                                role = Role.Tab,
+                                onClick = { onSelectTab(index) },
+                            )
+                            .pressScale(interaction)
+                            .background(
+                                if (selected) colors.primary.copy(alpha = 0.14f) else Color.Transparent,
+                            )
+                            .padding(vertical = VadeDesign.spacing.space8),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        val label = taskTabLabel(tab)
+                        val compact = LocalDensity.current.fontScale > 1.15f
+                        val notice = label.takeIf { compact && it != tab.title }
+                        Box {
+                            VadeIcon(
+                                vector = tab.icon,
+                                contentDescription = notice,
+                                size = 22.dp,
+                                tint = if (selected) colors.primary else colors.textSecondary,
+                            )
+                            if (notice != null) Box(
+                                Modifier.align(Alignment.TopEnd).size(7.dp).background(colors.danger, CircleShape),
+                            )
+                        }
+                        Spacer(Modifier.height(VadeDesign.spacing.space4))
+                        Text(
+                            text = if (compact) tab.title else label,
+                            color = if (selected) colors.primary else colors.textSecondary,
+                            style = VadeDesign.typography.micro,
+                            maxLines = 1,
                         )
-                        .pressScale(interaction)
-                        .background(
-                            if (selected) colors.primary.copy(alpha = 0.14f) else Color.Transparent,
-                        )
-                        .padding(vertical = VadeDesign.spacing.space8),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    VadeIcon(
-                        vector = tab.icon,
-                        contentDescription = null,
-                        size = 22.dp,
-                        tint = if (selected) colors.primary else colors.textSecondary,
-                    )
-                    Spacer(Modifier.height(VadeDesign.spacing.space4))
-                    Text(
-                        text = tab.title,
-                        color = if (selected) colors.primary else colors.textSecondary,
-                        style = VadeDesign.typography.micro,
-                        maxLines = 1,
-                    )
+                    }
                 }
             }
         }

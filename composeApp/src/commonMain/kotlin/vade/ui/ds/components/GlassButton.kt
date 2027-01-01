@@ -12,9 +12,18 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.kyant.shapes.Capsule
+import androidx.compose.foundation.shape.RoundedCornerShape
+import vade.ui.ds.theme.LocalAppearance
+import vade.ui.ds.theme.Skin
 import top.yukonga.miuix.kmp.theme.LocalContentColor
+import top.yukonga.miuix.kmp.basic.Button
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import vade.ui.app.LocalMiuixWorkspace
+import vade.ui.app.LocalWorkspaceMode
 import vade.ui.ds.motion.pressScale
 import vade.ui.ds.tokens.VadeDesign
 
@@ -43,7 +52,9 @@ fun GlassButton(
 ) {
     val colors = VadeDesign.colors
     val interaction = remember { MutableInteractionSource() }
+    val workspace = LocalWorkspaceMode.current != null
     val fill = when {
+        workspace && !enabled -> colors.surfaceElevated
         !enabled -> colors.textDisabled.copy(alpha = 0.35f)
         dangerous -> colors.danger
         else -> colors.primary
@@ -54,6 +65,19 @@ fun GlassButton(
         else -> colors.onPrimary
     }
 
+    if (LocalMiuixWorkspace.current) {
+        val palette = MiuixTheme.colorScheme
+        Button(
+            onClick = onClick, modifier = modifier, enabled = enabled, minHeight = 44.dp,
+            insideMargin = vade.ui.app.WorkspaceButtonPadding, cornerRadius = 14.dp,
+            colors = if (dangerous) ButtonDefaults.buttonColors(
+                color = palette.errorContainer, contentColor = palette.onErrorContainer,
+            ) else ButtonDefaults.buttonColors(),
+            content = content,
+        )
+        return
+    }
+
     GlassSurface(
         modifier = modifier
             .heightIn(min = 44.dp)
@@ -61,16 +85,21 @@ fun GlassButton(
                 interactionSource = interaction,
                 indication = null,
                 enabled = enabled,
+                role = Role.Button,
                 onClick = onClick,
             )
             .pressScale(interaction, enabled = enabled),
-        shape = Capsule(),
+        shape = when (LocalAppearance.current?.skin) {
+            Skin.Miuix, Skin.Material -> RoundedCornerShape(VadeDesign.radii.md)
+            else -> Capsule()
+        },
         tint = fill.copy(alpha = 0.92f),
         borderColor = fill.copy(alpha = 0.5f),
         contentPadding = PaddingValues(horizontal = VadeDesign.spacing.space20, vertical = VadeDesign.spacing.space12),
     ) {
         CompositionLocalProvider(LocalContentColor provides contentColor) {
             Row(
+                modifier = if (workspace) Modifier.align(Alignment.Center) else Modifier,
                 horizontalArrangement = Arrangement.spacedBy(VadeDesign.spacing.space8, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically,
                 content = content,

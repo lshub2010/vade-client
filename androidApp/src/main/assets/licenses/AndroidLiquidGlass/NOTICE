@@ -1,0 +1,8 @@
+AndroidLiquidGlass catalog components and utilities
+Copyright 2025 Kyant
+Upstream: https://github.com/Kyant0/AndroidLiquidGlass
+Version 2.0.2, commit e09a0cb02de6d566c9de0070fcd3329d759ea005
+License: Apache License, Version 2.0 (see LICENSE in this directory).
+
+Adapted for Vade's Android UI, including theme tokens, application navigation,
+semantic labels, accessibility settings, and rendering fallbacks.

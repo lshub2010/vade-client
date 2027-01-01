@@ -9,7 +9,7 @@ import kotlin.test.assertTrue
 /**
  * 活动页的数据缝：`ActivityState.counts()` 与三态迁移。
  *
- * 汇总药丸只数「四态各几条」，空表时四个键都必须在（页面画 0 而不是缺键崩溃）。
+ * 汇总药丸只数「五态各几条」，空表时五个键都必须在（页面画 0 而不是缺键崩溃）。
  */
 class ActivitySourceTest {
 
@@ -17,7 +17,7 @@ class ActivitySourceTest {
         ActivityEntry(id = id, title = id, status = status)
 
     @Test
-    fun countsCoverAllFourStatusesEvenWhenAbsent() {
+    fun countsCoverAllFiveStatusesEvenWhenAbsent() {
         val state = ActivityState.Loaded(listOf(entry("a", ActivityStatus.Running)))
         val counts = state.counts()
         assertEquals(ActivityStatus.entries.toSet(), counts.keys)
@@ -25,6 +25,7 @@ class ActivitySourceTest {
         assertEquals(0, counts[ActivityStatus.Queued])
         assertEquals(0, counts[ActivityStatus.Completed])
         assertEquals(0, counts[ActivityStatus.Failed])
+        assertEquals(0, counts[ActivityStatus.Cancelled])
     }
 
     @Test
@@ -35,19 +36,21 @@ class ActivitySourceTest {
             entry("c2", ActivityStatus.Completed),
             entry("f", ActivityStatus.Failed),
             entry("q", ActivityStatus.Queued),
+            entry("x", ActivityStatus.Cancelled),
         )
         val counts = ActivityState.Loaded(entries).counts()
         assertEquals(1, counts[ActivityStatus.Running])
         assertEquals(2, counts[ActivityStatus.Completed])
         assertEquals(1, counts[ActivityStatus.Failed])
         assertEquals(1, counts[ActivityStatus.Queued])
+        assertEquals(1, counts[ActivityStatus.Cancelled])
     }
 
     @Test
     fun nonLoadedStatesCountZeroNotCrash() {
         for (state in listOf(ActivityState.Loading, ActivityState.Empty, ActivityState.Failed("x", true))) {
             val counts = state.counts()
-            assertEquals(4, counts.size)
+            assertEquals(5, counts.size)
             assertTrue(counts.values.all { it == 0 })
         }
     }

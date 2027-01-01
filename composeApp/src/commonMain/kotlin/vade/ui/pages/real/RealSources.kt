@@ -17,6 +17,9 @@ import vade.ui.admin.AdminEndpointPrefs
 import vade.ui.admin.AdminTokenStore
 import vade.ui.admin.HttpAdminApi
 import vade.ui.chat.AttachmentUploader
+import vade.ui.chat.DraftStore
+import vade.ui.app.WorkspaceNoiseFactory
+import vade.ui.data.PairingRuntime
 import vade.ui.data.AUTO_CONNECT_TIMEOUT_MS
 import vade.ui.data.AutoConnectingSessionSource
 import vade.ui.data.BlobByteSource
@@ -80,12 +83,21 @@ class RealSources internal constructor(
     private val scope: CoroutineScope,
     /**
      * 第 11 棒 · 附件字节来源。`PendingAttachment` 只带 name/mime/size，字节由 shell 读
-     * （文件选择器 / 平台 IO）。**本棒没有选择器**：默认 [NoPickerByteSource] 会让上传
+     * （文件选择器 / 平台 IO）。Desktop/Web 由 WorkspaceHost 绑定选择器；其它宿主默认 [NoPickerByteSource] 会让上传
      * 在出网前明确失败（`选文件需后续棒次`），而不是编造字节。将来接选择器时，只需在
      * 构造真源的地方传一个真实现 —— 本类以下一行都不用改。
      */
     private val blobBytes: BlobByteSource = NoPickerByteSource,
 ) {
+
+    // ChatState is short-lived; the authenticated factory outlives page/tab changes.
+    // A session ID alone is not a user identity. Never read or write the legacy
+    // unscoped preferences for real conversations (including Web localStorage).
+    private val sealedDrafts = (PairingRuntime.pairedFactory as? WorkspaceNoiseFactory)
+        ?.takeIf { it.verifiedNoise && session.usesFactory(it) }?.sealedDrafts()
+    internal val drafts = sealedDrafts?.store ?: DraftStore()
+    internal val needsDraftRead get() = sealedDrafts != null
+    internal suspend fun prepareDrafts(id: String) = sealedDrafts?.prepare(id) ?: true
 
     private val link = RealCoreLink(session)
 
@@ -127,7 +139,10 @@ class RealSources internal constructor(
         )
     }
 
-    private val lazyUploader = lazy { RealAttachmentUploader(blobBytes, lazyChannel.value) }
+    private val lazyUploader = lazy { uploaderFor(blobBytes) }
+
+    internal fun uploaderFor(bytes: BlobByteSource): AttachmentUploader =
+        RealAttachmentUploader(bytes, lazyChannel.value)
 
     /**
      * 关掉这条真源：先停本类的观察协程，再把连接关掉。
@@ -138,6 +153,8 @@ class RealSources internal constructor(
      * 时被清掉的那条 `UiState.dispose()` 的职责）。
      */
     fun close() {
+        (sessions as? RealSessionsSource)?.retire()
+        sealedDrafts?.finish() ?: drafts.forgetMemory()
         scope.cancel()
         // 第 11 棒 · 上传通道的 HttpClient 归本类所有（只在真的用过上传时才建出来）。
         if (lazyChannel.isInitialized()) lazyChannel.value.close()
